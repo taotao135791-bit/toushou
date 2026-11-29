@@ -14,7 +14,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 1. 打开投手，按提示安装或连接 Agent 运行时，并在设置中选择模型。
 2. 需要分类保存时，从侧栏或输入框创建项目；未选项目时使用默认保存位置。
-3. 在「连接」中授权需要的服务。TikTok 和 AppsFlyer 使用官方授权；Meta Ads 通过第三方 Pipeboard MCP 只读连接，Google 通过支持的报表入口读取。
+3. 在「连接」中授权需要的服务。TikTok、AppsFlyer 和 Adjust 支持浏览器授权，Adjust 可只读查询聚合归因报表。Meta Ads 通过第三方 Pipeboard MCP 只读连接，Google 通过支持的报表入口读取。
 4. 在「今日」选择账户及日期后查看读数；需要进一步分析时，在对话中向投手提问或保存读数到看板。
 5. 使用看板和文件功能时，核对来源、数据与权限提示，再确认需要的本机更改。
 
@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**macOS v3.0.3** 新增剪映连接，精简连接首页，并提供独立的 Socialpeta(广大大) 和自定义 MCP 入口。Windows 最新正式版为 2.9.8。[发布说明](docs/releases/v3.0.3.md) · [开发者提交指南](docs/commit-and-release.md)
+**macOS v3.0.4** 新增 Adjust 浏览器授权，连接菜单优先显示已连接的服务。对话支持图片放大和视频预览，安装包随附 FFmpeg 和 FFprobe。Windows 最新正式版为 2.9.8。[发布说明](docs/releases/v3.0.4.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 
