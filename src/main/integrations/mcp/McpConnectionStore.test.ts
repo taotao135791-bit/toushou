@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,12 +7,14 @@ const proxyFetchFor = vi.hoisted(() => vi.fn())
 const hooks = vi.hoisted(() => ({ afterWrite: undefined as undefined | ((file: string) => void) }))
 const jianying = vi.hoisted(() => ({
   config: (cwd: string) => ({ type: 'stdio', command: '/synthetic/bin/npx', args: ['pinned-jianying'], cwd }),
-  probe: vi.fn(async () => ({ ok: true, detail: 'Synthetic MCP handshake' }))
+  probe: vi.fn(async () => ({ ok: true, detail: 'Synthetic MCP handshake' })),
+  localLauncherAvailable: true
 }))
 vi.mock('electron', () => ({ app: { getPath: () => '/synthetic-profile' } }))
-vi.mock('./JianyingMcp', () => ({
-  JIANYING_MCP_NAME: 'jianying',
-  jianyingMcpConfig: (cwd: string) => ({ ok: true, entry: jianying.config(cwd) }),
+vi.mock('./JianyingMcp', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./JianyingMcp')>(),
+  jianyingMcpConfig: (cwd: string) => jianying.localLauncherAvailable
+    ? { ok: true, entry: jianying.config(cwd) } : { ok: false, error: 'Synthetic Node/npm unavailable' },
   probeJianyingMcp: jianying.probe
 }))
 vi.mock('node:fs', async (importOriginal) => {
@@ -46,6 +48,7 @@ function makePaths(prefillOmp?: string): McpStorePaths {
 
 afterEach(() => {
   hooks.afterWrite = undefined
+  jianying.localLauncherAvailable = true
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   proxyFetchFor.mockReset()
@@ -55,6 +58,29 @@ afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true })
   }
 })
+
+function makeLegacyJianyingProfile() {
+  const paths = makePaths()
+  const directory = path.dirname(paths.registry)
+  const appData = path.join(directory, 'toushou')
+  const historicalAppData = path.join(directory, 'TouShou')
+  mkdirSync(appData)
+  if (!existsSync(historicalAppData)) symlinkSync(appData, historicalAppData)
+  paths.registry = path.join(appData, 'mcp-connections.json')
+  const entry = {
+    type: 'stdio', command: '/usr/local/bin/npx', cwd: historicalAppData,
+    args: ['--yes', '--ignore-scripts', '--package=@capcut/jianying-mcp@0.8.87',
+      '--registry=https://registry.npmjs.org/', 'jianying-mcp']
+  }
+  const registry = { managed: ['jianying', 'other'], keep: { version: 1 } }
+  const other = { type: 'http', url: 'https://example.test/mcp' }
+  const config = { mcpServers: { jianying: entry, other }, disabledServers: ['other'], keep: true }
+  const originalConfig = JSON.stringify(config)
+  const originalRegistry = JSON.stringify(registry)
+  writeFileSync(paths.mcpJson, originalConfig)
+  writeFileSync(paths.registry, originalRegistry)
+  return { paths, appData, originalConfig, originalRegistry, config, registry }
+}
 
 describe('managed Jianying connector', () => {
   it('registers the fixed preset and sends a probe only after an explicit test', async () => {
@@ -76,6 +102,55 @@ describe('managed Jianying connector', () => {
     expect(await testMcpConnection('jianying', paths)).toMatchObject({ ok: true })
     expect(addMcpConnection({ preset: 'jianying' }, paths).ok).toBe(true)
     expect(listMcpConnections(paths)[0]?.preset).toBe('jianying')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('recovers the older macOS profile after a successful canonical probe', async () => {
+    const { paths, appData, originalConfig, originalRegistry, config, registry } = makeLegacyJianyingProfile()
+    jianying.localLauncherAvailable = false
+    expect(listMcpConnections(paths).find(entry => entry.name === 'jianying')).toMatchObject({ preset: 'jianying', enabled: true })
+    expect(await testMcpConnection('jianying', paths)).toEqual({ ok: false, detail: 'Synthetic Node/npm unavailable' })
+    expect(jianying.probe).not.toHaveBeenCalled()
+    jianying.localLauncherAvailable = true
+    jianying.probe.mockResolvedValueOnce({ ok: false, detail: 'Synthetic probe failure' })
+    expect(await testMcpConnection('jianying', paths)).toEqual({ ok: false, detail: 'Synthetic probe failure' })
+    expect(readFileSync(paths.mcpJson, 'utf8')).toBe(originalConfig)
+    expect(readFileSync(paths.registry, 'utf8')).toBe(originalRegistry)
+
+    expect(await testMcpConnection('jianying', paths)).toEqual({ ok: true, detail: 'Synthetic MCP handshake' })
+    const expected = jianying.config(appData)
+    expect(jianying.probe.mock.calls).toEqual([[expected], [expected]])
+    expect(JSON.parse(readFileSync(paths.mcpJson, 'utf8'))).toMatchObject({
+      ...config, mcpServers: { ...config.mcpServers, jianying: expected }
+    })
+    expect(JSON.parse(readFileSync(paths.registry, 'utf8'))).toMatchObject({
+      ...registry, jianyingPreset: expect.stringMatching(/^[a-f0-9]{64}$/)
+    })
+  })
+
+  it.skipIf(process.platform !== 'darwin')('preserves settings changed during the upgrade probe', async () => {
+    const { paths, originalRegistry, config } = makeLegacyJianyingProfile()
+    const concurrentFile = JSON.stringify({ ...config, keep: 'external-change' })
+    jianying.probe.mockImplementationOnce(async () => {
+      writeFileSync(paths.mcpJson, concurrentFile)
+      return { ok: true, detail: 'Synthetic MCP handshake' }
+    })
+    expect(await testMcpConnection('jianying', paths)).toEqual({
+      ok: false, detail: expect.stringContaining('已被其他程序修改')
+    })
+    expect(readFileSync(paths.mcpJson, 'utf8')).toBe(concurrentFile)
+    expect(readFileSync(paths.registry, 'utf8')).toBe(originalRegistry)
+  })
+
+  it.skipIf(process.platform !== 'darwin')('does not adopt the old recipe without matching ownership', async () => {
+    const { paths, originalConfig, registry } = makeLegacyJianyingProfile()
+    for (const ownership of [{ managed: ['other'] }, { ...registry, jianyingPreset: 'stale-fingerprint' }]) {
+      writeFileSync(paths.registry, JSON.stringify(ownership))
+      expect(listMcpConnections(paths).find(entry => entry.name === 'jianying')?.preset).toBeUndefined()
+      expect(addMcpConnection({ preset: 'jianying' }, paths).ok).toBe(false)
+      await testMcpConnection('jianying', paths)
+      expect(jianying.probe).not.toHaveBeenCalled()
+      expect(readFileSync(paths.mcpJson, 'utf8')).toBe(originalConfig)
+    }
   })
 
   it('preserves a conflicting custom connection and refuses to run it as the official connector', async () => {

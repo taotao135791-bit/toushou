@@ -6,7 +6,7 @@ import path from 'node:path'
 import { app } from 'electron'
 import { McpAddInput, McpConnectionInfo, McpMutationResult } from '../../../shared/connections'
 import { proxyFetchFor } from '../tiktok/proxyFetch'
-import { JIANYING_MCP_NAME, jianyingMcpConfig, probeJianyingMcp } from './JianyingMcp'
+import { JIANYING_MCP_NAME, isLegacyJianyingMcpConfig, jianyingMcpConfig, matchesJianyingMcpConfig, probeJianyingMcp, type JianyingMcpConfig } from './JianyingMcp'
 
 /**
  * MCP connection store — 投手 is the configuration steward, not a bridge.
@@ -266,10 +266,26 @@ function jianyingFingerprint(entry: Record<string, unknown>): string {
 function isOwnedJianying(registry: ReturnType<typeof readRegistry>, entry: unknown, paths: McpStorePaths): boolean {
   if (!object(entry) || !registry.names.includes(JIANYING_MCP_NAME)) return false
   if (registry.value.jianyingPreset !== undefined) return registry.value.jianyingPreset === jianyingFingerprint(entry)
-  // An identical entry previously saved through the generic app form is
-  // already app-managed. Handwritten or different entries are never adopted.
-  const expected = jianyingMcpConfig(path.dirname(paths.registry))
-  return expected.ok && isDeepStrictEqual(entry, expected.entry)
+  // Legacy imports can be recognized independently of today's Node resolution.
+  // Preserve recognition of the exact current recipe on either platform too.
+  const cwd = path.dirname(paths.registry)
+  if (isLegacyJianyingMcpConfig(entry, cwd)) return true
+  const expected = jianyingMcpConfig(cwd)
+  return expected.ok && matchesJianyingMcpConfig(entry, expected.entry)
+}
+
+function saveJianyingMcp(
+  paths: McpStorePaths,
+  config: ReturnType<typeof readOmpMcp>,
+  registry: ReturnType<typeof readRegistry>,
+  entry: JianyingMcpConfig
+): void {
+  const file = config.config
+  file.mcpServers = { ...file.mcpServers, [JIANYING_MCP_NAME]: { ...entry } }
+  const names = registry.names.includes(JIANYING_MCP_NAME) ? registry.names : [...registry.names, JIANYING_MCP_NAME]
+  ensureUnchanged(paths.registry, registry.bytes)
+  writeOmpMcp(paths, file, config.bytes)
+  writeRegistryAfterConfig(paths, registry, names, { jianyingPreset: jianyingFingerprint({ ...entry }) })
 }
 
 function addJianyingMcp(paths: McpStorePaths): McpMutationResult {
@@ -282,18 +298,13 @@ function addJianyingMcp(paths: McpStorePaths): McpMutationResult {
     }
     const expected = jianyingMcpConfig(path.dirname(paths.registry))
     if (!expected.ok) return expected
-    if (existing && isDeepStrictEqual(existing, expected.entry)) {
+    if (existing && matchesJianyingMcpConfig(existing, expected.entry)) {
       if (registry.value.jianyingPreset === undefined) {
         atomicWrite(paths.registry, { ...registry.value, jianyingPreset: jianyingFingerprint({ ...expected.entry }) }, registry.bytes)
       }
       return { ok: true, name: JIANYING_MCP_NAME }
     }
-    const file = config.config
-    file.mcpServers = { ...file.mcpServers, [JIANYING_MCP_NAME]: { ...expected.entry } }
-    const names = registry.names.includes(JIANYING_MCP_NAME) ? registry.names : [...registry.names, JIANYING_MCP_NAME]
-    ensureUnchanged(paths.registry, registry.bytes)
-    writeOmpMcp(paths, file, config.bytes)
-    writeRegistryAfterConfig(paths, registry, names, { jianyingPreset: jianyingFingerprint({ ...expected.entry }) })
+    saveJianyingMcp(paths, config, registry, expected.entry)
     return { ok: true, name: JIANYING_MCP_NAME }
   } catch (error) { return failure(error) }
 }
@@ -399,9 +410,10 @@ function parseRpcResponses(text: string): Array<Record<string, unknown>> {
 }
 
 /**
- * Test a remote Streamable HTTP MCP session with no business-tool calls.
- * A successful result requires a validated initialization and complete,
- * bounded tool discovery; provider response text is never shown to users.
+ * Test MCP initialization and tool discovery without business-tool calls.
+ * A successful explicit test can also refresh an app-owned Jianying launcher
+ * so the runtime uses the tested configuration. Remote provider response text
+ * is never shown to users.
  */
 export async function testMcpConnection(
   name: string,
@@ -409,14 +421,22 @@ export async function testMcpConnection(
 ): Promise<{ ok: boolean; detail: string }> {
   let entry: Record<string, unknown> | undefined
   try {
-    const file = readOmpMcp(paths).config
+    const config = readOmpMcp(paths)
+    const file = config.config
     entry = (file.mcpServers ?? {})[name]
-    if (name === JIANYING_MCP_NAME && isOwnedJianying(readRegistry(paths), entry, paths)) {
-      if (file.disabledServers?.includes(name)) return { ok: false, detail: '剪映连接已在 OMP 中禁用。' }
-      const expected = jianyingMcpConfig(path.dirname(paths.registry))
-      if (!expected.ok) return { ok: false, detail: expected.error }
-      if (!isDeepStrictEqual(expected.entry, entry)) return { ok: false, detail: '剪映启动配置已变化，请重新连接后再检测。' }
-      return probeJianyingMcp(expected.entry)
+    if (name === JIANYING_MCP_NAME && entry) {
+      const registry = readRegistry(paths)
+      if (isOwnedJianying(registry, entry, paths)) {
+        if (file.disabledServers?.includes(name)) return { ok: false, detail: '剪映连接已在 OMP 中禁用。' }
+        const expected = jianyingMcpConfig(path.dirname(paths.registry))
+        if (!expected.ok) return { ok: false, detail: expected.error }
+        // Probe the generated launcher, never the executable or args from disk.
+        const probe = await probeJianyingMcp(expected.entry)
+        if (!probe.ok || matchesJianyingMcpConfig(entry, expected.entry)) return probe
+        try { saveJianyingMcp(paths, config, registry, expected.entry) }
+        catch (error) { return { ok: false, detail: `剪映检测通过，但更新 MCP 启动配置未完成。${failure(error).error}` } }
+        return probe
+      }
     }
   }
   catch { return { ok: false, detail: '无法读取 MCP 配置，请检查配置文件与访问权限' } }

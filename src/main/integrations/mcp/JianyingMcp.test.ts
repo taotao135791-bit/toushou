@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { probeJianyingMcp } from './JianyingMcp'
+import { isLegacyJianyingMcpConfig, probeJianyingMcp } from './JianyingMcp'
 
 const { spawnCommand } = vi.hoisted(() => ({ spawnCommand: vi.fn() }))
 vi.mock('../../command', () => ({ spawnCommand }))
@@ -39,4 +39,22 @@ describe('Jianying stdio health probe', () => {
     expect(result.detail).not.toContain('credential')
     expect(child.kill).toHaveBeenCalledTimes(1)
   })
+})
+
+it('accepts only the pinned legacy macOS recipe for the app profile', () => {
+  const cwd = '/synthetic/Application Support/toushou'
+  const args = ['--yes', '--ignore-scripts', '--package=@capcut/jianying-mcp@0.8.87',
+    '--registry=https://registry.npmjs.org/', 'jianying-mcp']
+  const legacy = { type: 'stdio', command: '/usr/local/bin/npx', args, cwd }
+  expect(isLegacyJianyingMcpConfig(legacy, cwd, 'darwin')).toBe(true)
+  expect(isLegacyJianyingMcpConfig({ ...legacy, command: '/opt/homebrew/bin/npx', cwd }, cwd, 'darwin')).toBe(true)
+  expect(isLegacyJianyingMcpConfig(legacy, cwd, 'win32')).toBe(false)
+  for (const custom of [
+    { ...legacy, command: '/synthetic/bin/npx' },
+    { ...legacy, cwd: '/unrelated/Application Support/TouShou' },
+    { ...legacy, cwd: '/synthetic/Application Support/TouShou' },
+    { ...legacy, cwd: '/synthetic/Application Support/TOUSHOU' },
+    { ...legacy, args: [...args, '--extra'] },
+    { ...legacy, env: { HOME: '/unrelated' } }
+  ]) expect(isLegacyJianyingMcpConfig(custom, cwd, 'darwin')).toBe(false)
 })

@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { spawnCommand } from '../../command'
 import { executableSearchDirs, findExecutableInDirs } from '../../omp/OmpCapabilities'
 import { LineReader, serializeCommand } from '../../omp/OmpTransport'
@@ -18,6 +18,37 @@ export interface JianyingMcpConfig {
   command: string
   args: string[]
   cwd: string
+}
+
+export function matchesJianyingMcpConfig(entry: Record<string, unknown>, expected: JianyingMcpConfig): boolean {
+  const { args } = entry
+  return Object.keys(entry).length === 4
+    && entry.type === expected.type
+    && entry.command === expected.command
+    && entry.cwd === expected.cwd
+    && Array.isArray(args)
+    && args.length === expected.args.length
+    && expected.args.every((arg, index) => args[index] === arg)
+}
+
+/** Before the built-in preset, the app saved the official macOS recipe
+ * through its generic MCP form. Accept both historical spellings of the
+ * profile name only when they refer to the same directory. */
+export function isLegacyJianyingMcpConfig(
+  entry: Record<string, unknown>,
+  cwd: string,
+  platform = process.platform
+): boolean {
+  if (platform !== 'darwin' || (entry.command !== '/usr/local/bin/npx' && entry.command !== '/opt/homebrew/bin/npx')) return false
+  const expected: JianyingMcpConfig = { type: 'stdio', command: entry.command, args: CONNECTOR_ARGS, cwd }
+  if (matchesJianyingMcpConfig(entry, expected)) return true
+  const name = path.posix.basename(cwd)
+  const alternate = name === 'toushou' ? 'TouShou' : name === 'TouShou' ? 'toushou' : undefined
+  if (!alternate) return false
+  const historicalCwd = path.posix.join(path.posix.dirname(cwd), alternate)
+  if (!matchesJianyingMcpConfig(entry, { ...expected, cwd: historicalCwd })) return false
+  try { return realpathSync.native(cwd) === realpathSync.native(historicalCwd) }
+  catch { return false }
 }
 
 export function jianyingMcpConfig(cwd: string): { ok: true; entry: JianyingMcpConfig } | { ok: false; error: string } {
