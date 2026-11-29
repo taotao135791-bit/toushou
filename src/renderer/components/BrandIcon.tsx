@@ -7,12 +7,13 @@ import feishu from '../assets/brands/feishu.png'
 import google from '../assets/brands/google-ads.svg'
 import figma from '../assets/brands/figma.svg'
 import appsflyer from '../assets/brands/appsflyer.png'
+import adjust from '../assets/brands/adjust.png'
 import dingtalk from '../assets/brands/dingtalk.png'
 import jianying from '../assets/brands/jianying.png'
 import socialpeta from '../assets/brands/socialpeta.png'
 
-type Brand = ToolBrand | 'dingtalk' | 'jianying' | 'socialpeta'
-const images: Record<Brand, string> = { facebook, tiktok, feishu, google, figma, appsflyer, dingtalk, jianying, socialpeta }
+type Brand = ToolBrand | 'jianying' | 'socialpeta'
+const images: Record<Brand, string> = { facebook, tiktok, feishu, google, figma, appsflyer, adjust, dingtalk, jianying, socialpeta }
 
 interface Props { brand?: Brand | null; size?: number; className?: string; title?: string }
 

@@ -1,4 +1,5 @@
-import { AttachedImage, PromptAttachments } from './ChatAttachment'
+import { PromptAttachments } from './ChatAttachment'
+import ChatMediaGallery, { promptImageItem } from './ChatMediaGallery'
 import BoardsIcon from './BoardsIcon'
 import { memo, useEffect, useRef, useState } from 'react'
 import {
@@ -281,15 +282,9 @@ function MessageItem({ message, index = -1, lastUserIndex = -1, sessionId = null
                 : 'border-line'
             }`}
           >
-            {message.images && message.images.length > 0 && (
-              <div className="mb-1.5 flex flex-wrap gap-1.5">
-                {message.images.map((img, i) => (
-                  <AttachedImage key={i} image={img} />
-                ))}
-              </div>
-            )}
             {hasSkill ? (
               <div className="space-y-2">
+                {message.images?.length ? <ChatMediaGallery items={message.images.map(promptImageItem)} /> : null}
                 {parts.map((part, index) => part.kind === 'skill' ? (
                   <SkillMessageCard key={index} name={part.name} instruction={part.instruction} body={part.body} />
                 ) : (
@@ -297,7 +292,7 @@ function MessageItem({ message, index = -1, lastUserIndex = -1, sessionId = null
                 ))}
               </div>
             ) : (
-              <PromptAttachments text={message.content} />
+              <PromptAttachments text={message.content} images={message.images} />
             )}
           </div>
           {message.deliveryUnknown && (
@@ -465,6 +460,7 @@ function MessageItem({ message, index = -1, lastUserIndex = -1, sessionId = null
         </div>
       )}
       <Markdown content={guideSplit.clean} replyAttachments />
+      {message.images?.length ? <ChatMediaGallery items={message.images.map(promptImageItem)} /> : null}
       <ConnectionGuideCard kinds={guideSplit.guides} />
       {hasActionText && showReplyActions && (
         <div className="mt-2 flex flex-wrap items-center gap-1">

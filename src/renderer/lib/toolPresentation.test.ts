@@ -49,6 +49,24 @@ describe('tool presentation', () => {
     expect(presentToolCall(call('toushou_board_add_widget', { type: 'unknown-private-name' }), 'en').summary).toBeNull()
   })
 
+  it('names Adjust attribution calls from each supported runtime envelope', () => {
+    const tool = 'toushou_adjust_reporting'
+    const input = { action: 'call', name: 'reporting_tool', arguments: { app_token: 'synthetic-private-id' } }
+    const output = { content: [{ type: 'text', text: '{"ok":true}' }] }
+    for (const record of [
+      call(tool, input, output),
+      call('write', { path: `xd://${tool}`, content: JSON.stringify(input) }, output),
+      call('bash', { command: `${tool} --json '${JSON.stringify(input)}'` }, output)
+    ]) {
+      expect(toolBrandForCall(record)).toBe('adjust')
+      expect(presentToolCall(record, 'zh')).toMatchObject({ label: '查询 Adjust 归因报表', status: 'completed', summary: null })
+      expect(presentToolCall(record, 'en').label).toBe('Read Adjust attribution report')
+    }
+    expect(presentToolCall(call(`${tool}_other`), 'en').label).toBe('Tool call')
+    expect(presentToolCall(call('bash', { command: `${tool} --help` }), 'en').label).toBe('Run command')
+    expect(toolBrandForCall(call('bash', { command: `${tool} | cat` }))).toBeNull()
+  })
+
   it.each([
     ['toushou_dingtalk_create_document', '创建钉钉文档', 'Create DingTalk document'],
     ['toushou_dingtalk_append_document', '向钉钉文档追加正文', 'Append to DingTalk document'],

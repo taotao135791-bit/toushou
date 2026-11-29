@@ -1,6 +1,7 @@
 const { execFileSync } = require('node:child_process')
 const { renameSync, writeFileSync, chmodSync } = require('node:fs')
 const path = require('node:path')
+const { packMediaTools } = require('./pack-media-tools.cjs')
 
 /**
  * Two launch fixes for unsigned mac builds:
@@ -17,6 +18,7 @@ const path = require('node:path')
  *    before exec'ing the real Electron binary.
  */
 exports.default = async function afterPack(context) {
+  packMediaTools(context)
   if (context.electronPlatformName !== 'darwin') return
   const product = context.packager.appInfo.productFilename
   const appPath = path.join(context.appOutDir, `${product}.app`)

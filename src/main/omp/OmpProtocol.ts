@@ -1,6 +1,7 @@
 import { ExtensionUiAnswer, PanelOpenRequest, SessionEvent, SessionState } from '../../shared/types'
 import { normalizeToolCall } from '../../shared/toolNames'
 import { assistantReplyKey } from '../assistantReplyKey'
+import { messageContentImages } from '../imageValidation'
 import { safeBrowserPanelUrl } from '../navigation'
 import { safeExtensionExternalUrl } from './extensionLinks'
 import { modelThinkingEfforts } from './modelThinking'
@@ -272,7 +273,7 @@ export function normalizeRpcFrame(
       // stopReason:'error' with errorMessage on the final assistant message.
       // Surface it or the user sees a silent dead turn.
       const msg = payload.message as
-        | { role?: string; stopReason?: string; errorMessage?: string }
+        | { role?: string; stopReason?: string; errorMessage?: string; content?: unknown }
         | undefined
       if (msg?.role === 'assistant' && msg.stopReason === 'error' && msg.errorMessage) {
         return {
@@ -287,7 +288,8 @@ export function normalizeRpcFrame(
         }
       }
       const replyKey = assistantReplyKey(msg)
-      if (replyKey) return { kind: 'event', event: { type: 'reply_completed', sessionId, replyKey } }
+      const images = msg?.role === 'assistant' ? messageContentImages(msg.content) : undefined
+      if (replyKey || images) return { kind: 'event', event: { type: 'reply_completed', sessionId, ...(replyKey && { replyKey }), ...(images && { images }) } }
       return { kind: 'none' }
     }
 

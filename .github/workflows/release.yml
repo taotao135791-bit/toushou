@@ -239,10 +239,23 @@ jobs:
             test -s "${app_path}/Contents/Resources/mcp-mention/index.ts"
             test -s "${app_path}/Contents/Resources/appsflyer-toolkit/package.json"
             test -s "${app_path}/Contents/Resources/appsflyer-toolkit/extensions/index.ts"
+            test -s "${app_path}/Contents/Resources/adjust-toolkit/extensions/index.ts"
+            test -s "${app_path}/Contents/Resources/chat-media-history/index.ts"
+            media_tools="${app_path}/Contents/Resources/media-tools"
+            test -s "${media_tools}/SOURCES.txt"
+            test -s "${media_tools}/COPYING.LGPLv2.1"
+            test -s "${media_tools}/build-recipe.cjs"
+            source_archives=("${media_tools}"/ffmpeg-*.tar.xz)
+            test "${#source_archives[@]}" -eq 1
+            test -s "${source_archives[0]}"
             case "${staged}" in
-              release/mac-arm64) file "${app_bin}" | grep -Eq 'arm64|arm64e' ;;
-              release/mac) file "${app_bin}" | grep -Eq 'x86_64|x86-64' ;;
+              release/mac-arm64) expected_arch=arm64 ;;
+              release/mac) expected_arch=x86_64 ;;
             esac
+            for binary in "${app_bin}" "${media_tools}/ffmpeg" "${media_tools}/ffprobe"; do
+              test -x "${binary}"
+              lipo "${binary}" -verify_arch "${expected_arch}"
+            done
           done
 
           blockmaps="$(find release -maxdepth 1 -type f -name '*.blockmap' | wc -l | tr -d '[:space:]')"
@@ -269,6 +282,8 @@ jobs:
           entry="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${apps[0]}/Contents/Info.plist")"
           app_bin="${apps[0]}/Contents/MacOS/${entry}"
           test -x "${app_bin}"
+          "${apps[0]}/Contents/Resources/media-tools/ffmpeg" -version | sed -n '1p'
+          "${apps[0]}/Contents/Resources/media-tools/ffprobe" -version | sed -n '1p'
           node tools/release-smoke.cjs "${app_bin}"
 
       - name: Generate SHA-256 checksums

@@ -1,7 +1,7 @@
 import type { ToolCallRecord } from './toolCalls'
-import { mountedDingTalkAction } from './toolPresentation'
+import { mountedConnectionAction } from './toolPresentation'
 
-export type ToolBrand = 'facebook' | 'tiktok' | 'feishu' | 'dingtalk' | 'google' | 'figma' | 'appsflyer'
+export type ToolBrand = 'facebook' | 'tiktok' | 'feishu' | 'dingtalk' | 'google' | 'figma' | 'appsflyer' | 'adjust'
 export interface WebsiteSource { url: string; hostname: string }
 
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -19,7 +19,7 @@ function actionFor(call: ToolCallRecord): { name: string; input: Record<string, 
   if (cached) return cached
   let name = call.tool.toLowerCase()
   let input = parse(call.input)
-  if (name === 'bash') name = mountedDingTalkAction(input?.command) ?? name
+  if (name === 'bash') name = mountedConnectionAction(input?.command) ?? name
   if ((name === 'read' || name === 'write') && typeof input?.path === 'string') {
     const proxy = /^xd:\/\/([a-z][a-z0-9_]{0,127})$/.exec(input.path)
     if (proxy) { name = proxy[1]; input = call.tool.toLowerCase() === 'write' ? parse(input.content) : null }
@@ -61,6 +61,7 @@ export function toolBrandForCall(call: ToolCallRecord): ToolBrand | null {
   const { name } = actionFor(call)
   if (/^(?:mcp__tiktok_ads_|toushou_tiktok_|touhou_tiktok_)/.test(name) || ['auth_advertiser_get', 'advertiser_info_get', 'report_integrated_get'].includes(name)) return 'tiktok'
   if (/^(?:mcp__appsflyer_|toushou_appsflyer_)/.test(name) || ['get_apps', 'analytics_fetch_aggregated_data'].includes(name)) return 'appsflyer'
+  if (/^(?:mcp__adjust_|toushou_adjust_)/.test(name)) return 'adjust'
   if (/^(?:mcp__feishu_|mcp__lark_|feishu_|lark_)/.test(name)) return 'feishu'
   if (name.startsWith('toushou_dingtalk_')) return 'dingtalk'
   if (/^(?:mcp__facebook_ads_|mcp__meta_ads_|toushou_facebook_|toushou_fb_|facebook_ads_|fb_)/.test(name)) return 'facebook'

@@ -11,13 +11,14 @@ import AdsCopyModelsSection from '../components/AdsCopyModelsSection'
 import TikTokAdsConnectionCard from '../components/TikTokAdsConnectionCard'
 import MetaAdsConnectionCard from '../components/MetaAdsConnectionCard'
 import AppsFlyerConnectionCard from '../components/AppsFlyerConnectionCard'
+import AdjustConnectionCard from '../components/AdjustConnectionCard'
 import FigmaConnectionCard from '../components/FigmaConnectionCard'
 import DingTalkConnectionCard from '../components/DingTalkConnectionCard'
 import BrandIcon from '../components/BrandIcon'
 import JianyingConnectionCard, { useJianyingConnection } from '../components/JianyingConnectionCard'
 import type { ConnectionOverviewId, ConnectionOverviewStatus } from '../components/connectionOverviewStatus'
 
-const detailIds = ['feishu', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'figma', 'jianying', 'socialpeta', 'mcp', 'copy-models'] as const
+const detailIds = ['feishu', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'adjust', 'figma', 'jianying', 'socialpeta', 'mcp', 'copy-models'] as const
 type ConnectionDetail = typeof detailIds[number]
 type BadgeTone = 'neutral' | 'positive' | 'attention' | 'error'
 type OverviewBadge = { label: I18nKey; tone: BadgeTone; pending?: boolean }
@@ -363,6 +364,7 @@ export default function ConnectionsPage() {
     { id: 'tiktok', title: t('connections.tiktok'), description: 'connections.overview.tiktok', icon: <BrandIcon brand="tiktok" size={25} />, badge: badgeFor('tiktok') },
     { id: 'meta', title: 'Meta Ads', description: 'connections.overview.meta', icon: <BrandIcon brand="facebook" size={25} />, badge: badgeFor('meta') },
     { id: 'appsflyer', title: 'AppsFlyer', description: 'connections.overview.appsflyer', icon: <BrandIcon brand="appsflyer" size={25} />, badge: badgeFor('appsflyer') },
+    { id: 'adjust', title: 'Adjust', description: 'connections.overview.adjust', icon: <BrandIcon brand="adjust" size={25} />, badge: badgeFor('adjust') },
     { id: 'figma', title: t('connections.figma'), description: 'connections.overview.figma', icon: <BrandIcon brand="figma" size={23} />, badge: badgeFor('figma') },
     { id: 'jianying', title: t('connections.jianying'), description: 'connections.overview.jianying', icon: <BrandIcon brand="jianying" size={25} />, badge: statusBadges[jianying.overviewStatus] },
     { id: 'socialpeta', title: t('connections.socialpeta'), description: 'connections.overview.socialpeta', icon: <BrandIcon brand="socialpeta" size={25} />, badge: statusBadges[socialpetaStatus] },
@@ -613,6 +615,7 @@ export default function ConnectionsPage() {
           <div hidden={selected !== 'tiktok'} data-connection-detail="tiktok"><TikTokAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'meta'} data-connection-detail="meta"><MetaAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'appsflyer'} data-connection-detail="appsflyer"><AppsFlyerConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'adjust'} data-connection-detail="adjust"><AdjustConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'figma'} data-connection-detail="figma"><FigmaConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'jianying'} data-connection-detail="jianying"><JianyingConnectionCard connection={jianying} /></div>
           <div hidden={selected !== 'socialpeta'} data-connection-detail="socialpeta"><SocialpetaConnectionSection active={selected === 'socialpeta'} onStatus={setSocialpetaStatus} /></div>

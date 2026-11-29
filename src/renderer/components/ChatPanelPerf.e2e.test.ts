@@ -82,6 +82,19 @@ describe('ChatPanel background metadata rendering', () => {
       expect(data.projectionWork.completedElapsed).toBe(true)
       expect(data.homeTray.opensBelow).toBe(true)
       expect(data.homeTray.draft).toContain('Unsent default folder brief')
+      expect(data.homeTray.draft).toContain('Use the Adjust connection to')
+      expect(data.homeTray.draft).not.toContain('@mcp:')
+      expect(data.trayConnections).toEqual({
+        firstGroup: 'Connections',
+        labels: ['DingTalk', 'Adjust', 'Figma', 'Jianying', 'Socialpeta(广大大)', 'synthetic-ads'],
+        distinctLogos: 5,
+        hidden: true
+      })
+      expect(data.plusGroup).toBe('Connections')
+      expect(data.expiredAdjust).toEqual({ route: '/connections?connection=adjust', draft: data.homeTray.draft })
+      expect(data.mentionLabels.some((label: string) => label.includes('Socialpeta(广大大)'))).toBe(true)
+      expect(data.mentionLabels).toContain('Figma')
+      expect(data.mentionLabels.some((label: string) => label.includes('disabled-synthetic'))).toBe(false)
       expect(data.defaultRecovery).toEqual({ message: true, path: true, button: 'Reselect folder…', destination: 'Default workspace' })
       expect(data.defaultRecovered).toEqual({ calls: ['default'], workspace: '/synthetic/default-save-folder', source: 'default', missing: false, promptGone: true, draft: 'Unsent default folder brief' })
       expect(data.pickerUndo).toBe('Review')

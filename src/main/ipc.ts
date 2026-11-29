@@ -2,7 +2,10 @@ import { isAutoCompactThreshold } from '../shared/compaction'
 import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
-import { handleChatAttachment, openChatAttachmentFolder, transcriptReferencesAttachment } from './chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
+import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
+import { adjustConnection } from './integrations/adjust/adjustConnection'
 import type { MoveConversationResult, ReplyForkTarget } from '../shared/types'
 import { suspendedFacebookBrowserResult } from './legacyFacebookBrowser'
 import { ipcMain, dialog, shell, app, BrowserWindow, IpcMainInvokeEvent } from 'electron'
@@ -1821,25 +1824,25 @@ export function registerIpc() {
 
   // Resolve attachment capabilities in Main. Use the same journal identity
   // for live sessions and history previews of the same conversation.
-  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean) {
+  async function attachmentContext(event: IpcMainInvokeEvent, grantId: unknown, sessionId: unknown) {
     const workspace = requireGrant(grantId)
-    if (!workspace) return 'unavailable'
+    if (!workspace) return
     let readMessages: () => ReturnType<typeof readSessionTranscript> = async () => null
     let attachmentSessionScope: string | undefined
     try {
       if (sessionId != null) {
-        if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return 'unavailable'
+        if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return
         if (sessionId.startsWith('preview:')) {
           const historyId = sessionId.slice(8)
           const context = { workspaceGrantId: workspace.grant.id, workspaceRealPath: workspace.realPath, ownerWebContentsId: event.sender.id }
           const journal = await historySessionGrantManager.resolve(historyId, context)
-          if (!journal) return 'unavailable'
+          if (!journal) return
           attachmentSessionScope = JSON.stringify([event.sender.id, 'journal', journal])
           readMessages = () => historySessionGrantManager.withResolved(historyId, context,
             journal => readSessionFileTranscript(journal, { hydrateImages: false }))
         } else {
           const live = getSession(sessionId)
-          if (!live || canonicalExistingPath(live.cwd) !== workspace.realPath) return 'unavailable'
+          if (!live || canonicalExistingPath(live.cwd) !== workspace.realPath) return
           const journal = live.sessionFile ?? live.resumeFrom
           const canonicalJournal = journal ? await fs.promises.realpath(journal).catch(() => undefined) : undefined
           attachmentSessionScope = canonicalJournal
@@ -1852,14 +1855,43 @@ export function registerIpc() {
         directory: getWorkspaceSystemPaths().downloads,
         isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await readMessages(), path, kind)
       }
-      return folder ? await openChatAttachmentFolder(workspace.realPath, target, downloads)
-        : await handleChatAttachment(workspace.realPath, target, action, downloads, attachmentSessionScope)
+      return { workspace, downloads, attachmentSessionScope, readMessages }
+    } catch { return undefined }
+  }
+  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean) {
+    const context = await attachmentContext(event, grantId, sessionId)
+    if (!context) return 'unavailable'
+    try {
+      return folder ? await openChatAttachmentFolder(context.workspace.realPath, target, context.downloads)
+        : await handleChatAttachment(context.workspace.realPath, target, action, context.downloads, context.attachmentSessionScope)
     } catch { return 'unavailable' }
   }
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT, (event, grantId, target, action, sessionId) =>
     dispatchAttachment(event, grantId, target, action, sessionId, false))
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, (event, grantId, directory, sessionId) =>
     dispatchAttachment(event, grantId, directory, null, sessionId, true))
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_GRANT_DROPPED_FILE, (event, trustedPath: unknown) =>
+    rememberChatMediaSelection(trustedPath, event.sender.id))
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown) => {
+    if (typeof target !== 'string' || target.length > 4096 || (mode !== 'thumbnail' && mode !== 'open' && mode !== 'draft')) return null
+    try {
+      const selected = await selectedChatMediaPath(target)
+      if (mode === 'draft' && selected) return await inspectChatMedia(selected, event.sender)
+      const context = await attachmentContext(event, grantId, sessionId)
+      if (!context) return null
+      // Optimistic user bubbles appear before the runtime persists the prompt.
+      const userSelected = selected && (wasChatMediaJustSelected(target, event.sender.id) ||
+        transcriptReferencesFile((await context.readMessages())?.filter(message => message.role === 'user') ?? null, target))
+      const source = await resolveChatMediaSource(context.workspace.realPath, target, context.downloads, context.attachmentSessionScope, mode === 'open', userSelected ? selected : undefined)
+      return source ? await inspectChatMedia(source, event.sender) : null
+    } catch { return null }
+  })
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_CONVERT, (event, playbackUrl: unknown) => convertChatVideoPreview(playbackUrl, event.sender))
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_STATUS, () => adjustConnection.status())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_CONNECT, () => adjustConnection.connect())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_CANCEL, () => adjustConnection.cancel())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_CHECK, () => adjustConnection.check())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_DISCONNECT, () => adjustConnection.disconnect())
   let workspaceIcons: Promise<{ finder?: string; terminal?: string }> | undefined
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_APP_ICONS, () => {
     if (process.platform !== 'win32') return {}
@@ -3622,7 +3654,7 @@ export function registerIpc() {
     return result.canceled ? null : result.filePaths[0]
   })
 
-  ipcMain.handle(IPC_CHANNELS.DIALOG_SELECT_FILE, async (_event, filters?: unknown, asComposerAttachment?: boolean) => {
+  ipcMain.handle(IPC_CHANNELS.DIALOG_SELECT_FILE, async (event, filters?: unknown, asComposerAttachment?: boolean) => {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
       filters: sanitizeDialogFilters(filters)
@@ -3634,6 +3666,7 @@ export function registerIpc() {
       if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext) || /^(avif|heic|heif|svg|bmp|tiff?|ico)$/.test(ext)) {
         return readSelectedImage(selected)
       }
+      await rememberChatMediaSelection(selected, event.sender.id)
     }
     return selected
   })

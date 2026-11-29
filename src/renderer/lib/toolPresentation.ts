@@ -14,6 +14,7 @@ const LABELS: Record<string, Label> = {
   toushou_tiktok_status: ['检查 TikTok 连接', 'Check TikTok connection'], touhou_tiktok_status: ['检查 TikTok 连接', 'Check TikTok connection'],
   toushou_tiktok_update: ['更新 TikTok 报表', 'Update TikTok report'], touhou_tiktok_update: ['更新 TikTok 报表', 'Update TikTok report'],
   toushou_appsflyer_apps: ['查看 AppsFlyer 应用', 'View AppsFlyer apps'], toushou_appsflyer_query: ['查询 AppsFlyer 归因', 'Query AppsFlyer attribution'],
+  toushou_adjust_reporting: ['查询 Adjust 归因报表', 'Read Adjust attribution report'],
   toushou_dingtalk_search_messages: ['搜索钉钉消息', 'Search DingTalk messages'],
   toushou_dingtalk_search_documents: ['搜索钉钉文档', 'Search DingTalk documents'],
   toushou_dingtalk_read_document: ['阅读钉钉文档', 'Read DingTalk document'],
@@ -65,13 +66,14 @@ PROXY_TOOLS.add('toushou_dingtalk_append_document')
 PROXY_TOOLS.add('toushou_dingtalk_workspace_catalog')
 PROXY_TOOLS.add('toushou_dingtalk_workspace_read')
 PROXY_TOOLS.add('toushou_dingtalk_workspace_write')
+PROXY_TOOLS.add('toushou_adjust_reporting')
 // OMP 19 mounts extension tools as shell commands. Recognize only a single
 // literal invocation. Pipelines, substitutions and compound commands keep
 // their ordinary command label.
-const mountedDingTalk = /^(toushou_dingtalk_[a-z_]+)(?:[ \t]+(?:'[^'\r\n]*'|"[^"\x60$\\\r\n]*"|[a-zA-Z0-9_.:/=,+-]+))*[ \t]*$/
-export function mountedDingTalkAction(command: unknown): string | null {
+const mountedConnectionTool = /^(toushou_dingtalk_[a-z_]+|toushou_adjust_reporting)(?:[ \t]+(?:'[^'\r\n]*'|"[^"\x60$\\\r\n]*"|[a-zA-Z0-9_.:/=,+-]+))*[ \t]*$/
+export function mountedConnectionAction(command: unknown): string | null {
   if (typeof command !== 'string' || command.length > 80_000 || /[\r\n]/.test(command)) return null
-  const match = mountedDingTalk.exec(command.trimStart())
+  const match = mountedConnectionTool.exec(command.trimStart())
   if (!match || !PROXY_TOOLS.has(match[1]) || /(?:^|[ \t])(?:--help|-h)(?:[ \t]|$)/.test(command)) return null
   return match[1]
 }
@@ -121,7 +123,7 @@ function computeToolPresentation(call: ToolCallRecord, language: Language): Tool
   const name = call.tool.toLowerCase()
   let action = name
   let input = object(parse(call.input))
-  if (name === 'bash') action = mountedDingTalkAction(input?.command) ?? name
+  if (name === 'bash') action = mountedConnectionAction(input?.command) ?? name
   const viewingSchema = name === 'read' && typeof input?.path === 'string' && /^xd:\/\/toushou_[a-z0-9_]{1,112}$/.test(input.path)
   if (name === 'write' && typeof input?.path === 'string' && input.path.startsWith('xd://')) {
     const proxy = /^xd:\/\/(toushou_[a-z0-9_]+)$/.exec(input.path)?.[1]

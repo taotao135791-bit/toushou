@@ -56,6 +56,14 @@ describe('mapAgentMessages', () => {
     expect(out[0]).toMatchObject({ role: 'assistant', content: 'answer', thinking: 'hmm' })
   })
 
+  it('retains an image-only assistant reply in restored history', () => {
+    const image = { mimeType: 'image/png', data: 'AA==' }
+    expect(mapAgentMessages([user('make a thumbnail'), assistant({ type: 'image', ...image })])).toMatchObject([
+      { role: 'user', content: 'make a thumbnail' },
+      { role: 'assistant', content: '', images: [image] }
+    ])
+  })
+
   it('joins multiple thinking blocks with newlines', () => {
     const out = mapAgentMessages([
       assistant(
@@ -188,4 +196,12 @@ it('restores prompt images alongside text and preserves image-only turns', () =>
   const expected = [{ mimeType: image.mimeType, data: image.data }]
   const mapped = mapAgentMessages([{ role: 'user', content: [image] }, { role: 'user', content: [textBlock('Inspect'), image] }])
   expect(mapped).toMatchObject([{ content: '', images: expected }, { content: 'Inspect', images: expected }])
+})
+
+it('restores consecutive image-only assistant replies as distinct answers', () => {
+  const image = { type: 'image', mimeType: 'image/png', data: 'UE5H' }
+  const alternate = { ...image, data: 'R0lG' }
+  const mapped = mapAgentMessages([assistant(image), assistant(alternate)])
+  expect(mapped.map(reply => reply.images?.[0].data)).toEqual([image.data, alternate.data])
+  expect(new Set(mapped.map(reply => reply.replyKey)).size).toBe(2)
 })

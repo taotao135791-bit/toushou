@@ -11,6 +11,8 @@ import type { ReadingSnapshotExportResult } from './readingSnapshotExport'
 import type { HtmlBoardOpenInput, HtmlBoardSaveInput, HtmlBoardExportInput, HtmlBoardDocumentResult, HtmlBoardExportResult } from '../shared/htmlBoard'
 import type { HtmlBoardAiInput, HtmlBoardAiResult } from '../shared/htmlBoardAi'
 import type { ChatBoardPreviewInput, ChatBoardPreviewResult } from '../shared/chatBoardPreview'
+import type { ChatMediaPreview } from '../shared/chatMedia'
+import type { AdjustConnectionSnapshot } from '../shared/adjustConnection'
 import type { BoardHighlightsEvidenceResult, BoardHighlightsValidationResult, BoardHighlightsApplyResult } from '../shared/boardHighlights'
 import type {
   FbAccountBalanceRefreshResult,
@@ -527,6 +529,14 @@ export interface ElectronAPI {
   /** Open, save or show a conversation attachment in its system folder. */
   chatAttachment: (workspaceId: string, target: string, action: 'open' | 'save' | 'reveal', sessionId?: string | null) => Promise<'ok' | 'unavailable' | 'cancelled'>
   openChatAttachmentFolder: (workspaceId: string, directory: string, sessionId?: string | null) => Promise<'ok' | 'unavailable'>
+  getChatMedia: (workspaceId: string | null, target: string, sessionId: string | null, mode: 'thumbnail' | 'open' | 'draft') => Promise<ChatMediaPreview | null>
+  convertChatVideo: (playbackUrl: string) => Promise<string | null>
+  grantDroppedChatMedia: (file: File) => Promise<void>
+  adjustConnectionStatus: () => Promise<AdjustConnectionSnapshot>
+  adjustConnectionConnect: () => Promise<AdjustConnectionSnapshot>
+  adjustConnectionCancel: () => Promise<AdjustConnectionSnapshot>
+  adjustConnectionCheck: () => Promise<AdjustConnectionSnapshot>
+  adjustConnectionDisconnect: () => Promise<AdjustConnectionSnapshot>
   platform: NodeJS.Platform
   workspaceAppIcons: () => Promise<{ finder?: string; terminal?: string }>
   /** Open the granted workspace in its platform file manager, terminal or VS Code. */
@@ -1076,6 +1086,17 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.GIT_FILE_DIFF, grantId, filePath),
   chatAttachment: (workspaceId, target, action, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT, workspaceId, target, action, sessionId),
   openChatAttachmentFolder: (workspaceId, directory, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, workspaceId, directory, sessionId),
+  getChatMedia: (workspaceId, target, sessionId, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, workspaceId, target, sessionId, mode),
+  convertChatVideo: playbackUrl => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_CONVERT, playbackUrl),
+  grantDroppedChatMedia: async file => {
+    const filePath = webUtils.getPathForFile(file)
+    if (filePath) await ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_GRANT_DROPPED_FILE, filePath)
+  },
+  adjustConnectionStatus: () => ipcRenderer.invoke(IPC_CHANNELS.ADJUST_CONNECTION_STATUS),
+  adjustConnectionConnect: () => ipcRenderer.invoke(IPC_CHANNELS.ADJUST_CONNECTION_CONNECT),
+  adjustConnectionCancel: () => ipcRenderer.invoke(IPC_CHANNELS.ADJUST_CONNECTION_CANCEL),
+  adjustConnectionCheck: () => ipcRenderer.invoke(IPC_CHANNELS.ADJUST_CONNECTION_CHECK),
+  adjustConnectionDisconnect: () => ipcRenderer.invoke(IPC_CHANNELS.ADJUST_CONNECTION_DISCONNECT),
   platform: process.platform,
   workspaceAppIcons: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_APP_ICONS),
   /** Open the granted workspace in its platform file manager, terminal or VS Code. */

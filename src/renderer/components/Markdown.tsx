@@ -2,6 +2,7 @@ import { createContext, useContext, ComponentPropsWithoutRef, ReactElement, Reac
 import ReactMarkdown, { defaultUrlTransform, type Options } from 'react-markdown'
 import { chatAttachment } from '@shared/chatAttachment'
 import { AttachmentCard, AttachmentFolderCard, AttachmentFolderMention, AttachmentMention } from './ChatAttachment'
+import ChatMediaGallery, { chatMediaItem } from './ChatMediaGallery'
 import { groupReplyAttachments, indexReplyAttachments } from './replyAttachments'
 import { isInlineFilePath } from '@shared/replyAttachmentPaths'
 import remarkGfm from 'remark-gfm'
@@ -134,6 +135,15 @@ function ReplyAttachmentList({ children }: { children?: ReactNode }) {
   return <ul aria-label={label} className="chat-attachment-list">{children}</ul>
 }
 
+function ReplyMediaGallery({ media }: { media: string }) {
+  // The value is emitted by the reply attachment transform. Raw HTML is not rendered.
+  const files: { target: string; label: string }[] = JSON.parse(media)
+  return <ChatMediaGallery items={files.flatMap(file => {
+    const item = chatMediaItem(file.target, file.label)
+    return item ? [item] : []
+  })} />
+}
+
 const replyComponents = {
   ...components,
   a: BrowserLink,
@@ -144,7 +154,8 @@ const replyComponents = {
   'reply-attachment-folder': AttachmentFolderMention,
   'reply-attachment-folder-card': AttachmentFolderCard,
   'reply-attachment-card': AttachmentCard,
-  'reply-attachment-list': ReplyAttachmentList
+  'reply-attachment-list': ReplyAttachmentList,
+  'reply-media-gallery': ReplyMediaGallery
 }
 
 /** Minimum spacing between full markdown parses while a reply is streaming. */

@@ -48,7 +48,14 @@ app.whenReady().then(async () => {
       preload: path.join(dir, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false
     } })
     await win.loadFile(path.join(dir, 'index.html'))
-    const js = s => win.webContents.executeJavaScript(s)
+    const js = async script => {
+      const result = await win.webContents.executeJavaScript(`(() => {
+        try { return { ok: true, value: (${script}) }; }
+        catch (error) { return { ok: false, message: String(error) }; }
+      })()`)
+      if (!result.ok) throw new Error(`Renderer failed to evaluate ${script}: ${result.message}`)
+      return result.value
+    }
     const wait = async s => {
       const deadline = Date.now() + 5000
       while (!await js('Boolean(' + s + ')')) {
@@ -124,6 +131,11 @@ app.whenReady().then(async () => {
     }
     await choose(select('Input types for custom/new'), 'image')
     await saveAndClose()
+    // Saving closes the form before the provider list refreshes over IPC.
+    await wait(`[...document.querySelectorAll('button[title="Edit"]')].some(button => {
+      const summary = button.parentElement.previousElementSibling;
+      return summary?.firstElementChild?.textContent === 'relay' && summary.lastElementChild?.textContent.endsWith(' · 3 models');
+    })`)
     await chooseCustom('relay')
     assert.equal(await js(newContext + '.value'), '1000000')
     assert.equal(await js(legacy + '.value'), '131072')

@@ -347,7 +347,7 @@ export interface ReplyForkTarget {
 }
 
 export type SessionEvent =
-  | { type: 'reply_completed'; sessionId: string; replyKey: string }
+  | { type: 'reply_completed'; sessionId: string; replyKey?: string; images?: Pick<PromptImage, 'data' | 'mimeType'>[] }
   | { type: 'title_changed'; sessionId: string; title: string; source: SessionTitleSource; revision: number }
   | { type: 'connected'; sessionId: string }
   | {

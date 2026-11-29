@@ -16,6 +16,8 @@ import { dingTalkBridgeEnv } from '../dingTalkBridge'
 import { tasksBridgeEnv } from '../tasksBridge'
 import { tiktokBridgeEnv } from '../tiktokBridge'
 import { appsFlyerToolEnv } from '../appsflyerConnection'
+import { adjustBridgeEnv } from '../integrations/adjust/adjustBridge'
+import { bundledMediaToolDirectory } from '../mediaTools'
 import { boardsBridgeEnv } from '../boardsBridge'
 import { memoryBridgeEnv } from '../memoryBridge'
 import { adsCopyBridgeEnv } from '../adsCopyBridge'
@@ -202,6 +204,10 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
       : path.join(app.getAppPath(), 'resources', 'context-policy', 'index.ts')
     args.push('--config', contextPolicyFile)
     if (existsSync(contextExtension)) args.push('-e', contextExtension)
+    const mediaHistory = app.isPackaged
+      ? path.join(process.resourcesPath, 'chat-media-history', 'index.ts')
+      : path.join(app.getAppPath(), 'resources', 'chat-media-history', 'index.ts')
+    if (existsSync(mediaHistory)) args.push('-e', mediaHistory)
     const plan = resolvePermissionModeCurrent(opts.permissionMode)
     // Restricted runtime profiles keep their fixed tool allowlist.
     if (!plan.tools) {
@@ -240,11 +246,13 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
   args.push(...buildAgentArgs(opts.language, opts.skillSystemPrompt))
 
   const approvalConfigFile = writeApprovalConfig(sessionId, approval)
+  const mediaTools = bundledMediaToolDirectory()
+  const searchDirectories = executableSearchDirs()
   return {
     command: cli.path ?? cli.command,
     args,
     env: resolveSubprocessEnv(opts.envMode ?? 'inherit', {
-      PATH: executableSearchDirs().join(path.delimiter),
+      PATH: (mediaTools ? [...searchDirectories, mediaTools] : searchDirectories).join(path.delimiter),
       HOME: homedir(),
       FORCE_COLOR: '0',
       OMP_APPROVAL_CONFIG: approvalConfigFile,
@@ -258,6 +266,7 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
       ...tasksBridgeEnv(sessionId),
       ...tiktokBridgeEnv(sessionId),
       ...appsFlyerToolEnv(),
+      ...adjustBridgeEnv(sessionId),
       ...boardsBridgeEnv(sessionId),
       ...memoryBridgeEnv(sessionId),
       ...adsCopyBridgeEnv(sessionId),

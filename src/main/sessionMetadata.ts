@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { HistoricalAgentRecord, SubagentAgentSource } from '../shared/types'
+import { collectChatPromptImageRefs, type ChatPromptImageRefs } from './sessionPromptImageRefs'
 
 /**
  * OMP session reconstruction. The session JSONL is an append-only TREE, not a
@@ -83,7 +84,7 @@ export function resolveActivePath(entries: SessionEntry[]): SessionEntry[] {
 }
 
 /** Reconstruct per-turn model/thinking from the active path only. */
-export async function reconstructSessionMetadata(sessionFile: string): Promise<{ turns: TurnExecutionMetadata[]; autoThinking?: boolean }> {
+export async function reconstructSessionMetadata(sessionFile: string): Promise<{ turns: TurnExecutionMetadata[]; autoThinking?: boolean; promptImages?: ChatPromptImageRefs }> {
   let text: string
   try {
     text = await readFile(sessionFile, 'utf8')
@@ -93,11 +94,13 @@ export async function reconstructSessionMetadata(sessionFile: string): Promise<{
 
   const activePath = resolveActivePath(parseSessionEntries(text))
   const out: TurnExecutionMetadata[] = []
+  const promptImages: ChatPromptImageRefs = new Map()
   let currentModel: string | undefined
   let autoThinking: boolean | undefined
   let currentThinking: string | undefined
 
   for (const entry of activePath) {
+    if (entry.type === 'custom') collectChatPromptImageRefs(entry, promptImages)
     if (entry.type === 'model_change') {
       const role = typeof entry.role === 'string' && entry.role ? entry.role : 'default'
       // OMP persists model changes for every semantic role in one session.
@@ -117,7 +120,7 @@ export async function reconstructSessionMetadata(sessionFile: string): Promise<{
     }
   }
 
-  return { turns: out, autoThinking }
+  return { turns: out, autoThinking, ...(promptImages.size && { promptImages }) }
 }
 
 function asFiniteNumber(value: unknown): number | undefined {

@@ -28,10 +28,13 @@ import { tiktokReportService } from './integrations/tiktok/TikTokRefreshService'
 import { tokenKeepAlive } from './tokenKeepAlive'
 import { installFileLogging } from './lib/logger'
 import { applyWindowTheme, themeBackgroundColor, setThemeSourceMode } from './windowTheme'
+import { registerChatMediaProtocol, registerChatMediaScheme } from './chatMediaPreview'
+import { initAdjustBridge } from './integrations/adjust/adjustBridge'
 
 // File logging must be the first thing main does: it captures the console
 // output of the startup sequence below into userData/logs/main.log.
 installFileLogging()
+registerChatMediaScheme()
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 
@@ -181,6 +184,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  registerChatMediaProtocol()
   console.info(`[app] starting TouShou ${app.getVersion()} (${process.platform}, electron ${process.versions.electron})`)
   try {
     if (!pruneOrphanedHtmlBoards().ok) console.warn('[boards] HTML cleanup needs retry from the boards page')
@@ -217,6 +221,11 @@ app.whenReady().then(async () => {
   // Only the local listener is awaited. Slow authorization restoration stays
   // in the background; first-session reads wait for it at the trusted bridge.
   await initializeAppsFlyerToolBridge()
+  try {
+    await initAdjustBridge()
+  } catch {
+    console.warn('[adjust] tool bridge unavailable')
+  }
   try {
     await initTasksBridge()
     await initTiktokBridge()

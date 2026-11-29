@@ -7,6 +7,7 @@ import { useAppStore } from '../store'
 import { fileManagerRevealKey, useT } from '../i18n'
 import { shortcutPlatform } from '../lib/platformShortcut'
 import MenuPortal from './MenuPortal'
+import ChatMediaGallery, { ChatMediaDialog, chatMediaItem, promptImageItem } from './ChatMediaGallery'
 import audio from '../assets/file-types/audio.svg'
 import docx from '../assets/file-types/docx.svg'
 import pdf from '../assets/file-types/pdf.svg'
@@ -91,10 +92,12 @@ function useAttachment(target: string, folder = false) {
 
 export function AttachmentMention({ target, label, fallbackHref, children }: AttachmentProps & { fallbackHref?: string; children?: ReactNode }) {
   const { file, t, pending, error, activate, contextProps, contextMenu } = useAttachment(target)
+  const [preview, setPreview] = useState(false)
   if (!file) return <>{children ?? (label || target)}</>
   const Icon = mentionIcons[file.kind] ?? FileText
-  const href = file.remote ? file.target : fallbackHref
-  const open = () => void activate(file.revealOnly ? 'reveal' : 'open')
+  const media = chatMediaItem(target, label)
+  const href = file.remote ? file.target : media ? undefined : fallbackHref
+  const open = () => media ? setPreview(true) : void activate(file.revealOnly ? 'reveal' : 'open')
   return <>
     <a href={href} role={href ? undefined : 'link'} tabIndex={href ? undefined : 0} aria-disabled={pending || undefined} title={target}
       {...contextProps}
@@ -109,6 +112,7 @@ export function AttachmentMention({ target, label, fallbackHref, children }: Att
       {children ?? <><Icon size={14} aria-hidden="true" className="mr-1 inline-block align-[-2px]" />{label || file.name}</>}
     </a>
     {contextMenu}
+    {preview && media && <ChatMediaDialog items={[media]} index={0} setIndex={() => {}} onClose={() => setPreview(false)} />}
     {error && <span role="status" className="px-1 text-xs text-amber-700">{t('chat.attachmentUnavailable')}</span>}
   </>
 }
@@ -171,10 +175,19 @@ export function AttachmentCard({ target, label }: AttachmentProps) {
   </span>
 }
 
-export function PromptAttachments({ text }: { text: string }) {
-  if (!text.includes('@')) return <>{text}</>
-  return <>{text.split('\n').map((line, index) => <Fragment key={index}>{index > 0 && '\n'}{line.startsWith('@') && chatAttachment(line.slice(1))
-    ? <AttachmentCard target={line.slice(1)} /> : line}</Fragment>)}</>
+export function PromptAttachments({ text, images = [] }: { text: string; images?: Pick<PromptImage, 'data' | 'mimeType'>[] }) {
+  const media = images.map(promptImageItem)
+  const remaining = text.split('\n').filter(line => {
+    const item = line.startsWith('@') ? chatMediaItem(line.slice(1)) : undefined
+    if (!item) return true
+    media.push(item)
+    return false
+  })
+  return <>
+    {remaining.map((line, index) => <Fragment key={index}>{index > 0 && '\n'}{line.startsWith('@') && chatAttachment(line.slice(1))
+      ? <AttachmentCard target={line.slice(1)} /> : line}</Fragment>)}
+    <ChatMediaGallery items={media} />
+  </>
 }
 
 export const AttachedImage = memo(function AttachedImage({ image, previewUrl }: {

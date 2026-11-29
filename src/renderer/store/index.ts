@@ -1825,10 +1825,15 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
       }
     } else if (event.type === 'reply_completed') {
       streamQueue.pushBarrier(event.sessionId, () => set(state => {
-        const list = state.messages[event.sessionId]
-        const last = list?.at(-1)
-        if (!last || last.role !== 'assistant' || last.toolCall || !last.content || last.replyKey) return state
-        return { messages: { ...state.messages, [event.sessionId]: [...list.slice(0, -1), { ...last, replyKey: event.replyKey }] } }
+        const list = state.messages[event.sessionId] ?? []
+        const last = list.at(-1)
+        if (last?.role === 'assistant' && !last.toolCall && !last.replyKey && (last.content || event.images)) {
+          const reply = { ...last, ...(event.replyKey && { replyKey: event.replyKey }), ...(event.images && { images: event.images }) }
+          return { messages: { ...state.messages, [event.sessionId]: [...list.slice(0, -1), reply] } }
+        }
+        if (!event.images || (event.replyKey && last?.replyKey === event.replyKey)) return state
+        const reply: MessageLike = { id: crypto.randomUUID(), role: 'assistant', content: '', images: event.images, replyKey: event.replyKey }
+        return { messages: { ...state.messages, [event.sessionId]: [...list, reply] } }
       }))
     } else if (event.type === 'thinking') {
       streamQueue.push({ kind: 'thinking', sessionId: event.sessionId, delta: event.delta })

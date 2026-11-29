@@ -1,6 +1,5 @@
 import { useAppStore } from '../store'
 import BrandIcon from './BrandIcon'
-import adjust from '../assets/brands/adjust.png'
 import airbridge from '../assets/brands/airbridge.png'
 import branch from '../assets/brands/branch.png'
 import dfinery from '../assets/brands/dfinery.png'
@@ -9,7 +8,7 @@ import singular from '../assets/brands/singular.png'
 import tenjin from '../assets/brands/tenjin.png'
 
 const partners = [
-  ['Adjust', adjust], ['Airbridge', airbridge], ['Branch', branch],
+  ['Airbridge', airbridge], ['Branch', branch],
   ['DFINERY', dfinery], ['Kochava', kochava], ['Singular', singular], ['Tenjin', tenjin]
 ]
 

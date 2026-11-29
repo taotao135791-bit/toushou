@@ -31,6 +31,10 @@
       "to": "session-topic"
     },
     {
+      "from": "resources/chat-media-history",
+      "to": "chat-media-history"
+    },
+    {
       "from": "resources/mcp-mention",
       "to": "mcp-mention"
     },
@@ -65,6 +69,10 @@
     {
       "from": "resources/appsflyer-toolkit",
       "to": "appsflyer-toolkit"
+    },
+    {
+      "from": "resources/adjust-toolkit",
+      "to": "adjust-toolkit"
     },
     {
       "from": "resources/tasks-toolkit",

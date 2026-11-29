@@ -13,6 +13,7 @@ vi.mock('../omp', () => ({
 }))
 
 import { getSession, getSessionMessages } from '../omp'
+import { assistantReplyKey } from '../assistantReplyKey'
 import { readSessionFileTranscript, readSessionTranscript } from '../sessionTranscript'
 
 describe('readSessionTranscript (OMP_SESSION_TRANSCRIPT handler core)', () => {
@@ -140,6 +141,44 @@ describe('readSessionFileTranscript (instant history preview)', () => {
       expect(row.content).toBe('kept')
       expect(row.images).toBeUndefined()
     } finally { rmSync(temp, { recursive: true, force: true }) }
+  })
+
+  it('restores a pruned prompt receipt and assistant blobs in their respective messages', async () => {
+    const profile = mkdtempSync(path.join(tmpdir(), 'peek-pruned-image-'))
+    try {
+      const sessions = path.join(profile, 'sessions', 'project')
+      const blobs = path.join(profile, 'blobs')
+      mkdirSync(sessions, { recursive: true })
+      mkdirSync(blobs)
+      const file = path.join(sessions, 'session.jsonl')
+      const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvxkAAAAASUVORK5CYII='
+      const png = Buffer.from(data, 'base64')
+      const hash = createHash('sha256').update(png).digest('hex')
+      writeFileSync(path.join(blobs, hash), png)
+      const assistant = { role: 'assistant', timestamp: 102, content: [
+        { type: 'image', mimeType: 'image/png', data: 'blob:sha256:' + hash }
+      ] }
+      writeFileSync(file, [
+        { type: 'custom', customType: 'toushou-chat-user-images', data: {
+          timestamp: 100, images: [{ type: 'image', mimeType: 'image/png', data: 'blob:sha256:' + hash }]
+        } },
+        { type: 'message', message: { role: 'user', timestamp: 100, content: 'same prompt' } },
+        { type: 'message', message: { role: 'assistant', timestamp: 100, content: 'Same timestamp, no image.' } },
+        { type: 'message', message: { role: 'user', timestamp: 101, content: 'same prompt' } },
+        { type: 'message', message: assistant },
+        { type: 'message', message: { ...assistant, timestamp: 103, content: [
+          { type: 'image', mimeType: 'image/png', data: 'blob:sha256:' + '0'.repeat(64) }
+        ] } }
+      ].map(entry => JSON.stringify(entry)).join('\n'))
+      const messages = await readSessionFileTranscript(file, { agentDir: profile })
+      expect(messages?.map(row => row.images?.[0].data)).toEqual([data, undefined, undefined, data])
+      const imageReply = messages?.at(-1)
+      expect(imageReply?.role).toBe('assistant')
+      expect(imageReply?.replyKey).toMatch(/^[a-f0-9]{64}$/)
+      expect(imageReply?.replyKey).toBe(assistantReplyKey(assistant))
+      const textOnly = await readSessionFileTranscript(file, { agentDir: profile, hydrateImages: false })
+      expect(textOnly?.map(row => row.images)).toEqual([undefined, undefined, undefined])
+    } finally { rmSync(profile, { recursive: true, force: true }) }
   })
 
   it('returns null for unreadable or message-less files', async () => {

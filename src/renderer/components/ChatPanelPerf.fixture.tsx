@@ -1,6 +1,7 @@
 import { Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import type { AdjustConnectionSnapshot } from '@shared/adjustConnection'
 import type { ProjectRecord, RuntimeModelInfo, RuntimeOverview, Session, SessionState, SessionThinkingSelection, SkillEntry, SkillReadResult, WorkspaceGrant } from '@shared/types'
 import ChatPanel from './ChatPanel'
 import ExecutionActivity from './ExecutionActivity'
@@ -60,9 +61,11 @@ browserWindow.clearInterval = (timer) => {
 let releasePluginCatalog!: () => void
 const pluginCatalogReady = new Promise<void>(resolve => { releasePluginCatalog = resolve })
 let resolveManualCompact: (() => void) | undefined
+let adjustConnection: AdjustConnectionSnapshot = { status: 'connected', checkedAt: 1, canDisconnect: true }
 
 const fixture = {
   releasePluginCatalog,
+  expireAdjustConnection() { adjustConnection = { ...adjustConnection, status: 'expired' } },
   commits: 0, renderMs: 0, backgroundUpdates: 0,
   compactCalls: 0,
   finishManualCompact() { resolveManualCompact?.() },
@@ -265,13 +268,25 @@ window.electronAPI = {
   },
   listCommands: async () => [], getModelConfig: async () => ({ defaultThinkingLevel: 'auto' }), listModels: async () => [],
   listLaunchableTools: (mode?: string) => mode === 'enabled-plugins'
-    ? pluginCatalogReady.then(() => [{ id: 'plugin:reports', label: 'Report extension', command: null, origin: 'installed' }])
+    ? pluginCatalogReady.then(() => [
+      { id: 'plugin:reports', label: 'Report extension', command: null, origin: 'installed' },
+      { id: 'plugin:adjust', packageName: 'toushou-adjust-toolkit', label: 'Adjust extension', command: null, origin: 'installed' }
+    ])
     : new Promise(() => undefined),
   listBundledSkills: () => new Promise(() => undefined),
   listSkills: async () => ({ ok: true, entries: [skill] }),
   readSkill: () => new Promise<SkillReadResult>((resolve) => { resolveSkill = resolve }),
-  mcpList: async () => [{ enabled: true, name: 'synthetic-ads' }],
+  mcpList: async () => [
+    { enabled: true, name: 'jianying', managed: true, preset: 'jianying', transport: 'stdio', endpointMasked: 'synthetic-command' },
+    { enabled: true, name: 'socialpeta_mcp', managed: true, transport: 'http', endpointMasked: 'https://mcp.socialpeta.com/mcp/' },
+    { enabled: true, name: 'synthetic-ads', managed: false, transport: 'http', endpointMasked: 'https://synthetic.invalid/mcp' },
+    { enabled: false, name: 'disabled-synthetic', managed: false, transport: 'http', endpointMasked: 'https://synthetic.invalid/disabled' },
+    { enabled: true, name: 'figma', managed: false, transport: 'http', endpointMasked: 'https://mcp.figma.com/mcp' }
+  ],
   dingTalkStatus: async () => ({ status: 'connected' }),
+  feishuStatus: async () => ({ status: 'disconnected', connected: false }),
+  figmaStatus: async () => ({ status: 'disconnected', connected: false }),
+  adjustConnectionStatus: async () => adjustConnection,
   listProjectFiles: async () => [],
   setComposerDrafts: async () => true,
   runtimeListModels: async () => [{ ...deepSeekModel, reasoning: false, thinking: [] }, mediumOnlyModel, plainModel],
@@ -324,7 +339,11 @@ window.electronAPI = {
   recoverProject: async (id: string) => { fixture.recoveryCalls.push(id); defaultProject.missing = false; delete defaultProject.unavailableReason; return { ok: true, project: { ...defaultProject }, grant: defaultGrant } }
 } as unknown as typeof window.electronAPI
 useAppStore.setState({ language: 'en', currentWorkspace: { id: 'grant', realPath: current.cwd, displayPath: current.cwd, source: 'dialog', createdAt: 1 }, currentSessionId: 'current', sessions, sessionRecords: [], messages: {}, busy: {}, sessionErrors: {}, uiRequests: {}, cliAvailable: true, runtimeOverview })
-createRoot(document.getElementById('root')!).render(<MemoryRouter><Profiler id="actual-chat-panel" onRender={(_id, _phase, duration) => { fixture.commits += 1; fixture.renderMs += duration }}><ChatPanel /></Profiler></MemoryRouter>)
+function FixtureRoute() {
+  const location = useLocation()
+  return <span id="chat-perf-route" hidden>{location.pathname + location.search}</span>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><FixtureRoute /><Profiler id="actual-chat-panel" onRender={(_id, _phase, duration) => { fixture.commits += 1; fixture.renderMs += duration }}><ChatPanel /></Profiler></MemoryRouter>)
 const probeRoot = document.createElement('div')
 probeRoot.hidden = true
 probeRoot.id = 'projection-probe'
