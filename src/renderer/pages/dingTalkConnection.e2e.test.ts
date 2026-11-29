@@ -132,8 +132,11 @@ app.whenReady().then(async () => {
     }
     const click = (label) => js('[...card.querySelectorAll("button")].find((button) => button.textContent.trim() === ' + JSON.stringify(label) + ').click()')
 
-    await wait('card?.textContent.includes("未连接") && card.querySelector("img").naturalWidth === 444')
-    const officialAssetAndPlacement = await js('card.previousElementSibling.querySelector("h2").textContent === "飞书" && card.querySelector("h2").textContent === "钉钉" && card.querySelector("img").src.startsWith("data:image/png")')
+    await wait('document.querySelector("[data-connection-row=dingtalk]")?.textContent.includes("未连接")')
+    const followsFeishu = await js('document.querySelector("[data-connection-row=dingtalk]").previousElementSibling.dataset.connectionRow === "feishu"')
+    await js('(document.querySelector("#connection-open-dingtalk").click(), null)')
+    await wait('!card?.closest("[hidden]") && card?.textContent.includes("未连接") && card.querySelector("img").naturalWidth === 444')
+    const officialAssetAndPlacement = followsFeishu && await js('card.querySelector("h2").textContent === "钉钉" && card.querySelector("img").src.startsWith("data:image/png")')
     const signInScope = await js('["搜索聊天消息", "管理群聊", "钉钉文档和表格", "钉钉工作区支持哪些操作", "不代发消息"].every(text => card.textContent.includes(text))')
     await click('钉钉账号登录')
     await wait('card.querySelector("[role=status]").textContent.includes("正在安装钉钉 CLI")')

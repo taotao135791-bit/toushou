@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CheckCircle2, LoaderCircle, RefreshCw, Signal, Unplug } from 'lucide-react'
 import { TikTokAdsConnectionSnapshot } from '@shared/connections'
-import { useT } from '../i18n'
+import { useT, type I18nKey } from '../i18n'
 import BrandIcon from './BrandIcon'
+import { useConnectionOverviewStatus, type ConnectionOverviewReport } from './connectionOverviewStatus'
 
 const emptySnapshot: TikTokAdsConnectionSnapshot = {
   definition: {
@@ -14,6 +15,24 @@ const emptySnapshot: TikTokAdsConnectionSnapshot = {
   },
   status: 'disconnected',
   connected: false
+}
+
+type Operation = 'status' | 'begin' | 'cancel' | 'disconnect' | 'open'
+
+const actionErrors: Record<Operation, I18nKey> = {
+  status: 'connections.statusReadFailed',
+  begin: 'connections.authorizationStartFailed',
+  cancel: 'connections.authorizationCancelFailed',
+  disconnect: 'connections.disconnectionFailed',
+  open: 'connections.authorizationOpenFailed'
+}
+
+function probeErrorLabel(probe: { kind: string; detail?: string }): I18nKey {
+  if (probe.kind === 'network') return 'connections.tiktokProbeUnreachable'
+  if (probe.kind === 'not-authorized') return 'connections.tiktokProbeNoAuth'
+  if (probe.kind === 'probe-timeout' || probe.detail === 'probe-timeout') return 'connections.connectivityCheckTimedOut'
+  if (probe.kind === 'probe-unavailable') return 'connections.connectivityCheckFailed'
+  return 'connections.tiktokProbeApiFailed'
 }
 
 /**
@@ -128,20 +147,27 @@ function ReadingAdvertisers() {
  * authorize → token): this card only renders secret-free snapshots and
  * forwards connect/cancel/disconnect intents.
  */
-export default function TikTokAdsConnectionCard() {
+export default function TikTokAdsConnectionCard({ reportOverviewStatus }: { reportOverviewStatus?: ConnectionOverviewReport } = {}) {
   const t = useT()
   const [snapshot, setSnapshot] = useState<TikTokAdsConnectionSnapshot>(emptySnapshot)
   const [busy, setBusy] = useState(false)
-  const [actionFailed, setActionFailed] = useState(false)
+  const [actionError, setActionError] = useState<Operation | null>(null)
   const [probe, setProbe] = useState<{ running: boolean; result: { ok: boolean; kind: string; detail?: string; checkedAt: number } | null }>({ running: false, result: null })
 
   useEffect(() => {
     let active = true
+    let receivedEvent = false
     void window.electronAPI.tiktokStatus().then((value) => {
-      if (active) setSnapshot(value)
+      if (active && !receivedEvent) setSnapshot(value)
+    }).catch(() => {
+      if (active && !receivedEvent) setActionError('status')
     })
     const unsubscribe = window.electronAPI.onTiktokStatus((value) => {
-      if (active) setSnapshot(value)
+      receivedEvent = true
+      if (active) {
+        setSnapshot(value)
+        setActionError(current => current === 'status' ? null : current)
+      }
     })
     return () => {
       active = false
@@ -157,21 +183,34 @@ export default function TikTokAdsConnectionCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot.lastConnectedAt])
 
-  const runConnectionAction = async (action: () => Promise<TikTokAdsConnectionSnapshot>) => {
+  const runConnectionAction = async (operation: Exclude<Operation, 'open'>, action: () => Promise<TikTokAdsConnectionSnapshot>) => {
     setBusy(true)
-    setActionFailed(false)
+    setActionError(null)
     try {
       setSnapshot(await action())
     } catch {
-      setActionFailed(true)
+      setActionError(operation)
     } finally {
       setBusy(false)
     }
   }
 
-  const begin = () => runConnectionAction(() => window.electronAPI.tiktokBegin())
-  const cancel = () => runConnectionAction(() => window.electronAPI.tiktokCancel())
-  const disconnect = () => runConnectionAction(() => window.electronAPI.tiktokDisconnect())
+  const begin = () => runConnectionAction('begin', () => window.electronAPI.tiktokBegin())
+  const cancel = () => runConnectionAction('cancel', () => window.electronAPI.tiktokCancel())
+  const disconnect = () => runConnectionAction('disconnect', () => window.electronAPI.tiktokDisconnect())
+
+  const openAuthorization = async () => {
+    if (!snapshot.authorizationUrl) return
+    setBusy(true)
+    setActionError(null)
+    try {
+      if (!await window.electronAPI.tiktokOpenUrl(snapshot.authorizationUrl)) setActionError('open')
+    } catch {
+      setActionError('open')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   /** 真实连通检测：点一下做一次真实 MCP 握手，如实显示网络是否到得了 TikTok。 */
   const runProbe = async () => {
@@ -179,7 +218,7 @@ export default function TikTokAdsConnectionCard() {
     try {
       setProbe({ running: false, result: await window.electronAPI.tiktokProbe() })
     } catch {
-      setProbe({ running: false, result: { ok: false, kind: 'network', checkedAt: Date.now() } })
+      setProbe({ running: false, result: { ok: false, kind: 'probe-unavailable', checkedAt: Date.now() } })
     }
   }
 
@@ -192,7 +231,11 @@ export default function TikTokAdsConnectionCard() {
   const tokenExpiry = snapshot.tokenExpiresAt
     ? new Date(snapshot.tokenExpiresAt).toLocaleString()
     : null
-  const tokenExpired = typeof snapshot.tokenExpiresAt === 'number' && snapshot.tokenExpiresAt <= Date.now()
+  const tokenExpired = snapshot.status !== 'disconnected' && !isWaiting && !isConnecting
+    && typeof snapshot.tokenExpiresAt === 'number' && snapshot.tokenExpiresAt > 0 && snapshot.tokenExpiresAt <= Date.now()
+  const probeFailed = hasConnection && probe.result?.ok === false
+  useConnectionOverviewStatus(reportOverviewStatus, 'tiktok', actionError ? 'failed'
+    : snapshot === emptySnapshot ? 'checking' : tokenExpired ? 'expired' : probeFailed ? 'failed' : snapshot.status)
   const lastConnected = snapshot.lastConnectedAt
     ? new Date(snapshot.lastConnectedAt).toLocaleString()
     : null
@@ -222,8 +265,12 @@ export default function TikTokAdsConnectionCard() {
         )}
       </div>
 
-      {actionFailed && !(isFailed || isDegraded) && (
-        <p role="alert" className="mt-3 text-[12px] text-red-600 dark:text-red-400">{t('connections.tiktokFailed')}</p>
+      {actionError && <p role="alert" className="mt-3 text-[12px] text-red-600 dark:text-red-400">{t(actionErrors[actionError])}</p>}
+      {actionError === 'status' && (
+        <button type="button" onClick={() => void runConnectionAction('status', () => window.electronAPI.tiktokStatus())}
+          disabled={busy} className="focus-ring mt-3 rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay disabled:opacity-50">
+          {t('connections.retry')}
+        </button>
       )}
       {isConnecting && (
         <div role="status" className="mt-4 flex items-center gap-2 text-[12px] text-cream-dim">
@@ -240,8 +287,9 @@ export default function TikTokAdsConnectionCard() {
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
-              onClick={() => snapshot.authorizationUrl && void window.electronAPI.tiktokOpenUrl(snapshot.authorizationUrl)}
-              className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream"
+              onClick={() => void openAuthorization()}
+              disabled={busy || !snapshot.authorizationUrl}
+              className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50"
             >
               <ArrowUpRight size={12} /> {t('connections.tiktokOpenLink')}
             </button>
@@ -267,11 +315,7 @@ export default function TikTokAdsConnectionCard() {
           {probe.result && !probe.result.ok && (
             <div role="alert" className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-[18px] text-amber-800 dark:text-amber-200">
               <span className="font-medium">
-                {probe.result.kind === 'network'
-                  ? t('connections.tiktokProbeUnreachable')
-                  : probe.result.kind === 'not-authorized'
-                    ? t('connections.tiktokProbeNoAuth')
-                    : t('connections.tiktokProbeApiFailed')}
+                {t(probeErrorLabel(probe.result))}
               </span>
               {probe.result.kind === 'network' && (
                 <span className="mt-0.5 block text-cream-faint">{t('connections.tiktokProbeNetworkHint')}</span>
@@ -332,19 +376,19 @@ export default function TikTokAdsConnectionCard() {
 
       {(isFailed || isDegraded) && (
         <div className="mt-4">
-          <div role="alert" className="flex items-center gap-2 text-[13px] font-medium text-red-600 dark:text-red-400">
-            <AlertTriangle size={15} /> {t('connections.tiktokFailed')}
+          <div role="alert" className={`flex items-center gap-2 text-[13px] font-medium ${tokenExpired ? 'text-amber-700 dark:text-amber-300' : 'text-red-600 dark:text-red-400'}`}>
+            <AlertTriangle size={15} /> {t(tokenExpired ? 'connections.authorizationExpired' : 'connections.tiktokFailed')}
           </div>
-          {snapshot.lastError && (
-            <p className="mt-1 break-words text-[12px] leading-[18px] text-cream-dim">{snapshot.lastError}</p>
-          )}
+          <p className="mt-1 break-words text-[12px] leading-[18px] text-cream-dim">
+            {snapshot.lastError || t(tokenExpired ? 'connections.tiktokTokenExpired' : 'connections.connectionVerifyFailed')}
+          </p>
           <div className="mt-3 flex gap-2">
             <button
               onClick={() => void begin()}
               disabled={busy}
               className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-[12px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright disabled:opacity-50"
             >
-              <RefreshCw size={12} /> {t('connections.retry')}
+              <RefreshCw size={12} /> {t(tokenExpired ? 'connections.tiktokReauthorize' : 'connections.retry')}
             </button>
             <button
               onClick={() => void cancel()}

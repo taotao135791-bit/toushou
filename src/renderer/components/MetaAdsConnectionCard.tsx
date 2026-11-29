@@ -1,19 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CheckCircle2, LoaderCircle, RefreshCw, Unplug } from 'lucide-react'
 import type { MetaAdsConnectionSnapshot } from '@shared/connections'
-import { useT } from '../i18n'
+import { useT, type I18nKey } from '../i18n'
 import BrandIcon from './BrandIcon'
+import { useConnectionOverviewStatus, type ConnectionOverviewReport } from './connectionOverviewStatus'
 
-export default function MetaAdsConnectionCard() {
+type Operation = 'status' | 'begin' | 'cancel' | 'disconnect' | 'open'
+
+const errorLabels: Record<Operation | 'bridge', I18nKey> = {
+  status: 'connections.metaAdsStatusFailed',
+  begin: 'connections.authorizationStartFailed',
+  cancel: 'connections.authorizationCancelFailed',
+  disconnect: 'connections.disconnectionFailed',
+  open: 'connections.authorizationOpenFailed',
+  bridge: 'connections.metaAdsRestartRequired'
+}
+
+export default function MetaAdsConnectionCard({ reportOverviewStatus }: { reportOverviewStatus?: ConnectionOverviewReport } = {}) {
   const t = useT()
   const [snapshot, setSnapshot] = useState<MetaAdsConnectionSnapshot | null>(null)
-  const [busy, setBusy] = useState<'status' | 'begin' | 'cancel' | 'disconnect' | 'open' | null>('status')
-  const [error, setError] = useState<'status' | 'action' | 'bridge' | null>(null)
+  const [busy, setBusy] = useState<Operation | null>('status')
+  const [error, setError] = useState<Operation | 'bridge' | null>(null)
   const sequence = useRef(0)
   const eventVersion = useRef(0)
   const mounted = useRef(false)
 
-  const failure = (cause: unknown, fallback: 'status' | 'action') =>
+  const failure = (cause: unknown, fallback: Operation) =>
     cause instanceof Error && /No handler registered|is not a function/.test(cause.message) ? 'bridge' as const : fallback
 
   useEffect(() => {
@@ -38,7 +50,7 @@ export default function MetaAdsConnectionCard() {
     return () => { active = false; mounted.current = false; unsubscribe() }
   }, [])
 
-  const run = async (action: 'status' | 'begin' | 'cancel' | 'disconnect') => {
+  const run = async (action: Exclude<Operation, 'open'>) => {
     const current = ++sequence.current
     const eventsAtStart = eventVersion.current
     setBusy(action)
@@ -48,7 +60,7 @@ export default function MetaAdsConnectionCard() {
       const value = await (action === 'status' ? api.metaAdsStatus() : action === 'begin' ? api.metaAdsBegin() : action === 'cancel' ? api.metaAdsCancel() : api.metaAdsDisconnect())
       if (mounted.current && current === sequence.current && eventsAtStart === eventVersion.current) setSnapshot(value)
     } catch (cause) {
-      if (mounted.current && current === sequence.current) setError(failure(cause, 'action'))
+      if (mounted.current && current === sequence.current) setError(failure(cause, action))
     } finally {
       if (mounted.current && current === sequence.current) setBusy(null)
     }
@@ -61,10 +73,10 @@ export default function MetaAdsConnectionCard() {
     setError(null)
     try {
       if (!await window.electronAPI.metaAdsOpenUrl(snapshot.authorizationUrl)) {
-        if (mounted.current && current === sequence.current) setError('action')
+        if (mounted.current && current === sequence.current) setError('open')
       }
     } catch (cause) {
-      if (mounted.current && current === sequence.current) setError(failure(cause, 'action'))
+      if (mounted.current && current === sequence.current) setError(failure(cause, 'open'))
     } finally {
       if (mounted.current && current === sequence.current) setBusy(null)
     }
@@ -76,7 +88,11 @@ export default function MetaAdsConnectionCard() {
   const failed = status === 'failed' || status === 'degraded' || status === 'needs_attention'
   const hasConnection = snapshot?.connected && !waiting && !connecting && !failed
   const canCancel = (waiting || connecting) && (busy === null || busy === 'begin')
-  const tokenExpired = typeof snapshot?.tokenExpiresAt === 'number' && snapshot.tokenExpiresAt <= Date.now()
+  const tokenExpiresAt = snapshot?.tokenExpiresAt
+  const tokenExpired = status !== 'disconnected' && !waiting && !connecting
+    && typeof tokenExpiresAt === 'number' && tokenExpiresAt > 0 && tokenExpiresAt <= Date.now()
+  useConnectionOverviewStatus(reportOverviewStatus, 'meta', error ? 'failed'
+    : tokenExpired ? 'expired' : status ?? 'checking')
   const date = (value?: number) => value && Number.isFinite(value) ? new Date(value).toLocaleString() : '—'
 
   return (
@@ -104,10 +120,10 @@ export default function MetaAdsConnectionCard() {
           <button type="button" onClick={() => void run('cancel')} disabled={!canCancel} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.cancel')}</button>
         </div>
       </div>}
-      {hasConnection && <div className="mt-4">
+      {snapshot && (hasConnection || tokenExpired) && <div className="mt-4">
         {tokenExpired ? (
-          <div role="status" className="mb-3 flex items-center gap-2 text-[13px] font-medium text-amber-700 dark:text-amber-300"><AlertTriangle size={16} className="shrink-0" />{t('connections.authorizationRenewal')}</div>
-        ) : (
+          <div role="status" className="mb-3 flex items-center gap-2 text-[13px] font-medium text-amber-700 dark:text-amber-300"><AlertTriangle size={16} className="shrink-0" />{t(hasConnection ? 'connections.authorizationRenewal' : 'connections.authorizationExpired')}</div>
+        ) : !error && (
           <div role="status" className="mb-3 flex items-center gap-2 text-[13px] font-medium text-emerald-700 dark:text-emerald-400"><CheckCircle2 size={16} className="shrink-0" />{t('connections.metaAdsConnected')}</div>
         )}
         <div className="grid gap-2 sm:grid-cols-2">
@@ -115,11 +131,12 @@ export default function MetaAdsConnectionCard() {
           {snapshot.lastConnectedAt && <div className="flex justify-between gap-3 rounded-xl bg-overlay px-3 py-2.5 text-[12px]"><span className="text-cream-faint">{t('connections.tiktokLastConnected')}</span><span className="text-right text-cream-dim">{date(snapshot.lastConnectedAt)}</span></div>}
         </div>
       </div>}
-      {failed && <div role="alert" className="mt-4 flex items-center gap-2 text-[13px] text-amber-700 dark:text-amber-300"><AlertTriangle size={15} />{t('connections.metaAdsNeedsAttention')}</div>}
+      {failed && !tokenExpired && <div role="alert" className="mt-4 flex items-center gap-2 text-[13px] text-amber-700 dark:text-amber-300"><AlertTriangle size={15} />{t('connections.metaAdsNeedsAttention')}</div>}
       {snapshot?.lastError && <p className="mt-2 break-words text-[12px] leading-5 text-cream-faint">{snapshot.lastError}</p>}
-      {error && <p role="alert" className="mt-3 text-[12px] text-red-600 dark:text-red-400">{t(error === 'bridge' ? 'connections.metaAdsRestartRequired' : error === 'status' ? 'connections.metaAdsStatusFailed' : 'connections.metaAdsActionFailed')}</p>}
-      {(failed || hasConnection || (error && !waiting && !connecting)) && <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" onClick={() => void run(snapshot ? 'begin' : 'status')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{t(hasConnection ? 'connections.tiktokReauthorize' : 'connections.retry')}</button>
+      {failed && !tokenExpired && !snapshot?.lastError && <p className="mt-2 text-[12px] leading-5 text-cream-faint">{t('connections.connectionVerifyFailed')}</p>}
+      {error && <p role="alert" className="mt-3 text-[12px] text-red-600 dark:text-red-400">{t(errorLabels[error])}</p>}
+      {(failed || hasConnection || tokenExpired || (error && !waiting && !connecting)) && <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" onClick={() => void run(snapshot ? 'begin' : 'status')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{t(hasConnection || tokenExpired ? 'connections.tiktokReauthorize' : 'connections.retry')}</button>
         {(snapshot?.connected || failed) && <button type="button" onClick={() => void run('disconnect')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-red-500/20 px-3 py-1.5 text-[12px] text-red-600 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"><Unplug size={12} />{t('connections.disconnect')}</button>}
       </div>}
     </section>

@@ -3,6 +3,7 @@ import { ArrowUpRight, LoaderCircle } from 'lucide-react'
 import type { DingTalkConnectionError, DingTalkConnectionSnapshot } from '@shared/connections'
 import { useT, type I18nKey } from '../i18n'
 import BrandIcon from './BrandIcon'
+import { useConnectionOverviewStatus, type ConnectionOverviewReport } from './connectionOverviewStatus'
 
 const errorLabels: Record<DingTalkConnectionError, I18nKey> = {
   'cli-unavailable': 'connections.dingTalkCliUnavailable',
@@ -20,7 +21,14 @@ const primaryButton = 'focus-ring min-h-9 rounded-lg bg-accent px-4 py-2 text-[1
 type Action = 'connect' | 'cancel' | 'check' | 'disconnect'
 type Operation = Action | 'status'
 
-export default function DingTalkConnectionCard() {
+const actionErrors: Record<Action, I18nKey> = {
+  connect: 'connections.authorizationStartFailed',
+  cancel: 'connections.authorizationCancelFailed',
+  check: 'connections.connectivityCheckFailed',
+  disconnect: 'connections.disconnectionFailed'
+}
+
+export default function DingTalkConnectionCard({ reportOverviewStatus }: { reportOverviewStatus?: ConnectionOverviewReport } = {}) {
   const t = useT()
   const [snapshot, setSnapshot] = useState<DingTalkConnectionSnapshot | null>(null)
   const [operation, setOperation] = useState<Operation | null>('status')
@@ -38,11 +46,12 @@ export default function DingTalkConnectionCard() {
       if (!active) return
       statusRevision.current += 1
       setSnapshot(value)
+      setError(current => current === 'connections.statusReadFailed' ? null : current)
     })
     void window.electronAPI.dingTalkStatus().then(value => {
       if (active && statusRevision.current === initialRevision) setSnapshot(value)
     }).catch(() => {
-      if (active && statusRevision.current === initialRevision) setError('connections.dingTalkStatusUnavailable')
+      if (active && statusRevision.current === initialRevision) setError('connections.statusReadFailed')
     }).finally(() => {
       if (active && currentOperation.current === 'status') {
         currentOperation.current = null
@@ -77,7 +86,7 @@ export default function DingTalkConnectionCard() {
       if (statusRevision.current === revision) setSnapshot(result.snapshot)
       if (!result.ok) setError(errorLabels[result.error ?? result.snapshot.lastError ?? 'connection-failed'])
     } catch {
-      if (isCurrent()) setError('connections.dingTalkActionFailed')
+      if (isCurrent()) setError(actionErrors[action])
     } finally {
       if (isCurrent()) {
         currentOperation.current = null
@@ -100,15 +109,18 @@ export default function DingTalkConnectionCard() {
   const pendingSignIn = state === 'installing' || state === 'authorizing' || operation === 'connect' || operation === 'cancel'
   const checking = state === 'checking' || operation === 'status' || operation === 'check'
   const pending = pendingSignIn || checking || operation === 'disconnect'
-  const failed = state === 'error'
-  const problem = error ?? (snapshot?.lastError ? errorLabels[snapshot.lastError] : null)
+  const failed = state === 'error' || Boolean(error && error !== 'connections.dingTalkOpenFailed')
+  const problem = error ?? (snapshot?.lastError ? errorLabels[snapshot.lastError]
+    : failed ? 'connections.connectivityCheckFailed' : null)
   const status = state === 'installing' ? 'connections.dingTalkInstalling'
     : state === 'authorizing' ? 'connections.dingTalkAuthorizing'
     : pending ? 'connections.checking'
-    : connected ? 'connections.connected'
     : failed ? 'connections.error'
+    : connected ? 'connections.connected'
     : !snapshot ? 'connections.dingTalkStatusUnavailable'
     : 'connections.notConnected'
+  useConnectionOverviewStatus(reportOverviewStatus, 'dingtalk', state === 'authorizing' ? 'waiting_for_user'
+    : pendingSignIn ? 'connecting' : checking ? 'checking' : failed ? 'failed' : snapshot?.status ?? 'checking')
 
   return (
     <section className="rounded-2xl border border-line bg-ink-850 p-5" aria-labelledby="dingtalk-connection-heading">
@@ -120,7 +132,7 @@ export default function DingTalkConnectionCard() {
             </div>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <h2 id="dingtalk-connection-heading" className="text-[15px] font-semibold text-cream">{t('connections.dingTalk')}</h2>
-              <span role="status" className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${connected && !pending ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400' : failed && !pending ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300' : 'bg-overlay text-cream-dim'}`}>
+              <span role="status" className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${failed && !pending ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300' : connected && !pending ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-dim'}`}>
                 {pending && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
                 {t(status)}
               </span>

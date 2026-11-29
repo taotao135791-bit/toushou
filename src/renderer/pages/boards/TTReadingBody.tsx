@@ -170,7 +170,7 @@ export function TTReadingBody({ widget, managedReading, onManagedRefresh }: { wi
     if (step === 'retry') void load()
     else if (step === 'edit-module') {
       window.dispatchEvent(new CustomEvent('board-widget:configure', { detail: { widgetId: widget.id } }))
-    } else navigate('/connections')
+    } else navigate('/connections?connection=tiktok')
   }
 
   const separator = language === 'zh' ? '、' : ', '
