@@ -186,7 +186,7 @@ export default function SetupWizard() {
             ) : (
               <div className="space-y-3">
                 <button
-                  onClick={() => finishAndGo('/connections')}
+                  onClick={() => finishAndGo('/connections?connection=feishu')}
                   className="flex w-full items-center gap-4 rounded-xl border border-line bg-ink-800 p-4 text-left transition hover:border-accent/40"
                 >
                   <MessageCircle size={22} className="shrink-0 text-accent" />
@@ -197,7 +197,7 @@ export default function SetupWizard() {
                   <ArrowUpRight size={16} className="shrink-0 text-cream-faint" />
                 </button>
                 <button
-                  onClick={() => finishAndGo('/connections')}
+                  onClick={() => finishAndGo('/connections?connection=tiktok')}
                   className="flex w-full items-center gap-4 rounded-xl border border-line bg-ink-800 p-4 text-left transition hover:border-accent/40"
                 >
                   <BarChart3 size={22} className="shrink-0 text-accent" />

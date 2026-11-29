@@ -53,7 +53,7 @@ const fixture: any = { listener: null, initial: null, beginResolve: null, beginF
 useAppStore.setState({ language: 'en' })
 const root = createRoot(document.getElementById('root')!)
 let mount = 0
-fixture.remount = () => { fixture.initial = null; fixture.listener = null; root.render(<MetaAdsConnectionCard key={++mount} />) }
+fixture.remount = () => { fixture.initial = null; fixture.listener = null; root.render(<MetaAdsConnectionCard key={++mount} reportOverviewStatus={(_id, status) => { fixture.overviewStatus = status }} />) }
 fixture.remount()
 `
 
@@ -91,7 +91,7 @@ app.whenReady().then(async () => {
   const lateBeginIgnored = await js('document.body.textContent.includes("Connect Meta") && !document.body.textContent.includes("Complete Pipeboard / Meta authorization")')
   await js('window.cardFixture.beginFails=true')
   await click('Connect Meta')
-  await wait('document.body.textContent.includes("Could not complete this action") && document.querySelector("section").getAttribute("aria-busy")==="false"')
+  await wait('document.body.textContent.includes("Could not start the authorization flow") && window.cardFixture.overviewStatus==="failed" && document.querySelector("section").getAttribute("aria-busy")==="false"')
   const failureReleased = await js('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Try again"&&!b.disabled)')
   await js('window.cardFixture.beginFails=false')
   await click('Try again')
@@ -105,19 +105,21 @@ app.whenReady().then(async () => {
   const retryConnected = await js('document.body.textContent.includes("Connected. You can")')
   await js("window.cardFixture.emit('connected', Date.now() - 1000)")
   await wait('document.querySelector("[role=status]")?.textContent.includes("Token expired")')
+  await js("window.cardFixture.emit('degraded', Date.now() - 1000)")
+  await wait('document.querySelector("[role=status]")?.textContent.includes("Access token expired") && window.cardFixture.overviewStatus==="expired"')
   const expiredDoesNotShowReady = await js('document.querySelectorAll("[role=status]").length === 1 && !document.body.textContent.includes("Connected. You can") && document.body.textContent.includes("Re-authorize")')
   await js("window.cardFixture.emit('connected', Date.now() + 60000)")
   await wait('document.body.textContent.includes("Connected. You can")')
   await js('window.cardFixture.disconnectFails=true')
   await click('Disconnect')
-  await wait('document.body.textContent.includes("Could not complete this action") && [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Disconnect"&&!b.disabled)')
+  await wait('document.body.textContent.includes("Could not disconnect") && [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Disconnect"&&!b.disabled)')
   const failedDisconnectRetry = true
   await js('window.cardFixture.disconnectFails=false')
   await click('Disconnect')
   await wait('window.cardFixture.disconnects===2 && [...document.querySelectorAll("button")].some(b=>b.textContent.includes("Connect Meta")&&!b.disabled)')
   const disconnected = true
-  await js("window.cardFixture.listener({definition:{id:'metaAds'},status:'failed',connected:false})")
-  await wait('document.querySelector("[role=alert]")?.textContent.includes("Could not connect to Meta")')
+  await js("window.cardFixture.listener({definition:{id:'metaAds'},status:'failed',connected:false,lastError:'Pipeboard did not return the reading tools'})")
+  await wait('document.querySelector("[role=alert]")?.textContent.includes("Could not connect to Meta") && document.body.textContent.includes("Pipeboard did not return the reading tools") && window.cardFixture.overviewStatus==="failed"')
   const noDeveloperForm = await js('!document.querySelector("input") && !document.body.textContent.includes("Connect Meta") && [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Try again"&&!b.disabled)')
   await js('window.cardFixture.remount()')
   await wait('!!window.cardFixture.initial && !!window.cardFixture.listener')

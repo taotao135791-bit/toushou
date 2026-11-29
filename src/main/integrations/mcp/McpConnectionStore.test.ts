@@ -5,7 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const proxyFetchFor = vi.hoisted(() => vi.fn())
 const hooks = vi.hoisted(() => ({ afterWrite: undefined as undefined | ((file: string) => void) }))
+const jianying = vi.hoisted(() => ({
+  config: (cwd: string) => ({ type: 'stdio', command: '/synthetic/bin/npx', args: ['pinned-jianying'], cwd }),
+  probe: vi.fn(async () => ({ ok: true, detail: 'Synthetic MCP handshake' }))
+}))
 vi.mock('electron', () => ({ app: { getPath: () => '/synthetic-profile' } }))
+vi.mock('./JianyingMcp', () => ({
+  JIANYING_MCP_NAME: 'jianying',
+  jianyingMcpConfig: (cwd: string) => ({ ok: true, entry: jianying.config(cwd) }),
+  probeJianyingMcp: jianying.probe
+}))
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>()
   return { ...fs, writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
@@ -40,10 +49,58 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   proxyFetchFor.mockReset()
+  jianying.probe.mockClear()
   while (roots.length > 0) {
     const dir = roots.pop()
     if (dir) rmSync(dir, { recursive: true, force: true })
   }
+})
+
+describe('managed Jianying connector', () => {
+  it('registers the fixed preset and sends a probe only after an explicit test', async () => {
+    const paths = makePaths()
+    expect(addMcpConnection({ preset: 'jianying', rawJson: 'ignored' }, paths)).toEqual({ ok: true, name: 'jianying' })
+    expect(jianying.probe).not.toHaveBeenCalled()
+    expect(listMcpConnections(paths)).toMatchObject([{ name: 'jianying', managed: true, enabled: true, preset: 'jianying' }])
+    expect(await testMcpConnection('jianying', paths)).toEqual({ ok: true, detail: 'Synthetic MCP handshake' })
+    expect(jianying.probe).toHaveBeenCalledWith(jianying.config(path.dirname(paths.registry)))
+    expect(removeMcpConnection('jianying', paths)).toEqual({ ok: true })
+    expect(listMcpConnections(paths)).toEqual([])
+  })
+
+  it('recognizes an identical entry saved through the previous generic app form', async () => {
+    const paths = makePaths()
+    const { type, ...fields } = jianying.config(path.dirname(paths.registry))
+    expect(addMcpConnection({ rawJson: JSON.stringify({ mcpServers: { jianying: { ...fields, type } } }) }, paths).ok).toBe(true)
+    expect(listMcpConnections(paths)[0]?.preset).toBe('jianying')
+    expect(await testMcpConnection('jianying', paths)).toMatchObject({ ok: true })
+    expect(addMcpConnection({ preset: 'jianying' }, paths).ok).toBe(true)
+    expect(listMcpConnections(paths)[0]?.preset).toBe('jianying')
+  })
+
+  it('preserves a conflicting custom connection and refuses to run it as the official connector', async () => {
+    const paths = makePaths()
+    expect(addMcpConnection({ rawJson: '{"mcpServers":{"jianying":{"command":"custom"}}}' }, paths).ok).toBe(true)
+    const previous = readFileSync(paths.mcpJson, 'utf8')
+    expect(addMcpConnection({ preset: 'jianying' }, paths).ok).toBe(false)
+    expect(readFileSync(paths.mcpJson, 'utf8')).toBe(previous)
+    expect(listMcpConnections(paths)[0]?.preset).toBeUndefined()
+    await testMcpConnection('jianying', paths)
+    expect(jianying.probe).not.toHaveBeenCalled()
+  })
+
+  it('preserves a preset entry later edited outside the app', async () => {
+    const paths = makePaths()
+    expect(addMcpConnection({ preset: 'jianying' }, paths).ok).toBe(true)
+    const modified = readFileSync(paths.mcpJson, 'utf8').replace('pinned-jianying', 'external-edit')
+    writeFileSync(paths.mcpJson, modified)
+    expect(listMcpConnections(paths)[0]?.preset).toBeUndefined()
+    expect(addMcpConnection({ preset: 'jianying' }, paths).ok).toBe(false)
+    expect(removeMcpConnection('jianying', paths).ok).toBe(false)
+    await testMcpConnection('jianying', paths)
+    expect(jianying.probe).not.toHaveBeenCalled()
+    expect(readFileSync(paths.mcpJson, 'utf8')).toBe(modified)
+  })
 })
 
 describe('parseMcpAddInput', () => {

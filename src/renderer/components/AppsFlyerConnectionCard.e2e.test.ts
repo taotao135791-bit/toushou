@@ -51,7 +51,7 @@ const fixture: any = { listener: null, initial: null, beginResolve: null, beginF
  appsflyerOpenUrl: async () => false
 }
 useAppStore.setState({ language: 'en' })
-createRoot(document.getElementById('root')!).render(<AppsFlyerConnectionCard />)
+createRoot(document.getElementById('root')!).render(<AppsFlyerConnectionCard reportOverviewStatus={(_id, status) => { fixture.overviewStatus = status }} />)
 `
 
 const harnessSource = `
@@ -88,7 +88,7 @@ app.whenReady().then(async () => {
   const lateBeginIgnored = await js('document.body.textContent.includes("Connect AppsFlyer") && !document.body.textContent.includes("Complete authorization")')
   await js('window.cardFixture.beginFails=true')
   await click('Connect AppsFlyer')
-  await wait('document.body.textContent.includes("Could not complete this action") && document.querySelector("section").getAttribute("aria-busy")==="false"')
+  await wait('document.body.textContent.includes("Could not start the authorization flow") && window.cardFixture.overviewStatus==="failed" && document.querySelector("section").getAttribute("aria-busy")==="false"')
   const failureReleased = await js('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Try again"&&!b.disabled)')
   await js('window.cardFixture.beginFails=false')
   await click('Try again')
@@ -102,12 +102,14 @@ app.whenReady().then(async () => {
   const retryConnected = await js('document.body.textContent.includes("Authorized. You can")')
   await js("window.cardFixture.emit('connected', Date.now() - 1000)")
   await wait('document.querySelector("[role=status]")?.textContent.includes("Token expired")')
+  await js("window.cardFixture.emit('degraded', Date.now() - 1000)")
+  await wait('document.querySelector("[role=status]")?.textContent.includes("Access token expired") && window.cardFixture.overviewStatus==="expired"')
   const expiredDoesNotShowReady = await js('document.querySelectorAll("[role=status]").length === 1 && !document.body.textContent.includes("Authorized. You can") && document.body.textContent.includes("Re-authorize")')
   await js("window.cardFixture.emit('connected', Date.now() + 60000)")
   await wait('document.body.textContent.includes("Authorized. You can")')
   await js('window.cardFixture.disconnectFails=true')
   await click('Disconnect')
-  await wait('document.body.textContent.includes("Could not complete this action") && [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Disconnect"&&!b.disabled)')
+  await wait('document.body.textContent.includes("Could not disconnect") && [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Disconnect"&&!b.disabled)')
   const failedDisconnectRetry = true
   await js('window.cardFixture.disconnectFails=false')
   await click('Disconnect')

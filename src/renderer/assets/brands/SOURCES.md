@@ -1,6 +1,6 @@
 # 官方品牌图标来源
 
-核验与获取日期：2026-11-04。钉钉于 2026-11-23 核验并获取。仅用于识别已接入服务，不表示合作、赞助或认证。商标及图形权利归各品牌所有；这些文件不改变项目其它源码的许可。
+核验与获取日期：2026-11-04。钉钉于 2026-11-23 核验并获取。剪映和广大大于 2026-11-29 核验并获取。仅用于识别已接入服务，不表示合作、赞助或认证。商标及图形权利归各品牌所有；这些文件不改变项目其它源码的许可。
 
 图像均从品牌官网或官网引用的官方 CDN 获取，本地打包；运行时不向第三方图标库发送账户、查询或页面地址。未手绘、重配色或拉伸图形。
 
@@ -15,6 +15,8 @@
 | figma.svg | Figma | [官网](https://www.figma.com/) | [官方资源](https://static.figma.com/app/icon/2/favicon.svg) | 官网声明的 SVG icon，文件未修改。 |
 | google-ads.svg | Google Ads | [官网](https://business.google.com/us/google-ads/) | [官方资源](https://www.gstatic.com/images/branding/productlogos/ads/v5/192px.svg) | Google Ads 官网产品图标引用，文件未修改；仅用于 Google Ads，不代表其它 Google 产品。 |
 | appsflyer.png | AppsFlyer | [官网](https://www.appsflyer.com/) | [官方资源](https://www.appsflyer.com/wp-content/uploads/2025/11/cropped-54649.-New-Website-favicon-192x192.png) | 官方站点公开的 WordPress favicon，下载原件未修改。 |
+| jianying.png | 剪映 | [剪映专业版官网](https://www.jianying.com/web/professional) | [官方资源](https://lf16-web-buz.capcut.com/obj/capcut-web-buz-us/common/images/lv_web-2.ico) | 官网声明的 64 × 64 favicon。仅用系统图像工具转换为 PNG，保留原始图形。 |
+| socialpeta.png | SocialPeta（广大大） | [广大大官网](https://guangdada.net/) | [官方资源](https://zbase-global.zingfront.com/saasbox/product/icon/b1fbfb82df6ac01b0e35b60096ea9f4d.png) | 官网声明的 176 × 176 PNG favicon，直接打包原件。 |
 
 Facebook 图形使用参考：[Meta 官方 Facebook Logo 页面](https://www.meta.com/brand/resources/facebook/logo/)。TikTok 资源说明参考：[官方 Design Guidelines](https://developers.tiktok.com/docs/en/getting-started-design-guidelines)。图标在固定尺寸的独立区域中显示，保留原始比例与周围间距。
 
@@ -28,6 +30,8 @@ bc1151d22d5ab16968aa2efe7edaa1ed0176d31d23bea5032e3cdf5552269bc5  facebook.png
 a99925e6db13b5a72c64dde7ec4d9b63b8af6d84ec2e5fd2e7c975d00a519c3c  feishu.png
 e6227b7dbc49c86da6f4ccfa02ba439428106b0ca627a0a33ea6ad1e09f335b3  figma.svg
 69b023ff2ac2e7e72777701822b842f66128a41cd2035188c89ce45e940eb7bc  google-ads.svg
+4cb6a3af45526b6718384f3cf633a6ad1a97dec5ddd8e5edf3986ef646be83d8  jianying.png
+225f12852639e3fb19a016ce787f8c9323ba70d9eb472b9c2f1fdf66036bb68a  socialpeta.png
 5e9c735171956561f39711ea2c6b593ad1d288e53cad060237d0f986202ffb36  tiktok.png
 ```
 

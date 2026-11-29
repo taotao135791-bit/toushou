@@ -104,7 +104,7 @@ export default function ChatPanel() {
         icon: SquarePen,
         run: () => useAppStore.getState().setCurrentSessionId(null)
       },
-      { name: 'mcp', description: t('slash.mcp'), icon: Link2, run: () => navigate('/connections') },
+      { name: 'mcp', description: t('slash.mcp'), icon: Link2, run: () => navigate('/connections?connection=mcp') },
       {
         name: 'tiktok',
         description: t('slash.tiktok'),

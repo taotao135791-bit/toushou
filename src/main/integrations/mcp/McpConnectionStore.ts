@@ -1,11 +1,12 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, linkSync, unlinkSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { app } from 'electron'
-import { McpAddInput, McpConnectionInfo } from '../../../shared/connections'
+import { McpAddInput, McpConnectionInfo, McpMutationResult } from '../../../shared/connections'
 import { proxyFetchFor } from '../tiktok/proxyFetch'
+import { JIANYING_MCP_NAME, jianyingMcpConfig, probeJianyingMcp } from './JianyingMcp'
 
 /**
  * MCP connection store — 投手 is the configuration steward, not a bridge.
@@ -118,8 +119,8 @@ function writeOmpMcp(paths: McpStorePaths, file: OmpMcpFile, expected: Buffer | 
   atomicWrite(paths.mcpJson, file, expected)
 }
 
-function writeRegistryAfterConfig(paths: McpStorePaths, registry: JsonSnapshot, names: string[]): void {
-  try { atomicWrite(paths.registry, { ...registry.value, managed: names }, registry.bytes) }
+function writeRegistryAfterConfig(paths: McpStorePaths, registry: JsonSnapshot, names: string[], extra: Record<string, unknown> = {}): void {
+  try { atomicWrite(paths.registry, { ...registry.value, managed: names, ...extra }, registry.bytes) }
   catch { throw new Error('MCP 配置已更新，但管理记录未能保存；请检查文件后重试') }
 }
 
@@ -236,7 +237,8 @@ function validateEntry(name: string, entry: Record<string, unknown>): { ok: true
 
 /** Managed + hand-written entries as a masked listing for the renderer. */
 export function listMcpConnections(paths: McpStorePaths = defaultMcpStorePaths()): McpConnectionInfo[] {
-  const managed = new Set(readRegistry(paths).names)
+  const registry = readRegistry(paths)
+  const managed = new Set(registry.names)
   const file = readOmpMcp(paths).config
   const servers = file.mcpServers ?? {}
   const disabled = new Set(Array.isArray(file.disabledServers) ? file.disabledServers : [])
@@ -250,22 +252,67 @@ export function listMcpConnections(paths: McpStorePaths = defaultMcpStorePaths()
         : 'stdio') as McpConnectionInfo['transport'],
       endpointMasked: maskEndpoint(entry as Record<string, unknown>),
       managed: managed.has(name),
-      enabled: !disabled.has(name)
+      enabled: !disabled.has(name),
+      ...(name === JIANYING_MCP_NAME && isOwnedJianying(registry, entry, paths) ? { preset: 'jianying' as const } : {})
     })
   }
   return out.sort((a, b) => Number(b.managed) - Number(a.managed) || a.name.localeCompare(b.name))
+}
+
+function jianyingFingerprint(entry: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify(entry, Object.keys(entry).sort())).digest('hex')
+}
+
+function isOwnedJianying(registry: ReturnType<typeof readRegistry>, entry: unknown, paths: McpStorePaths): boolean {
+  if (!object(entry) || !registry.names.includes(JIANYING_MCP_NAME)) return false
+  if (registry.value.jianyingPreset !== undefined) return registry.value.jianyingPreset === jianyingFingerprint(entry)
+  // An identical entry previously saved through the generic app form is
+  // already app-managed. Handwritten or different entries are never adopted.
+  const expected = jianyingMcpConfig(path.dirname(paths.registry))
+  return expected.ok && isDeepStrictEqual(entry, expected.entry)
+}
+
+function addJianyingMcp(paths: McpStorePaths): McpMutationResult {
+  try {
+    const registry = readRegistry(paths)
+    const config = readOmpMcp(paths)
+    const existing = config.config.mcpServers?.[JIANYING_MCP_NAME]
+    if (existing && !isOwnedJianying(registry, existing, paths)) {
+      return { ok: false, error: '已存在同名剪映连接，原配置已保留。' }
+    }
+    const expected = jianyingMcpConfig(path.dirname(paths.registry))
+    if (!expected.ok) return expected
+    if (existing && isDeepStrictEqual(existing, expected.entry)) {
+      if (registry.value.jianyingPreset === undefined) {
+        atomicWrite(paths.registry, { ...registry.value, jianyingPreset: jianyingFingerprint({ ...expected.entry }) }, registry.bytes)
+      }
+      return { ok: true, name: JIANYING_MCP_NAME }
+    }
+    const file = config.config
+    file.mcpServers = { ...file.mcpServers, [JIANYING_MCP_NAME]: { ...expected.entry } }
+    const names = registry.names.includes(JIANYING_MCP_NAME) ? registry.names : [...registry.names, JIANYING_MCP_NAME]
+    ensureUnchanged(paths.registry, registry.bytes)
+    writeOmpMcp(paths, file, config.bytes)
+    writeRegistryAfterConfig(paths, registry, names, { jianyingPreset: jianyingFingerprint({ ...expected.entry }) })
+    return { ok: true, name: JIANYING_MCP_NAME }
+  } catch (error) { return failure(error) }
 }
 
 export function addMcpConnection(
   input: McpAddInput,
   paths: McpStorePaths = defaultMcpStorePaths()
 ): { ok: true; name: string } | { ok: false; error: string } {
+  if (input.preset === 'jianying') return addJianyingMcp(paths)
+  if (input.preset !== undefined) return { ok: false, error: '不支持的 MCP 预设' }
   const parsed = parseMcpAddInput(input)
   if (!parsed.ok) return parsed
   try {
     const config = readOmpMcp(paths)
     const registry = readRegistry(paths)
     const existing = config.config.mcpServers?.[parsed.name]
+    if (parsed.name === JIANYING_MCP_NAME && existing && registry.value.jianyingPreset !== undefined) {
+      return { ok: false, error: '请在剪映连接卡片中管理此连接。' }
+    }
     if (existing && !registry.names.includes(parsed.name)) return { ok: false, error: 'MCP 存在同名手写配置，未覆盖原配置' }
     const file = config.config
     file.mcpServers = { ...file.mcpServers, [parsed.name]: parsed.entry }
@@ -288,13 +335,16 @@ export function removeMcpConnection(
     }
     const config = readOmpMcp(paths)
     const file = config.config
+    const entry = file.mcpServers?.[name]
+    const removingJianying = name === JIANYING_MCP_NAME && registry.value.jianyingPreset !== undefined
+    if (removingJianying && entry && !isOwnedJianying(registry, entry, paths)) return { ok: false, error: '剪映连接已在外部修改，原配置已保留。' }
     if (file.mcpServers && Object.prototype.hasOwnProperty.call(file.mcpServers, name)) {
       delete file.mcpServers[name]
       ensureUnchanged(paths.registry, registry.bytes)
       writeOmpMcp(paths, file, config.bytes)
-      writeRegistryAfterConfig(paths, registry, registry.names.filter((n) => n !== name))
+      writeRegistryAfterConfig(paths, registry, registry.names.filter((n) => n !== name), removingJianying ? { jianyingPreset: undefined } : {})
     } else {
-      atomicWrite(paths.registry, { ...registry.value, managed: registry.names.filter((n) => n !== name) }, registry.bytes)
+      atomicWrite(paths.registry, { ...registry.value, managed: registry.names.filter((n) => n !== name), ...(removingJianying ? { jianyingPreset: undefined } : {}) }, registry.bytes)
     }
     return { ok: true }
   } catch (error) { return failure(error) }
@@ -358,7 +408,17 @@ export async function testMcpConnection(
   paths: McpStorePaths = defaultMcpStorePaths()
 ): Promise<{ ok: boolean; detail: string }> {
   let entry: Record<string, unknown> | undefined
-  try { entry = (readOmpMcp(paths).config.mcpServers ?? {})[name] }
+  try {
+    const file = readOmpMcp(paths).config
+    entry = (file.mcpServers ?? {})[name]
+    if (name === JIANYING_MCP_NAME && isOwnedJianying(readRegistry(paths), entry, paths)) {
+      if (file.disabledServers?.includes(name)) return { ok: false, detail: '剪映连接已在 OMP 中禁用。' }
+      const expected = jianyingMcpConfig(path.dirname(paths.registry))
+      if (!expected.ok) return { ok: false, detail: expected.error }
+      if (!isDeepStrictEqual(expected.entry, entry)) return { ok: false, detail: '剪映启动配置已变化，请重新连接后再检测。' }
+      return probeJianyingMcp(expected.entry)
+    }
+  }
   catch { return { ok: false, detail: '无法读取 MCP 配置，请检查配置文件与访问权限' } }
   if (!entry) return { ok: false, detail: '服务器不存在' }
   const type = typeof entry.type === 'string' ? entry.type : 'stdio'

@@ -365,7 +365,7 @@ export function TodayReading({ onSaved }: { onSaved?: (board: KanbanBoard, openA
 
   const tiktokStep = (step: ReadingNextStep) => {
     if (step === 'pick-date') { document.getElementById('today-start-date')?.focus(); return }
-    if (step === 'connect' || step === 'reconnect' || step === 'pick-advertiser') navigate('/connections')
+    if (step === 'connect' || step === 'reconnect' || step === 'pick-advertiser') navigate('/connections?connection=tiktok')
     else if (ttPageScopeRef.current) void loadTikTok(ttPageScopeRef.current)
   }
 
@@ -492,7 +492,7 @@ export function TodayReading({ onSaved }: { onSaved?: (board: KanbanBoard, openA
           onStep={step => row.readError ? void loadFacebook() : facebookStep(step, row)} t={t}
         />)}
         </> : <>
-        <FacebookMcpToday key={facebookKey} window={dateWindow} zh={zh} onConnect={() => navigate('/connections')} />
+        <FacebookMcpToday key={facebookKey} window={dateWindow} zh={zh} onConnect={() => navigate('/connections?connection=meta')} />
         </>}
       </section>
 
@@ -502,7 +502,7 @@ export function TodayReading({ onSaved }: { onSaved?: (board: KanbanBoard, openA
           busy={tiktokBusy || singleActive !== null}
           onReadOne={(advertiserId) => chooseTikTokScope({ kind: 'one', advertiserId })}
           onReadAll={() => chooseTikTokScope({ kind: 'all' })}
-          onConnect={() => navigate('/connections')}
+          onConnect={() => navigate('/connections?connection=tiktok')}
           labels={{
             connect: zh ? '连接 TikTok' : 'Connect TikTok', title: t('boards.today.ttPicker.title'),
             accountLabel: t('boards.today.ttPicker.accountLabel'), accountPlaceholder: t('boards.today.ttPicker.placeholder'),

@@ -273,10 +273,12 @@ export interface McpConnectionInfo {
   /** true = 由投手连接页添加（可在此移除）；false = 用户手写，投手不碰。 */
   managed: boolean
   enabled: boolean
+  preset?: 'jianying'
 }
 
 /** 添加输入：粘贴整段 JSON，或表单三件套（名称 + 地址 + 令牌）。 */
 export interface McpAddInput {
+  preset?: 'jianying'
   name?: string
   url?: string
   token?: string

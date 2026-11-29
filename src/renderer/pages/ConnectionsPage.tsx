@@ -1,12 +1,12 @@
-import { UpcomingGoogleAds, UpcomingMeasurementPartners } from '../components/UpcomingConnections'
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { UpcomingMeasurementPartners } from '../components/UpcomingConnections'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { AlertTriangle, ArrowUpRight, Check, LoaderCircle, LockKeyhole, MessageCircle, QrCode, RefreshCw, Unplug } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowUpRight, Check, ChevronRight, LoaderCircle, LockKeyhole, MessageCircle, PenLine, Plug, QrCode, RefreshCw, Unplug } from 'lucide-react'
 import { FeishuCapability, FeishuConnectionSnapshot, FeishuOAuthAuthorizationView, FeishuRegistrationView , FEISHU_CAPABILITY_SCOPES } from '@shared/connections'
 import { useAppStore } from '../store'
 import { useT, I18nKey } from '../i18n'
-import McpConnectionsSection from '../components/McpConnectionsSection'
+import McpConnectionsSection, { SocialpetaConnectionSection } from '../components/McpConnectionsSection'
 import AdsCopyModelsSection from '../components/AdsCopyModelsSection'
 import TikTokAdsConnectionCard from '../components/TikTokAdsConnectionCard'
 import MetaAdsConnectionCard from '../components/MetaAdsConnectionCard'
@@ -14,6 +14,77 @@ import AppsFlyerConnectionCard from '../components/AppsFlyerConnectionCard'
 import FigmaConnectionCard from '../components/FigmaConnectionCard'
 import DingTalkConnectionCard from '../components/DingTalkConnectionCard'
 import BrandIcon from '../components/BrandIcon'
+import JianyingConnectionCard, { useJianyingConnection } from '../components/JianyingConnectionCard'
+import type { ConnectionOverviewId, ConnectionOverviewStatus } from '../components/connectionOverviewStatus'
+
+const detailIds = ['feishu', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'figma', 'jianying', 'socialpeta', 'mcp', 'copy-models'] as const
+type ConnectionDetail = typeof detailIds[number]
+type BadgeTone = 'neutral' | 'positive' | 'attention' | 'error'
+type OverviewBadge = { label: I18nKey; tone: BadgeTone; pending?: boolean }
+
+const notConnectedBadge: OverviewBadge = { label: 'connections.notConnected', tone: 'neutral' }
+const failedBadge: OverviewBadge = { label: 'connections.overview.error', tone: 'error' }
+
+const statusBadges: Record<ConnectionOverviewStatus, OverviewBadge> = {
+  checking: { label: 'connections.checking', tone: 'neutral', pending: true },
+  disconnected: notConnectedBadge,
+  connecting: { label: 'connections.overview.connecting', tone: 'neutral', pending: true },
+  waiting_for_user: notConnectedBadge,
+  connected: { label: 'connections.connected', tone: 'positive' },
+  expired: { label: 'connections.overview.expired', tone: 'attention' },
+  degraded: failedBadge,
+  needs_attention: failedBadge,
+  failed: failedBadge
+}
+
+const badgeStyles: Record<BadgeTone, string> = {
+  neutral: 'text-cream-dim',
+  positive: 'text-emerald-700 dark:text-emerald-400',
+  attention: 'text-amber-800 dark:text-amber-300',
+  error: 'text-red-700 dark:text-red-400'
+}
+
+type OverviewEntry = {
+  id: ConnectionDetail | 'google'
+  title: string
+  description: I18nKey
+  icon: ReactNode
+  badge?: OverviewBadge
+}
+
+function detailFromLocation(search: string, hash: string): ConnectionDetail | undefined {
+  const value = new URLSearchParams(search).get('connection') ?? hash.slice(1)
+  if (value === 'mcp-connections') return 'mcp'
+  return detailIds.find(id => id === value)
+}
+
+function ConnectionOverviewRow({ entry, open }: { entry: OverviewEntry; open: (id: ConnectionDetail) => void }) {
+  const t = useT()
+  const { id, title, icon, badge } = entry
+  const description = t(entry.description)
+  const label = badge ? t(badge.label) : undefined
+  const className = 'flex min-h-16 w-full min-w-0 items-center gap-2.5 rounded-xl border border-line bg-ink-850 px-3 py-2.5 text-left'
+  const content = <>
+    <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-overlay text-cream-dim">{icon}</span>
+    <span className="min-w-0 flex-1">
+      <span className="block truncate text-[13px] font-medium leading-5 text-cream">{title}</span>
+      <span title={description} className="block truncate text-[12px] leading-4 text-cream-dim">{description}</span>
+    </span>
+    {badge && <span data-connection-status title={label} className={`max-w-[36%] shrink-0 truncate text-[11px] font-medium ${badgeStyles[badge.tone]}`}>
+      {badge.pending && <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+      <span className={badge.pending ? 'sr-only' : undefined}>{label}</span>
+    </span>}
+  </>
+  return <li data-connection-row={id}>
+    {id === 'google' ? <div className={className}>{content}</div> : (
+      <button id={`connection-open-${id}`} type="button" onClick={() => open(id)}
+        className={`${className} focus-ring transition-colors hover:bg-overlay`}>
+        {content}
+        <ChevronRight size={14} className="shrink-0 text-cream-faint" aria-hidden="true" />
+      </button>
+    )}
+  </li>
+}
 
 const emptySnapshot: FeishuConnectionSnapshot = {
   definition: {
@@ -32,7 +103,22 @@ const emptySnapshot: FeishuConnectionSnapshot = {
 export default function ConnectionsPage() {
   const t = useT()
   const navigate = useNavigate()
+  const location = useLocation()
+  const selected = detailFromLocation(location.search, location.hash)
+  const scrollPane = useRef<HTMLDivElement>(null)
+  const detailPane = useRef<HTMLDivElement>(null)
+  const overviewScroll = useRef(0)
+  const previousDetail = useRef<ConnectionDetail>()
+  const [socialpetaStatus, setSocialpetaStatus] = useState<ConnectionOverviewStatus>('checking')
+  const [mcpStatus, setMcpStatus] = useState<ConnectionOverviewStatus>('checking')
+  const [overviewStatuses, setOverviewStatuses] = useState<Partial<Record<ConnectionOverviewId, ConnectionOverviewStatus>>>({})
+  const reportOverviewStatus = useCallback((id: ConnectionOverviewId, status: ConnectionOverviewStatus) => {
+    setOverviewStatuses(current => current[id] === status ? current : { ...current, [id]: status })
+  }, [])
+  const jianying = useJianyingConnection()
   const [snapshot, setSnapshot] = useState<FeishuConnectionSnapshot>(emptySnapshot)
+  const [statusUnavailable, setStatusUnavailable] = useState(false)
+  const [feishuActionError, setFeishuActionError] = useState<string | null>(null)
   const [registration, setRegistration] = useState<FeishuRegistrationView | null>(null)
   const [qrData, setQrData] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -48,25 +134,65 @@ export default function ConnectionsPage() {
 
   useEffect(() => {
     let active = true
-    void window.electronAPI.feishuStatus().then((value) => {
-      if (active) setSnapshot(value)
-    })
+    let statusRevision = 0
+    const refresh = () => {
+      const revision = statusRevision
+      void window.electronAPI.feishuStatus().then(value => {
+        if (active && revision === statusRevision) {
+          setSnapshot(value)
+          setStatusUnavailable(false)
+        }
+      }).catch(() => {
+        if (active && revision === statusRevision) setStatusUnavailable(true)
+      })
+    }
     const unsubscribe = window.electronAPI.onFeishuStatus((value) => {
-      if (active) setSnapshot(value)
+      statusRevision += 1
+      if (active) {
+        setSnapshot(value)
+        setStatusUnavailable(false)
+      }
     })
+    refresh()
     // Defensive poll while the page is open: a missed broadcast (fast startup
     // transition before the subscription lands) self-heals within seconds.
-    const poll = setInterval(() => {
-      void window.electronAPI.feishuStatus().then((value) => {
-        if (active) setSnapshot(value)
-      })
-    }, 5_000)
+    const poll = setInterval(refresh, 5_000)
     return () => {
       active = false
       unsubscribe()
       clearInterval(poll)
     }
   }, [])
+
+  useLayoutEffect(() => {
+    const pane = scrollPane.current
+    if (!pane) return
+    if (selected) {
+      pane.scrollTop = 0
+      detailPane.current?.focus({ preventScroll: true })
+    } else if (previousDetail.current) {
+      pane.scrollTop = overviewScroll.current
+      document.getElementById(`connection-open-${previousDetail.current}`)?.focus({ preventScroll: true })
+    }
+    previousDetail.current = selected
+  }, [selected])
+
+  const openConnection = (id: ConnectionDetail) => {
+    if (scrollPane.current) overviewScroll.current = scrollPane.current.scrollTop
+    const query = new URLSearchParams(location.search)
+    query.set('connection', id)
+    navigate({ pathname: location.pathname, search: query.toString() }, { state: { fromConnectionsOverview: true } })
+  }
+
+  const closeConnection = () => {
+    if (location.state?.fromConnectionsOverview) {
+      navigate(-1)
+      return
+    }
+    const query = new URLSearchParams(location.search)
+    query.delete('connection')
+    navigate({ pathname: location.pathname, search: query.toString() }, { replace: true })
+  }
 
   useEffect(() => {
     if (!registration?.verificationUriComplete) {
@@ -86,91 +212,98 @@ export default function ConnectionsPage() {
     }
   }, [registration])
 
-  const begin = async () => {
+  const runFeishuAction = async (failure: I18nKey, action: () => Promise<void>) => {
     setBusy(true)
+    setFeishuActionError(null)
+    try {
+      await action()
+    } catch {
+      setFeishuActionError(t(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const begin = () => runFeishuAction('connections.authorizationStartFailed', async () => {
     setChecked(false)
     const result = await window.electronAPI.feishuBeginConnection(brand)
     setSnapshot(result.snapshot)
-    if (result.ok) {
-      setRegistration(result.registration ?? null)
-      setShowAdvanced(false)
-    } else {
-      setRegistration(null)
-      setShowAdvanced(true)
-    }
-    setBusy(false)
-  }
+    setRegistration(result.ok ? result.registration ?? null : null)
+    setShowAdvanced(!result.ok)
+    if (!result.ok) setFeishuActionError(result.error)
+  })
 
-  const cancel = async () => {
-    setBusy(true)
+  const cancel = () => runFeishuAction('connections.authorizationCancelFailed', async () => {
     setRegistration(null)
     setSnapshot(await window.electronAPI.feishuCancelConnection())
-    setBusy(false)
-  }
+  })
 
   // 更新模式扫码：确认页预填缺失权限，确认后 Main 自动打开授权页续走一键授权。
-  const beginRepair = async () => {
-    setBusy(true)
+  const beginRepair = () => runFeishuAction('connections.authorizationStartFailed', async () => {
     setChecked(false)
     const result = await window.electronAPI.feishuBeginRepair()
     setSnapshot(result.snapshot)
     if (result.ok) setRegistration(result.registration ?? null)
-    setBusy(false)
-  }
+    else setFeishuActionError(result.error)
+  })
 
-  const connectManual = async () => {
-    setBusy(true)
+  const connectManual = () => runFeishuAction('connections.feishuCredentialsFailed', async () => {
     const result = await window.electronAPI.feishuConnectManual({ appId, appSecret, brand })
     setSnapshot(result.snapshot)
     setAppSecret('')
     if (result.ok) {
       setShowAdvanced(false)
       setAppId('')
-    }
-    setBusy(false)
-  }
+    } else setFeishuActionError(result.error)
+  })
 
-  const disconnect = async () => {
-    setBusy(true)
+  const disconnect = () => runFeishuAction('connections.disconnectionFailed', async () => {
     setRegistration(null)
     setSnapshot(await window.electronAPI.feishuDisconnect())
-    setBusy(false)
-  }
+  })
 
-  const testConnection = async () => {
+  const testConnection = () => runFeishuAction('connections.connectivityCheckFailed', async () => {
     setChecked(false)
     setSnapshot(await window.electronAPI.feishuStatus())
+    setStatusUnavailable(false)
     setChecked(true)
-  }
+  })
 
   const beginOAuth = async (capability: FeishuCapability | 'all' = oauthCapability) => {
     setOauthBusy(true)
     setOauthError(null)
-    const result = await window.electronAPI.feishuBeginOAuth(capability)
-    setSnapshot(result.snapshot)
-    if (!result.ok) {
-      setOauthError(result.error)
+    try {
+      const result = await window.electronAPI.feishuBeginOAuth(capability)
+      setSnapshot(result.snapshot)
+      if (!result.ok) {
+        setOauthError(result.error)
+        return
+      }
+      setOauthAuthorization(result.authorization)
+      // Keep the link and polling available even when the browser does not open.
+      const opened = await window.electronAPI.feishuOpenUrl(result.authorization.verificationUriComplete).catch(() => false)
+      if (!opened) setOauthError(t('connections.authorizationOpenFailed'))
+      const next = await window.electronAPI.feishuPollOAuth()
+      setSnapshot(next)
+      setOauthError(capability !== 'all' && !next.authorizedCapabilities.includes(capability) ? t('connections.authorizationFailed') : null)
+    } catch {
+      setOauthError(t('connections.authorizationStartFailed'))
+    } finally {
+      setOauthAuthorization(null)
       setOauthBusy(false)
-      return
     }
-    setOauthAuthorization(result.authorization)
-    // 真跳转：授权页立刻在浏览器打开，用户只需在网页上确认。
-    void window.electronAPI.feishuOpenUrl(result.authorization.verificationUriComplete)
-    // 自动等待授权结果（主进程轮询设备码直到成功/超时），期间界面保持可读状态。
-    const next = await window.electronAPI.feishuPollOAuth()
-    setSnapshot(next)
-    setOauthAuthorization(null)
-    if (capability !== 'all' && !next.authorizedCapabilities.includes(capability)) {
-      setOauthError(t('connections.authorizationFailed'))
-    }
-    setOauthBusy(false)
   }
 
   const verifyScopes = async () => {
     setOauthBusy(true)
-    const next = await window.electronAPI.feishuVerifyScopes()
-    setSnapshot(next)
-    setOauthBusy(false)
+    setOauthError(null)
+    try {
+      setSnapshot(await window.electronAPI.feishuVerifyScopes())
+    } catch {
+      setOauthError(t('connections.connectivityCheckFailed'))
+    } finally {
+      setOauthBusy(false)
+    }
   }
 
   const isWaiting = snapshot.state === 'waiting_for_scan'
@@ -186,7 +319,6 @@ export default function ConnectionsPage() {
     Object.entries(FEISHU_CAPABILITY_SCOPES) as [FeishuCapability, { scope: string; label: string }][]
   ).filter(([capability]) => !snapshot.authorizedCapabilities.includes(capability))
   const hasLimitedPermissions = isLive && missingScopes.length > 0
-  const showStatusBadge = !isWaiting && !isConfiguring && !isFailed && !isDegraded
   const capabilityLabel: Record<FeishuCapability, I18nKey> = {
     'docs.read': 'connections.scopeDocsRead',
     'docs.write': 'connections.scopeDocsWrite',
@@ -210,17 +342,59 @@ export default function ConnectionsPage() {
     navigate('/')
   }
 
+  const expiredRegistration = !isLive && isFailed && (feishuActionError ?? snapshot.lastError)?.includes('二维码已过期')
+  const feishuStatus: ConnectionOverviewStatus = statusUnavailable ? 'failed'
+    : expiredRegistration ? 'expired'
+    : feishuActionError ? 'failed'
+    : snapshot === emptySnapshot ? 'checking'
+    : isWaiting ? 'waiting_for_user'
+    : isConfiguring ? 'connecting'
+    : isFailed || isDegraded ? snapshot.status : isLive ? 'connected' : snapshot.status
+  const feishuProblem = feishuActionError
+    ?? (statusUnavailable ? t('connections.statusReadFailed') : null)
+    ?? (isDegraded ? snapshot.lastError || t('connections.degradedHint') : null)
+    ?? (isFailed ? snapshot.lastError || t('connections.errorHint') : null)
+    ?? (snapshot.status === 'needs_attention' ? snapshot.lastError || t('connections.feishuAdminApprovalRequired') : null)
+  const feishuBadge = statusBadges[feishuStatus]
+  const badgeFor = (id: ConnectionOverviewId) => statusBadges[overviewStatuses[id] ?? 'checking']
+  const overview: OverviewEntry[] = [
+    { id: 'feishu', title: t('connections.feishu'), description: 'connections.overview.feishu', icon: <BrandIcon brand="feishu" size={25} />, badge: feishuBadge },
+    { id: 'dingtalk', title: t('connections.dingTalk'), description: 'connections.overview.dingtalk', icon: <BrandIcon brand="dingtalk" size={25} />, badge: badgeFor('dingtalk') },
+    { id: 'tiktok', title: t('connections.tiktok'), description: 'connections.overview.tiktok', icon: <BrandIcon brand="tiktok" size={25} />, badge: badgeFor('tiktok') },
+    { id: 'meta', title: 'Meta Ads', description: 'connections.overview.meta', icon: <BrandIcon brand="facebook" size={25} />, badge: badgeFor('meta') },
+    { id: 'appsflyer', title: 'AppsFlyer', description: 'connections.overview.appsflyer', icon: <BrandIcon brand="appsflyer" size={25} />, badge: badgeFor('appsflyer') },
+    { id: 'figma', title: t('connections.figma'), description: 'connections.overview.figma', icon: <BrandIcon brand="figma" size={23} />, badge: badgeFor('figma') },
+    { id: 'jianying', title: t('connections.jianying'), description: 'connections.overview.jianying', icon: <BrandIcon brand="jianying" size={25} />, badge: statusBadges[jianying.overviewStatus] },
+    { id: 'socialpeta', title: t('connections.socialpeta'), description: 'connections.overview.socialpeta', icon: <BrandIcon brand="socialpeta" size={25} />, badge: statusBadges[socialpetaStatus] },
+    { id: 'mcp', title: t('connections.mcpTitle'), description: 'connections.overview.mcp', icon: <Plug size={18} />, badge: statusBadges[mcpStatus] },
+    { id: 'copy-models', title: t('adsCopy.section.title'), description: 'connections.overview.copyModels', icon: <PenLine size={18} /> },
+    { id: 'google', title: 'Google Ads', description: 'connections.overview.google', icon: <BrandIcon brand="google" size={23} />, badge: { label: 'connections.overview.upcoming', tone: 'neutral' } }
+  ]
+  const detailTitle = overview.find(entry => entry.id === selected)?.title
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <header className="app-drag flex h-12 shrink-0 items-center border-b border-line px-4">
-        <span className="text-[13px] font-medium text-cream">{t('connections.title')}</span>
+        {selected ? (
+          <button type="button" data-connections-back onClick={closeConnection}
+            className="app-no-drag focus-ring flex items-center gap-2 rounded-md px-1.5 py-1 text-[13px] font-medium text-cream-dim hover:bg-overlay hover:text-cream">
+            <ArrowLeft size={15} aria-hidden="true" />{t('connections.overview.back')}
+          </button>
+        ) : (
+          <h1 className="text-[13px] font-medium text-cream">{t('connections.title')}</h1>
+        )}
       </header>
-      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="mx-auto max-w-[760px] space-y-4">
-          {/* One title only (design.md 3.3): the topbar owns the page name,
-              the content keeps just the intro line. */}
-          <p className="pb-1 text-[13px] leading-5 text-cream-dim">{t('connections.subtitle')}</p>
-
+      <div ref={scrollPane} data-connections-scroll className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="mx-auto max-w-[760px]">
+          <div data-connections-overview hidden={Boolean(selected)}>
+            <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,300px),1fr))] gap-2.5">
+              {overview.map(entry => <ConnectionOverviewRow key={entry.id} entry={entry} open={openConnection} />)}
+            </ul>
+            <div className="mt-4"><UpcomingMeasurementPartners /></div>
+          </div>
+          <div ref={detailPane} hidden={!selected} tabIndex={-1} role="region" aria-label={detailTitle} className="outline-none">
+          {/* Keep the existing authorization and edit state mounted when returning to the overview. */}
+          <div hidden={selected !== 'feishu'} data-connection-detail="feishu">
           <section className="overflow-hidden rounded-2xl border border-line bg-ink-850" aria-labelledby="feishu-connection-heading">
             <div className="px-5 pt-5">
               <div className="flex min-w-0 items-center gap-3">
@@ -228,14 +402,15 @@ export default function ConnectionsPage() {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 id="feishu-connection-heading" className="text-[15px] font-semibold text-cream">{t('connections.feishu')}</h2>
-                    {showStatusBadge && <span role="status" className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${hasLimitedPermissions ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300' : isLive ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-faint'}`}>
-                      {t(hasLimitedPermissions ? 'connections.feishuLimited' : isLive ? 'connections.connected' : 'connections.notConnected')}
+                    {!isWaiting && !isConfiguring && <span role="status" className={`rounded-full bg-overlay px-2 py-0.5 text-[11px] font-medium ${badgeStyles[feishuBadge.tone]}`}>
+                      {t(feishuBadge.label)}
                     </span>}
                   </div>
                 </div>
               </div>
               <p className="mt-3 max-w-[560px] text-[12px] leading-5 text-cream-dim">{t('connections.feishuDescription')}</p>
             </div>
+            {feishuProblem && <p role="alert" className="mt-3 break-words px-5 text-[12px] leading-5 text-red-700 dark:text-red-400">{feishuProblem}</p>}
 
             {!isLive && !isWaiting && !isConfiguring && !showAdvanced && (
               <div className="px-5 py-5">
@@ -282,7 +457,7 @@ export default function ConnectionsPage() {
               <div className="px-5 pb-5 pt-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <button onClick={tryInChat} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright"><MessageCircle size={12} />{t('connections.tryInChat')}</button>
-                  <button onClick={() => void testConnection()} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream"><RefreshCw size={12} />{checked ? t('connections.checked') : t('connections.check')}</button>
+                  <button onClick={() => void testConnection()} disabled={busy} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{checked ? t('connections.checked') : t('connections.check')}</button>
                   {snapshot.consoleAuthUrl && hasLimitedPermissions && <button type="button" onClick={() => void beginRepair()} disabled={busy} className="focus-ring min-h-8 shrink-0 rounded-lg border border-amber-500/30 px-3 py-1.5 text-[12px] font-medium text-amber-800 hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-300">{t('connections.scopeGapRepair')}</button>}
                   <button onClick={() => void disconnect()} disabled={busy} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg border border-red-500/20 px-3 py-1.5 text-[12px] text-red-500 hover:bg-red-500/10"><Unplug size={12} />{t('connections.disconnect')}</button>
                 </div>
@@ -407,16 +582,16 @@ export default function ConnectionsPage() {
                       <button onClick={() => { setOauthAuthorization(null); void window.electronAPI.feishuCancelOAuth() }} className="min-h-8 focus-ring text-cream-faint hover:text-cream">{t('connections.cancel')}</button>
                     </div>
                   )}
-                  {oauthError && <p className="mt-2 text-[11px] text-red-500">{oauthError}</p>}
+                  {oauthError && <p role="alert" className="mt-2 break-words text-[11px] text-red-700 dark:text-red-400">{oauthError}</p>}
               </div>
             )}
 
             {isDegraded && (
-              <div className="px-5 py-5"><div className="text-[13px] font-medium text-amber-600 dark:text-amber-300">{t('connections.degraded')}</div><p className="mt-1 text-[12px] text-cream-faint">{snapshot.lastError || t('connections.degradedHint')}</p><button onClick={() => void begin()} className="min-h-8 focus-ring mt-4 flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))]"><RefreshCw size={12} />{t('connections.retry')}</button></div>
+              <div className="px-5 py-5"><button onClick={() => void begin()} disabled={busy} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] disabled:opacity-50"><RefreshCw size={12} />{t('connections.retry')}</button></div>
             )}
 
             {isFailed && !showAdvanced && (
-              <div className="px-5 py-5"><div className="text-[13px] font-medium text-red-500">{t('connections.error')}</div><p className="mt-1 text-[12px] text-cream-faint">{snapshot.lastError || t('connections.errorHint')}</p><div className="mt-4 flex gap-3"><button onClick={() => void begin()} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))]"><RefreshCw size={12} />{t('connections.retry')}</button><button onClick={() => setShowAdvanced(true)} className="min-h-8 focus-ring rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim">{t('connections.advanced')}</button></div></div>
+              <div className="flex gap-3 px-5 py-5"><button onClick={() => void begin()} disabled={busy} className="min-h-8 focus-ring flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] disabled:opacity-50"><RefreshCw size={12} />{t('connections.retry')}</button><button onClick={() => setShowAdvanced(true)} className="min-h-8 focus-ring rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim">{t('connections.advanced')}</button></div>
             )}
 
             {showAdvanced && !isLive && (
@@ -428,22 +603,22 @@ export default function ConnectionsPage() {
                   <label className="text-[11px] text-cream-faint">{t('connections.appSecret')}<input type="password" value={appSecret} onChange={(event) => setAppSecret(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line bg-ink-800 px-3 text-[12px] text-cream outline-none focus:border-accent/50" /></label>
                 </div>
                 <label className="mt-3 block text-[11px] text-cream-faint">{t('connections.brand')}<select value={brand} onChange={(event) => setBrand(event.target.value as 'feishu' | 'lark')} className="mt-1 h-9 rounded-lg border border-line bg-ink-800 px-3 text-[12px] text-cream outline-none"><option value="feishu">{t('connections.feishuRegion')}</option><option value="lark">{t('connections.larkRegion')}</option></select></label>
-                {snapshot.lastError && <p className="mt-3 text-[11px] text-red-500">{snapshot.lastError}</p>}
                 <div className="mt-4 flex flex-wrap gap-3"><button onClick={() => void connectManual()} disabled={busy || !appId || !appSecret} className="min-h-8 focus-ring rounded-lg bg-accent px-4 py-2 text-[12px] font-medium text-[rgb(var(--bg-app))] disabled:opacity-50">{t('connections.saveAdvanced')}</button><button onClick={() => setShowAdvanced(false)} className="min-h-8 focus-ring rounded-lg border border-line px-3 py-1.5 text-[12px] text-cream-dim">{t('connections.hideAdvanced')}</button></div>
                 <div className="mt-4 flex items-center gap-2 text-[11px] text-cream-faint"><LockKeyhole size={12} />{t('connections.secureNote')}</div>
               </div>
             )}
           </section>
-
-          <DingTalkConnectionCard />
-          <TikTokAdsConnectionCard />
-          <MetaAdsConnectionCard />
-          <AppsFlyerConnectionCard />
-          <FigmaConnectionCard />
-          <McpConnectionsSection />
-          <AdsCopyModelsSection />
-          <UpcomingGoogleAds />
-          <UpcomingMeasurementPartners />
+          </div>
+          <div hidden={selected !== 'dingtalk'} data-connection-detail="dingtalk"><DingTalkConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'tiktok'} data-connection-detail="tiktok"><TikTokAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'meta'} data-connection-detail="meta"><MetaAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'appsflyer'} data-connection-detail="appsflyer"><AppsFlyerConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'figma'} data-connection-detail="figma"><FigmaConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'jianying'} data-connection-detail="jianying"><JianyingConnectionCard connection={jianying} /></div>
+          <div hidden={selected !== 'socialpeta'} data-connection-detail="socialpeta"><SocialpetaConnectionSection active={selected === 'socialpeta'} onStatus={setSocialpetaStatus} /></div>
+          <div hidden={selected !== 'mcp'} data-connection-detail="mcp"><McpConnectionsSection active={selected === 'mcp'} onStatus={setMcpStatus} /></div>
+          <div hidden={selected !== 'copy-models'} data-connection-detail="copy-models"><AdsCopyModelsSection /></div>
+          </div>
         </div>
       </div>
     </div>
