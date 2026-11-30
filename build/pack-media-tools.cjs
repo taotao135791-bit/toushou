@@ -56,7 +56,13 @@ function buildForMac(staging, source, arch) {
 function unpackWindows(staging, archive) {
   const top = 'ffmpeg-' + version + '-essentials_build'
   const entries = [...names.map(name => top + '/bin/' + name + '.exe'), top + '/LICENSE', top + '/README.txt']
-  runLogged(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', archive, ...entries], staging, path.join(staging, 'unpack.log'))
+  // Git Bash puts its own GNU tar first on PATH and that tar cannot read zip
+  // archives, so `tar.exe -xf` fails here. Expand-Archive is the documented
+  // zip extractor and ships with every Windows runner; the needed entries are
+  // copied out below, exactly like the tar path did.
+  runLogged('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${staging}' -Force`
+  ], staging, path.join(staging, 'unpack.log'))
   for (const entry of entries) fs.copyFileSync(path.join(staging, entry), path.join(staging, 'package', path.basename(entry)))
 }
 
