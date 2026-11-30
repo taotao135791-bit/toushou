@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**macOS v3.0.4** 新增 Adjust 浏览器授权，连接菜单优先显示已连接的服务。对话支持图片放大和视频预览，安装包随附 FFmpeg 和 FFprobe。Windows 最新正式版为 2.9.8。[发布说明](docs/releases/v3.0.4.md) · [开发者提交指南](docs/commit-and-release.md)
+**macOS v3.1.0** 首次安装固定使用 Oh My Pi 19.3.0。已有其他版本时，可在「设置 → 关于」中切换，安装后即可配置模型。Windows 最新正式版为 2.9.8。[发布说明](docs/releases/v3.1.0.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 

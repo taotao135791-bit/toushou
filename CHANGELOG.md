@@ -6,7 +6,7 @@
 - 修复首次安装或切换 OMP 后，模型和提供商列表仍使用旧检测结果的问题。安装结束即可配置模型。
 - 修复 Intel 安装包首次初始化时内置插件可能加载超时的问题。
 
-[发布说明](docs/releases/v3.1.0.md)
+Apple Silicon 和 Intel 安装包已发布，10 个发行文件均通过回下载校验。已在隔离的 Apple Silicon 版 3.0.4 中实测发现 3.1.0 更新。[正式发布流程](https://github.com/taotao135791-bit/toushou/actions/runs/46383532807) · [发布说明](docs/releases/v3.1.0.md)
 
 ## 3.0.4 — 2026-11-29（macOS）
 
