@@ -24,6 +24,7 @@ import {
   Monitor,
   MonitorSmartphone,
   Download,
+  X,
   Pencil,
   Code2,
   BookOpen,
@@ -54,14 +55,7 @@ type PageTab = 'installed' | 'marketplace'
 type SourceMode = 'github' | 'npm'
 type StudioTarget = 'new' | ManagedPluginDetail | null
 type ComputerUseReadiness = ComputerUseStatus['readiness'] | 'checking' | 'status-unavailable'
-type ComputerUseAction = ComputerUsePermission | 'retry'
-
-const COMPUTER_USE_ACTIONS: Partial<Record<ComputerUseReadiness, ComputerUseAction>> = {
-  'permission-required': 'accessibility',
-  'screen-permission-required': 'screen',
-  'driver-unavailable': 'retry',
-  'status-unavailable': 'retry'
-}
+type ComputerUseAction = ComputerUsePermission | 'retry' | 'install' | 'reveal'
 
 const CATEGORY_KEYS: Record<string, I18nKey> = {
   web: 'plugins.category.web',
@@ -146,6 +140,7 @@ export default function PackagesPage() {
   const [managedBusyId, setManagedBusyId] = useState<string | null>(null)
   const [managedError, setManagedError] = useState<string | null>(null)
   const [computerUseReadiness, setComputerUseReadiness] = useState<ComputerUseReadiness>('checking')
+  const [computerUseStatus, setComputerUseStatus] = useState<ComputerUseStatus | null>(null)
   const [computerUsePending, setComputerUsePending] = useState(false)
   const [kimiStatus, setKimiStatus] = useState<KimiComputerUseStatus | null>(null)
   const [kimiPending, setKimiPending] = useState(false)
@@ -221,15 +216,24 @@ export default function PackagesPage() {
 
   const refreshComputerUseStatus = useCallback(async (request?: ComputerUseAction) => {
     const generation = ++computerUseRefreshGeneration.current
+    if (request === 'reveal') {
+      await window.electronAPI.revealComputerUseHelper().catch(() => false)
+      return
+    }
     if (request) setComputerUsePending(true)
     try {
       const status = await withTimeout(
-        request && request !== 'retry'
-          ? window.electronAPI.setupComputerUsePermission(request)
-          : window.electronAPI.getComputerUseStatus(),
+        request === 'install'
+          ? window.electronAPI.installComputerUse()
+          : request && request !== 'retry'
+            ? window.electronAPI.setupComputerUsePermission(request)
+            : window.electronAPI.getComputerUseStatus(),
         PLUGINS_LOAD_TIMEOUT_MS
       )
-      if (generation === computerUseRefreshGeneration.current) setComputerUseReadiness(status.readiness)
+      if (generation === computerUseRefreshGeneration.current) {
+        setComputerUseStatus(status)
+        setComputerUseReadiness(status.readiness)
+      }
     } catch {
       if (generation === computerUseRefreshGeneration.current) setComputerUseReadiness('status-unavailable')
     } finally {
@@ -508,6 +512,7 @@ export default function PackagesPage() {
   const computerUseCard = (
     <ComputerUseCard
       readiness={computerUseReadiness}
+      status={computerUseStatus}
       pending={computerUsePending}
       onAction={(request) => void refreshComputerUseStatus(request)}
     />
@@ -937,57 +942,152 @@ export default function PackagesPage() {
   )
 }
 
-function ComputerUseCard({ readiness, pending, onAction }: {
+function ComputerUseCard({ readiness, status, pending, onAction }: {
   readiness: ComputerUseReadiness
+  status: ComputerUseStatus | null
   pending: boolean
   onAction: (request: ComputerUseAction) => void
 }) {
   const t = useT()
   const desktopReady = readiness === 'ready' || readiness === 'screen-permission-required'
-  const request = COMPUTER_USE_ACTIONS[readiness]
+  const outdated = Boolean(status?.version && status.latestVersion && status.version !== status.latestVersion)
+  const canInstall = readiness === 'not-available' || outdated
+  const canCheck = readiness === 'driver-unavailable' || readiness === 'status-unavailable'
+  const canOpenSettings = readiness !== 'not-available' && readiness !== 'unsupported-platform' &&
+    readiness !== 'status-unavailable'
 
   return (
     <section aria-labelledby="computer-use-heading" className="rounded-[16px] border border-line bg-ink-850 p-4 shadow-card">
-      <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-          <Monitor size={14} aria-hidden="true" />
-        </span>
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h2 id="computer-use-heading" className="text-[13px] font-semibold text-cream">
-              {t('plugins.computerUse.title')}
-            </h2>
-            <span
-              role="status"
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                desktopReady ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-dim'
-              }`}
-            >
-              {t(`plugins.computerUse.status.${readiness}`)}
-            </span>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <Monitor size={14} aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 id="computer-use-heading" className="text-[13px] font-semibold text-cream">
+                {t('plugins.computerUse.title')}
+              </h2>
+              <span
+                role="status"
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                  desktopReady ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-dim'
+                }`}
+              >
+                {t(`plugins.computerUse.status.${readiness}`)}
+              </span>
+              {status?.version && <span className="font-mono text-[10px] text-cream-faint">v{status.version}</span>}
+            </div>
+            <p className="mt-1 text-xs leading-5 text-cream-dim">{t('plugins.computerUse.description')}</p>
+            <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.modelHint')}</p>
           </div>
-          <p className="mt-1 text-xs leading-5 text-cream-dim">{t('plugins.computerUse.description')}</p>
-          <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.modelHint')}</p>
-          {readiness === 'permission-required' && (
-            <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.permissionHint')}</p>
-          )}
-          {readiness === 'screen-permission-required' && (
-            <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.screenPermissionHint')}</p>
-          )}
-          {request && (
+        </div>
+        <button
+          onClick={() => onAction('retry')}
+          disabled={pending}
+          title={t('plugins.computerUse.action.refresh')}
+          className="rounded-md p-1.5 text-cream-faint transition hover:bg-overlay hover:text-cream disabled:opacity-50"
+        >
+          <RotateCcw size={13} className={pending ? 'animate-spin' : ''} />
+        </button>
+      </div>
+
+      <div className="mt-3 rounded-xl border border-line bg-ink-900/60 px-3 py-2.5">
+        <ComputerUsePermissionRow
+          label={t('plugins.computerUse.permission.accessibility')}
+          granted={status?.accessibilityGranted}
+          disabled={pending || !canOpenSettings}
+          onOpen={() => onAction('accessibility')}
+        />
+        <ComputerUsePermissionRow
+          label={t('plugins.computerUse.permission.screen')}
+          granted={status?.screenRecordingGranted}
+          disabled={pending || !canOpenSettings}
+          onOpen={() => onAction('screen')}
+        />
+      </div>
+
+      {status?.detail && <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{status.detail}</p>}
+      {outdated && <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.outdated')}</p>}
+      {status?.accessibilityGranted === false && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.permissionHint')}</p>
+      )}
+      {status?.screenRecordingGranted === false && status.accessibilityGranted === true && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.screenPermissionHint')}</p>
+      )}
+
+      {(canInstall || status?.accessibilityGranted === false || canCheck) && (
+        <div className="mt-2.5 flex flex-wrap gap-2">
+          {canInstall && (
             <button
               type="button"
-              onClick={() => onAction(request)}
+              onClick={() => onAction('install')}
               disabled={pending}
-              className="focus-ring mt-2.5 inline-flex min-h-8 items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] font-medium text-cream transition hover:border-ink-600 disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-lg bg-cream px-3.5 py-1.5 text-[12px] font-medium text-ink-950 transition hover:opacity-90 disabled:opacity-50"
             >
-              {pending && <Loader2 aria-hidden="true" size={12} className="motion-safe:animate-spin" />}
-              {t(`plugins.computerUse.action.${request}`)}
+              {pending ? <Loader2 aria-hidden="true" size={12} className="animate-spin" /> : <Download aria-hidden="true" size={12} />}
+              {t('plugins.computerUse.action.install')}
+            </button>
+          )}
+          {status?.accessibilityGranted === false && (
+            <button
+              type="button"
+              onClick={() => onAction('reveal')}
+              disabled={pending}
+              className="flex items-center gap-1.5 rounded-full border border-line px-3.5 py-1.5 text-[12px] text-cream-dim transition hover:border-ink-600 hover:text-cream disabled:opacity-50"
+            >
+              <FolderOpen aria-hidden="true" size={12} />
+              {t('plugins.computerUse.action.reveal')}
+            </button>
+          )}
+          {canCheck && (
+            <button
+              type="button"
+              onClick={() => onAction('retry')}
+              disabled={pending}
+              className="flex items-center gap-1.5 rounded-full border border-line px-3.5 py-1.5 text-[12px] text-cream-dim transition hover:border-ink-600 hover:text-cream disabled:opacity-50"
+            >
+              {pending ? <Loader2 aria-hidden="true" size={12} className="animate-spin" /> : <RotateCcw aria-hidden="true" size={12} />}
+              {t('plugins.computerUse.action.retry')}
             </button>
           )}
         </div>
-      </div>
+      )}
     </section>
+  )
+}
+
+function ComputerUsePermissionRow({ label, granted, disabled, onOpen }: {
+  label: string
+  granted: boolean | undefined
+  disabled: boolean
+  onOpen: () => void
+}) {
+  const t = useT()
+  return (
+    <div className="flex items-center gap-2 py-0.5 text-[11px] leading-4">
+      {granted === true
+        ? <Check size={12} className="shrink-0 text-emerald-500" aria-hidden="true" />
+        : <X size={12} className="shrink-0 text-cream-faint" aria-hidden="true" />}
+      <span className={granted === true ? 'text-cream' : 'text-cream-dim'}>{label}</span>
+      <span className="text-cream-faint">
+        {granted === true
+          ? t('plugins.computerUse.permission.granted')
+          : granted === false
+            ? t('plugins.computerUse.permission.missing')
+            : t('plugins.computerUse.permission.unknown')}
+      </span>
+      {granted !== true && (
+        <button
+          type="button"
+          onClick={onOpen}
+          disabled={disabled}
+          className="ml-auto rounded-full border border-line px-2 py-0.5 text-[10.5px] text-cream-dim transition hover:border-ink-600 hover:text-cream disabled:opacity-50"
+        >
+          {t('plugins.computerUse.permission.open')}
+        </button>
+      )}
+    </div>
   )
 }
 

@@ -27,6 +27,65 @@ const assets = {
   }
 }
 
+// macOS runs the driver from a fixed-identity helper app so macOS keeps the
+// Accessibility / Screen Recording grant across TouShou rebuilds. The helper
+// bundle id and contents must stay stable; bumping the driver version changes
+// the ad-hoc cdhash, which asks the user to authorize once more.
+const helperAppName = '投手电脑控制.app'
+const helperBundleId = 'com.toushou.desktop.computeruse'
+const helperArchiveName = '投手电脑控制.zip'
+
+function writeHelperPlist(appPath) {
+  fs.writeFileSync(path.join(appPath, 'Contents', 'Info.plist'), [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    '  <key>CFBundleIdentifier</key><string>' + helperBundleId + '</string>',
+    '  <key>CFBundleName</key><string>投手电脑控制</string>',
+    '  <key>CFBundleDisplayName</key><string>投手电脑控制</string>',
+    '  <key>CFBundleExecutable</key><string>cua-driver</string>',
+    '  <key>CFBundlePackageType</key><string>APPL</string>',
+    '  <key>CFBundleShortVersionString</key><string>' + version + '</string>',
+    '  <key>CFBundleVersion</key><string>' + version.replace(/\./g, '') + '</string>',
+    '  <key>LSUIElement</key><true/>',
+    '  <key>LSMinimumSystemVersion</key><string>13.0</string>',
+    '  <key>NSHighResolutionCapable</key><true/>',
+    // LaunchServices starts the helper daemon, so it never inherits TouShou's
+    // process environment. Pin the version-related switches here: the helper
+    // must never download or apply a driver update on its own, otherwise its
+    // cdhash (and the macOS grant tied to it) would change silently.
+    '  <key>LSEnvironment</key><dict>',
+    '    <key>DO_NOT_TRACK</key><string>1</string>',
+    '    <key>CUA_DRIVER_RS_UPDATE_CHECK</key><string>false</string>',
+    '    <key>CUA_DRIVER_RS_TELEMETRY_ENABLED</key><string>0</string>',
+    '    <key>CUA_TELEMETRY_ENABLED</key><string>0</string>',
+    '  </dict>',
+    '</dict></plist>',
+    ''
+  ].join('\n'))
+}
+
+function buildDarwinHelper(staging, destination) {
+  const appPath = path.join(staging, helperAppName)
+  const macos = path.join(appPath, 'Contents', 'MacOS')
+  fs.mkdirSync(macos, { recursive: true })
+  for (const name of assets.darwin.files) {
+    const target = path.join(macos, name)
+    fs.copyFileSync(path.join(staging, name), target)
+    fs.chmodSync(target, 0o755)
+  }
+  writeHelperPlist(appPath)
+  // Ad-hoc signing is deterministic for identical content, which keeps the
+  // helper's cdhash (and therefore its TCC grant) stable across builds.
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' })
+
+  fs.mkdirSync(destination, { recursive: true })
+  const archive = path.join(destination, helperArchiveName)
+  fs.rmSync(archive, { force: true })
+  execFileSync('ditto', ['-c', '-k', '--keepParent', appPath, archive], { stdio: 'inherit' })
+  fs.writeFileSync(path.join(destination, 'version.txt'), version + '\n')
+}
+
 function stageComputerUse(platform, arch, destination, cache = path.join(os.homedir(), '.cache', 'toushou', 'computer-use')) {
   const asset = arch === 'arm64' || arch === 'x64'
     ? assets[platform === 'darwin' ? platform : platform + '-' + arch]
@@ -49,10 +108,14 @@ function stageComputerUse(platform, arch, destination, cache = path.join(os.home
     }
 
     fs.mkdirSync(destination, { recursive: true })
-    for (const name of asset.files) {
-      const target = path.join(destination, name)
-      fs.copyFileSync(path.join(staging, name), target)
-      if (process.platform !== 'win32') fs.chmodSync(target, 0o755)
+    if (platform === 'darwin') {
+      buildDarwinHelper(staging, destination)
+    } else {
+      for (const name of asset.files) {
+        const target = path.join(destination, name)
+        fs.copyFileSync(path.join(staging, name), target)
+        if (process.platform !== 'win32') fs.chmodSync(target, 0o755)
+      }
     }
     for (const name of ['LICENSE.md', 'THIRD_PARTY_NOTICES.md']) {
       fs.copyFileSync(path.join(__dirname, 'computer-use-notices', name), path.join(destination, name))

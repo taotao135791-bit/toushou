@@ -130,7 +130,7 @@ import { installOmp } from './installer'
 import { ensureBundledPackages } from './bundledPackages'
 import { beginRuntimePreparation } from './runtimePreparationGate'
 import { readBrowserScreenshotData, revokeBrowserUseSession } from './browserUse'
-import { endComputerUseTurn, revokeComputerUseSession, setupComputerUsePermission } from './computerUseBridge'
+import { endComputerUseTurn, installComputerUse, revealComputerUseHelper, revokeComputerUseSession, setupComputerUsePermission } from './computerUseBridge'
 import { verifyComputerUseStatus } from './computerUse/driver'
 import { logRendererError, readLogTail } from './lib/logger'
 import {
@@ -2788,6 +2788,18 @@ export function registerIpc() {
     if (!frame || !BrowserWindow.fromWebContents(event.sender) || frame !== event.sender.mainFrame ||
         new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
     return setupComputerUsePermission(permission)
+  })
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_INSTALL, (event) => {
+    const frame = event.senderFrame
+    if (!frame || !BrowserWindow.fromWebContents(event.sender) || frame !== event.sender.mainFrame ||
+        new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
+    return installComputerUse()
+  })
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_REVEAL, (event) => {
+    const frame = event.senderFrame
+    if (!frame || !BrowserWindow.fromWebContents(event.sender) || frame !== event.sender.mainFrame ||
+        new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
+    return revealComputerUseHelper()
   })
 
   // Kimi CU is an optional user-installed desktop runtime. Status is

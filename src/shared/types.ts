@@ -1007,6 +1007,16 @@ export interface PackageActionResult {
 // ---------------------------------------------------------------------------
 export interface ComputerUseStatus {
   readiness: 'ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+  /** Short, user-facing cause for anything that is not ready. */
+  detail?: string
+  /** Cua driver version inside the installed helper app. */
+  version?: string
+  /** Version shipped by the running build; newer than `version` means the helper can be updated. */
+  latestVersion?: string
+  accessibilityGranted?: boolean
+  screenRecordingGranted?: boolean
+  /** False when the fixed-identity helper app has not been installed yet. */
+  helperInstalled?: boolean
 }
 
 export type ComputerUsePermission = 'accessibility' | 'screen'

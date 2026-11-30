@@ -17,6 +17,9 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../computerUse/driver', () => ({
   computerUseBinary: () => '/fixture/driver',
+  computerUseHelperApp: () => '/fixture/helper.app',
+  computerUseHelperArchive: () => '/fixture/helper.zip',
+  installComputerUseHelper: () => ({ ok: true }),
   getComputerUseStatus: mocks.getStatus,
   verifyComputerUseStatus: mocks.verifyStatus,
   ComputerUseDriver: class {
@@ -48,29 +51,34 @@ describe('computer use system permissions', () => {
   })
 
   it('requests Accessibility only through explicit setup and returns the verified status', async () => {
-    mocks.getStatus.mockReturnValue({ readiness: 'permission-required' })
+    mocks.getStatus.mockReturnValue({ readiness: 'permission-required', accessibilityGranted: false })
     mocks.accessibility.mockReturnValue(false)
-    mocks.verifyStatus.mockResolvedValue({ readiness: 'screen-permission-required' })
+    mocks.verifyStatus.mockResolvedValue({
+      readiness: 'screen-permission-required', accessibilityGranted: false, screenRecordingGranted: false
+    })
 
-    await expect(setupComputerUsePermission('accessibility')).resolves.toEqual({ readiness: 'screen-permission-required' })
+    await expect(setupComputerUsePermission('accessibility')).resolves.toMatchObject({ readiness: 'screen-permission-required' })
 
-    expect(mocks.accessibility.mock.calls).toEqual([[true]])
     expect(mocks.openExternal.mock.calls).toEqual([['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']])
-    expect(mocks.verifyStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.verifyStatus).toHaveBeenCalledTimes(2)
+    expect(mocks.accessibility).not.toHaveBeenCalled()
   })
 
   it('opens Screen Recording settings without requesting Accessibility', async () => {
-    mocks.getStatus.mockReturnValue({ readiness: 'permission-required' })
+    mocks.getStatus.mockReturnValue({ readiness: 'permission-required', accessibilityGranted: false })
     mocks.screen.mockReturnValue('denied')
-    mocks.verifyStatus.mockResolvedValue({ readiness: 'permission-required' })
+    mocks.verifyStatus.mockResolvedValue({
+      readiness: 'permission-required', accessibilityGranted: false, screenRecordingGranted: false
+    })
 
     await setupComputerUsePermission('screen')
     expect(mocks.openExternal.mock.calls).toEqual([['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture']])
     expect(mocks.accessibility).not.toHaveBeenCalled()
 
     mocks.openExternal.mockClear()
-    mocks.getStatus.mockReturnValue({ readiness: 'ready' })
+    mocks.getStatus.mockReturnValue({ readiness: 'ready', accessibilityGranted: true, screenRecordingGranted: true })
     mocks.screen.mockReturnValue('granted')
+    mocks.verifyStatus.mockResolvedValue({ readiness: 'ready', accessibilityGranted: true, screenRecordingGranted: true })
     await setupComputerUsePermission('screen')
     await setupComputerUsePermission('accessibility')
     expect(mocks.openExternal).not.toHaveBeenCalled()
@@ -86,13 +94,13 @@ describe('computer use system permissions', () => {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
     })).json()
     try {
-      mocks.getStatus.mockReturnValue({ readiness: 'permission-required' })
+      mocks.getStatus.mockReturnValue({ readiness: 'permission-required', accessibilityGranted: false })
       await expect(request({ action: 'list' })).resolves.toMatchObject({
         ok: false, error: 'accessibility-required', hint: expect.stringContaining('插件 → 电脑控制')
       })
       expect(mocks.initialize).not.toHaveBeenCalled()
 
-      mocks.getStatus.mockReturnValue({ readiness: 'screen-permission-required' })
+      mocks.getStatus.mockReturnValue({ readiness: 'screen-permission-required', accessibilityGranted: true, screenRecordingGranted: false })
       mocks.driverCall.mockResolvedValueOnce({
         structuredContent: { windows: [{ pid: 1_000_000_000, window_id: 80, app_name: 'Fixture', title: 'Fixture window' }] }
       }).mockResolvedValueOnce({
@@ -251,7 +259,7 @@ it('operates verified Chrome controls during a local turn without an explicit br
   const changedTab = { ...tabState, snapshot_id: 's00000002', elements: [tabState.elements[0], { ...tab, element_token: 's00000002:5' }] }
   const verified = { ...observation, since_status: 'no_change' }
   try {
-    mocks.getStatus.mockReturnValue({ readiness: 'ready' })
+    mocks.getStatus.mockReturnValue({ readiness: 'ready', accessibilityGranted: true, screenRecordingGranted: true })
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: { windows: [chrome] } })
     const listed = await request({ action: 'list', app: 'Chrome' })
     const windowId = listed.windows[0].windowId

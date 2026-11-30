@@ -247,6 +247,10 @@ export interface ElectronAPI {
   /** Detect the separately installed Kimi CU runtime without touching desktop state. */
   getComputerUseStatus: () => Promise<ComputerUseStatus>
   setupComputerUsePermission: (permission: ComputerUsePermission) => Promise<ComputerUseStatus>
+  /** Install or repair the fixed-identity desktop helper. */
+  installComputerUse: () => Promise<ComputerUseStatus>
+  /** Reveal the helper in Finder so it can be added in System Settings. */
+  revealComputerUseHelper: () => Promise<boolean>
   getKimiComputerUseStatus: () => Promise<KimiComputerUseStatus>
   /** Explicitly add/remove OMP GUI's managed Kimi CU MCP bridge registration. */
   setKimiComputerUseEnabled: (enabled: boolean) => Promise<KimiComputerUseMutationResult>
@@ -844,6 +848,8 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.PACKAGES_SET_ENABLED, packageId, enabled),
   getComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_STATUS),
   setupComputerUsePermission: (permission) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_SETUP_PERMISSION, permission),
+  installComputerUse: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_INSTALL),
+  revealComputerUseHelper: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_REVEAL),
   getKimiComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_STATUS),
   setKimiComputerUseEnabled: (enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_SET_ENABLED, enabled),

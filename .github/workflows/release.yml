@@ -237,10 +237,17 @@ jobs:
               codesign --verify --deep --strict "${app_path}"
               test -s "${app_path}/Contents/Resources/computer-use-toolkit/extensions/index.ts"
               cua_tools="${app_path}/Contents/Resources/computer-use"
-              for notice in SOURCES.txt LICENSE.md THIRD_PARTY_NOTICES.md; do
+              for notice in SOURCES.txt LICENSE.md THIRD_PARTY_NOTICES.md version.txt; do
                 test -s "${cua_tools}/${notice}"
               done
-              native_binaries+=("${cua_tools}/cua-driver" "${cua_tools}/cua-cursor-theme")
+              # The fixed-identity helper is archived so app signing never signs
+              # nested code. Stage it once here to verify identity and slices.
+              cua_helper="$(mktemp -d)"
+              ditto -x -k "${cua_tools}/投手电脑控制.zip" "${cua_helper}"
+              cua_app="${cua_helper}/投手电脑控制.app"
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${cua_app}/Contents/Info.plist")" = 'com.toushou.desktop.computeruse'
+              codesign --verify --deep --strict "${cua_app}"
+              native_binaries+=("${cua_app}/Contents/MacOS/cua-driver" "${cua_app}/Contents/MacOS/cua-cursor-theme")
             elif [[ -f "${app_bin}.bin" ]]; then
               # Recovery can rebuild an immutable tag that predates Computer Use.
               app_bin="${app_bin}.bin"
@@ -299,7 +306,9 @@ jobs:
             cua_tools="${apps[0]}/Contents/Resources/computer-use"
             cua_version="$(sed -n '1s/^Cua Driver //p' "${cua_tools}/SOURCES.txt")"
             test -n "${cua_version}"
-            test "$(DO_NOT_TRACK=1 CUA_DRIVER_RS_UPDATE_CHECK=false "${cua_tools}/cua-driver" --version)" = "cua-driver ${cua_version}"
+            cua_helper="$(mktemp -d)"
+            ditto -x -k "${cua_tools}/投手电脑控制.zip" "${cua_helper}"
+            test "$(DO_NOT_TRACK=1 CUA_DRIVER_RS_UPDATE_CHECK=false "${cua_helper}/投手电脑控制.app/Contents/MacOS/cua-driver" --version)" = "cua-driver ${cua_version}"
           fi
           node tools/release-smoke.cjs "${app_bin}"
 

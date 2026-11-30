@@ -1,36 +1,110 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, rm } from 'node:fs'
-import { release } from 'node:os'
+import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { release, tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { app, systemPreferences } from 'electron'
+import { app } from 'electron'
 import type { ComputerUseStatus } from '../../shared/types'
 
 const MAX_FRAME_BYTES = 2 * 1024 * 1024
 const PROTOCOL_VERSION = '2025-06-18'
 const CURSOR_SESSION = 'TouShou'
-const STATUS_PROBE_TIMEOUT_MS = 6_000
-const STATUS_PROBE_CACHE_MS = 10_000
+const STATUS_PROBE_TIMEOUT_MS = 15_000
+const ROUTING_TIMEOUT_MS = 15_000
+const READY_CACHE_MS = 10_000
+const FAILED_CACHE_MS = 2_500
+const HELPER_BUNDLE_ID = 'com.toushou.desktop.computeruse'
+const HELPER_APP_NAME = '投手电脑控制.app'
+const HELPER_EXECUTABLE = 'cua-driver'
+const HELPER_ARCHIVE = '投手电脑控制.zip'
 type ToolName = 'list_windows' | 'get_window_state' | 'click' | 'type_text' | 'press_key' | 'scroll'
 type Reply = { id?: number; result?: unknown; error?: unknown }
-type ProbeResult = 'ready' | 'ax-only' | 'unavailable'
-let statusProbe: {
+type ProbeResult =
+  | { ok: true; accessibility: boolean; screenRecording: boolean; version?: string }
+  | { ok: false; error: string }
+type PermissionProbe = {
   binary: string
-  readiness: 'ready' | 'screen-permission-required'
+  accessibility: boolean
+  screenRecording: boolean
+  version?: string
+  detail?: string
   expiresAt: number
-  result: Promise<ProbeResult>
-} | undefined
+}
+let statusProbe: PermissionProbe | undefined
+
+function supportedPlatform(): boolean {
+  if (process.platform === 'darwin') return ['arm64', 'x64'].includes(process.arch) && parseInt(release(), 10) >= 22
+  return process.platform === 'win32' && ['arm64', 'x64'].includes(process.arch)
+}
+
+/** Per-user install root: the helper keeps its TCC grant when the app is rebuilt. */
+export function computerUseHelperRoot(): string {
+  return path.join(app.getPath('userData'), 'computer-use')
+}
+
+export function computerUseHelperApp(): string {
+  return path.join(computerUseHelperRoot(), HELPER_APP_NAME)
+}
+
+function bundledComputerUseDirectory(): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'computer-use')
+    : path.join(app.getAppPath(), 'resources', 'computer-use')
+}
+
+/** The archive is shipped instead of a nested .app so app signing never touches the helper. */
+export function computerUseHelperArchive(): string | null {
+  if (process.platform !== 'darwin') return null
+  const archive = path.join(bundledComputerUseDirectory(), HELPER_ARCHIVE)
+  return existsSync(archive) ? archive : null
+}
+
+function readVersion(directory: string): string | undefined {
+  try {
+    const version = readFileSync(path.join(directory, 'version.txt'), 'utf8').trim()
+    return version || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function computerUseDriverVersion(): string | undefined {
+  return readVersion(computerUseHelperRoot())
+}
+
+export function computerUseLatestVersion(): string | undefined {
+  return readVersion(bundledComputerUseDirectory())
+}
+
+/** Installs or repairs the fixed-identity helper. Never throws. */
+export function installComputerUseHelper(): { ok: boolean; error?: string } {
+  if (process.platform !== 'darwin') return { ok: false, error: '电脑控制组件只安装在 macOS 上。' }
+  const archive = computerUseHelperArchive()
+  if (!archive) return { ok: false, error: '安装包里缺少电脑控制组件，请重新安装投手。' }
+  const root = computerUseHelperRoot()
+  const target = computerUseHelperApp()
+  try {
+    rmSync(target, { recursive: true, force: true })
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    execFileSync('ditto', ['-x', '-k', archive, root], { stdio: 'ignore' })
+    accessSync(path.join(target, 'Contents', 'MacOS', HELPER_EXECUTABLE), constants.X_OK)
+    // Re-sign in place: ad-hoc signing is deterministic, so the cdhash only
+    // changes when the bundled driver version changes.
+    execFileSync('codesign', ['--force', '--deep', '--sign', '-', target], { stdio: 'ignore' })
+    copyFileSync(path.join(path.dirname(archive), 'version.txt'), path.join(root, 'version.txt'))
+    // A replaced helper has a new cdhash; never reuse the previous verdict.
+    statusProbe = undefined
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
 
 export function computerUseBinary(): string | null {
-  if (process.platform === 'darwin') {
-    if (!['arm64', 'x64'].includes(process.arch) || parseInt(release(), 10) < 22) return null
-  } else if (process.platform !== 'win32' || !['arm64', 'x64'].includes(process.arch)) {
-    return null
-  }
-  const override = !app.isPackaged && process.env.TOUSHOU_COMPUTER_USE_BINARY
-  const binary = typeof override === 'string' && path.isAbsolute(override)
-    ? override
-    : path.join(process.resourcesPath, 'computer-use', process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver')
+  if (!supportedPlatform()) return null
+  const binary = process.platform === 'win32'
+    ? path.join(process.resourcesPath, 'computer-use', 'cua-driver.exe')
+    : path.join(computerUseHelperApp(), 'Contents', 'MacOS', HELPER_EXECUTABLE)
   try {
     accessSync(binary, constants.X_OK)
     return binary
@@ -40,59 +114,68 @@ export function computerUseBinary(): string | null {
 }
 
 export function getComputerUseStatus(): ComputerUseStatus {
-  return statusForBinary(computerUseBinary())
-}
-
-function statusForBinary(binary: string | null): ComputerUseStatus {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return { readiness: 'unsupported-platform' }
-  if (process.platform === 'darwin' && parseInt(release(), 10) < 22) return { readiness: 'unsupported-platform' }
-  if (!binary) return { readiness: 'not-available' }
-  if (process.platform === 'darwin') {
-    if (!systemPreferences.isTrustedAccessibilityClient(false)) return { readiness: 'permission-required' }
-    if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') return { readiness: 'screen-permission-required' }
+  if (!supportedPlatform()) return { readiness: 'unsupported-platform' }
+  const binary = computerUseBinary()
+  const latestVersion = computerUseLatestVersion()
+  const version = computerUseDriverVersion()
+  if (!binary) {
+    return {
+      readiness: 'not-available',
+      helperInstalled: false,
+      version,
+      latestVersion,
+      detail: computerUseHelperArchive()
+        ? '电脑控制组件尚未安装到本机。'
+        : '当前安装包不包含电脑控制组件。'
+    }
   }
-  return { readiness: 'ready' }
+  const base = { helperInstalled: true, version, latestVersion }
+  if (!statusProbe || statusProbe.binary !== binary || Date.now() >= statusProbe.expiresAt) {
+    return { ...base, readiness: 'driver-unavailable', detail: statusProbe?.detail ?? '正在检测电脑控制组件。' }
+  }
+  const permissions = {
+    ...base,
+    accessibilityGranted: statusProbe.accessibility,
+    screenRecordingGranted: statusProbe.screenRecording
+  }
+  if (!statusProbe.accessibility) return { ...permissions, readiness: 'permission-required' }
+  if (!statusProbe.screenRecording) return { ...permissions, readiness: 'screen-permission-required' }
+  return { ...permissions, readiness: 'ready' }
 }
 
 /** The Plugins page verifies the actual runtime without opening or inspecting any windows. */
 export async function verifyComputerUseStatus(): Promise<ComputerUseStatus> {
   const binary = computerUseBinary()
-  const status = statusForBinary(binary)
-  const { readiness } = status
-  if (!binary || (readiness !== 'ready' && readiness !== 'screen-permission-required')) {
-    statusProbe = undefined
-    return status
-  }
+  if (!binary) return getComputerUseStatus()
+  if (statusProbe?.binary === binary && Date.now() < statusProbe.expiresAt) return getComputerUseStatus()
 
-  if (statusProbe?.binary !== binary || statusProbe.readiness !== readiness || Date.now() >= statusProbe.expiresAt) {
-    const driver = new ComputerUseDriver(binary)
-    const probe = {
+  const driver = new ComputerUseDriver(binary)
+  const result = await driver.probeReadiness(AbortSignal.timeout(STATUS_PROBE_TIMEOUT_MS))
+  if (!result.ok) {
+    statusProbe = {
       binary,
-      readiness,
-      expiresAt: Infinity,
-      result: driver.probeReadiness(AbortSignal.timeout(STATUS_PROBE_TIMEOUT_MS))
+      accessibility: false,
+      screenRecording: false,
+      detail: result.error,
+      expiresAt: Date.now() + FAILED_CACHE_MS
     }
-    statusProbe = probe
-    void probe.result.then(result => {
-      if (statusProbe !== probe) return
-      if (result === 'ready' || (result === 'ax-only' && readiness === 'screen-permission-required')) {
-        probe.expiresAt = Date.now() + STATUS_PROBE_CACHE_MS
-      }
-      else statusProbe = undefined
-    })
+    return { ...getComputerUseStatus(), readiness: 'driver-unavailable', detail: result.error }
   }
-
-  const result = await statusProbe.result
-  const current = getComputerUseStatus()
-  if (current.readiness !== 'ready' && current.readiness !== 'screen-permission-required') return current
-  if (result === 'ready' || (result === 'ax-only' && current.readiness === 'screen-permission-required')) return current
-  return { readiness: 'driver-unavailable' }
+  const ready = result.accessibility && result.screenRecording
+  statusProbe = {
+    binary,
+    accessibility: result.accessibility,
+    screenRecording: result.screenRecording,
+    version: result.version,
+    expiresAt: Date.now() + (ready ? READY_CACHE_MS : FAILED_CACHE_MS)
+  }
+  return getComputerUseStatus()
 }
 
 /** Main is the only MCP client. The session receives a narrow HTTP tool surface. */
 export class ComputerUseDriver {
   private child?: ChildProcessWithoutNullStreams
-  private daemon?: ChildProcessWithoutNullStreams
+  private daemonSocket?: string
   private cursorSessionStarted = false
   private nextId = 0
   private buffer = Buffer.alloc(0)
@@ -122,35 +205,22 @@ export class ComputerUseDriver {
 
   private async startMacDaemon(signal: AbortSignal): Promise<string[]> {
     // Keep the private socket below the macOS Unix-socket path length limit.
-    const socketDirectory = mkdtempSync('/tmp/toushou-cu-')
+    const socketDirectory = mkdtempSync(path.join(tmpdir(), 'toushou-cu-'))
     const socket = path.join(socketDirectory, 'driver.sock')
-    const channel = process.env.TOUSHOU_RELEASE_CHANNEL
-    const host = channel === 'beta' ? 'com.toushou.desktop.beta'
-      : channel === 'local-preview' ? 'com.toushou.desktop.dev' : 'com.toushou.desktop'
-    const removeSocketDirectory = () => rm(socketDirectory, { recursive: true, force: true }, () => {})
-    const routingArgs = ['--embedded', '--socket', socket, '--host-bundle-id', host]
-    let daemon: ChildProcessWithoutNullStreams
-    try {
-      daemon = this.spawnDriver(['serve', ...routingArgs, '--parent-liveness-stdio', '--no-permissions-gate', '--permission-mode', 'standard'])
-    } catch (error) {
-      removeSocketDirectory()
-      throw error
-    }
-    this.daemon = daemon
-    daemon.stdin.on('error', () => this.close())
-    daemon.stdout.resume()
-    daemon.stderr.resume()
-    daemon.once('error', () => this.close())
-    daemon.once('close', () => {
-      removeSocketDirectory()
-      this.close()
+    this.daemonSocket = socket
+    const routingArgs = ['--embedded', '--socket', socket, '--host-bundle-id', HELPER_BUNDLE_ID]
+    // LaunchServices gives the helper its own TCC subject. Anything spawned
+    // directly by TouShou would inherit TouShou's permission identity instead.
+    await new Promise<void>((resolve, reject) => {
+      execFile('open', ['-n', '-a', computerUseHelperApp(), '--args', 'serve', ...routingArgs,
+        '--no-permissions-gate', '--permission-mode', 'standard'], error => error ? reject(error) : resolve())
     })
 
     // The embedded proxy requires an already listening, host-owned daemon.
-    const deadline = Date.now() + 10_000
+    const deadline = Date.now() + ROUTING_TIMEOUT_MS
     while (!this.closed && !signal.aborted && Date.now() < deadline) {
       if (lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) return routingArgs
-      await delay(25, undefined, { signal })
+      await delay(50, undefined, { signal })
     }
     throw new Error('driver-unavailable')
   }
@@ -194,7 +264,7 @@ export class ComputerUseDriver {
     })
   }
 
-  async initialize(signal: AbortSignal): Promise<void> {
+  async initialize(signal: AbortSignal): Promise<string | undefined> {
     if (this.closed || signal.aborted) throw new Error('driver-unavailable')
     try {
       const routingArgs = process.platform === 'darwin' ? await this.startMacDaemon(signal) : []
@@ -212,37 +282,57 @@ export class ComputerUseDriver {
       }, signal)
       if (result.protocolVersion !== PROTOCOL_VERSION) throw new Error('driver-protocol')
       child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+      const info = result.serverInfo as { version?: unknown } | undefined
+      return typeof info?.version === 'string' ? info.version : undefined
     } catch (error) {
-      this.close()
+      // A failed start must not leave the helper daemon running.
+      this.close(true)
       throw error
     }
   }
 
   async probeReadiness(signal: AbortSignal): Promise<ProbeResult> {
     try {
-      await this.initialize(signal)
+      const version = await this.initialize(signal)
       if (process.platform === 'darwin') {
         const reply = await this.request('tools/call', { name: 'check_permissions', arguments: { prompt: false } }, signal)
         const permissions = reply.structuredContent as {
           accessibility?: boolean
           screen_recording?: boolean
-          source?: { attribution?: string; embedded?: boolean }
+          source?: { attribution?: string; embedded?: boolean; responsible_bundle_id?: string }
         } | undefined
-        if (reply.isError === true || permissions?.accessibility !== true ||
-          permissions.source?.attribution !== 'host' || permissions.source.embedded !== true) return 'unavailable'
-        return permissions.screen_recording === true ? 'ready' : 'ax-only'
+        if (reply.isError === true || !permissions || permissions.source?.embedded !== true) {
+          return { ok: false, error: '电脑控制组件没有返回有效的权限状态。' }
+        }
+        const subject = permissions.source?.responsible_bundle_id
+        if (subject && subject !== HELPER_BUNDLE_ID) {
+          return { ok: false, error: '电脑控制组件未以独立身份运行，请重新安装组件后再试。' }
+        }
+        return {
+          ok: true,
+          accessibility: permissions.accessibility === true,
+          screenRecording: permissions.screen_recording === true,
+          version
+        }
       }
       const reply = await this.request('tools/list', {}, signal)
-      return Array.isArray(reply.tools) && reply.tools.some(tool => tool?.name === 'list_windows') ? 'ready' : 'unavailable'
-    } catch {
-      return 'unavailable'
+      return Array.isArray(reply.tools) && reply.tools.some(tool => tool?.name === 'list_windows')
+        ? { ok: true, accessibility: true, screenRecording: true, version }
+        : { ok: false, error: '电脑控制组件缺少桌面控制工具。' }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message === 'driver-unavailable'
+          ? '电脑控制组件未能启动，请重新检测或重新安装组件。'
+          : (error instanceof Error ? error.message : '电脑控制组件未能通过检测。')
+      }
     } finally {
-      this.close()
+      this.close(true)
     }
   }
 
   async call(name: ToolName, args: object, signal: AbortSignal): Promise<Record<string, unknown>> {
-    if (!this.daemon) return this.request('tools/call', { name, arguments: args }, signal)
+    if (!this.daemonSocket) return this.request('tools/call', { name, arguments: args }, signal)
     if (!this.cursorSessionStarted && name !== 'list_windows' && name !== 'get_window_state') {
       const started = await this.request('tools/call', { name: 'start_session', arguments: { session: CURSOR_SESSION } }, signal)
       if (started.isError === true) throw new Error('driver-unavailable')
@@ -251,19 +341,23 @@ export class ComputerUseDriver {
     return this.request('tools/call', { name, arguments: { ...args, session: CURSOR_SESSION } }, signal)
   }
 
-  close(): void {
+  close(stopDaemon = true): void {
     if (this.closed) return
     this.closed = true
     this.pending?.finish()
     this.child?.stdin.end()
     this.child?.kill()
-    const daemon = this.daemon
-    if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-      // EOF cleans up sessions and the overlay. Bound even a racy or stuck startup.
-      daemon.stdin.end()
-      const kill = setTimeout(() => daemon.kill(), 3_000)
-      kill.unref()
-      daemon.once('exit', () => clearTimeout(kill))
-    }
+    const socket = this.daemonSocket
+    this.daemonSocket = undefined
+    if (!stopDaemon || !socket) return
+    // The helper owns the daemon, so ask it to exit instead of signalling it.
+    const clean = () => rmSync(path.dirname(socket), { recursive: true, force: true })
+    const stop = spawn(this.binary, ['stop', '--socket', socket], { stdio: 'ignore', detached: true })
+    stop.unref()
+    stop.once('exit', clean)
+    stop.once('error', clean)
+    // Bound cleanup even when the daemon is wedged.
+    const timer = setTimeout(clean, 5_000)
+    timer.unref()
   }
 }

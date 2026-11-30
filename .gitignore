@@ -28,6 +28,9 @@ coverage
 .env
 .env.local
 
+# Downloaded desktop-control helper (stage with `pnpm stage:computer-use`)
+resources/computer-use/
+
 # Experimental/exploration artifacts
 .exp/
 示例看板录屏/

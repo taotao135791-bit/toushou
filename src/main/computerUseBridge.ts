@@ -1,10 +1,19 @@
+import { existsSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { shell, systemPreferences, type WebContents } from 'electron'
+import { shell, type WebContents } from 'electron'
 import type { ComputerUsePermission, ComputerUseStatus } from '../shared/types'
-import { ComputerUseDriver, computerUseBinary, getComputerUseStatus, verifyComputerUseStatus } from './computerUse/driver'
+import {
+  ComputerUseDriver,
+  computerUseBinary,
+  computerUseHelperApp,
+  computerUseHelperArchive,
+  getComputerUseStatus,
+  installComputerUseHelper,
+  verifyComputerUseStatus
+} from './computerUse/driver'
 import { inspectChromePage, isGoogleChrome, isStableChromePage, validateChromeUrl } from './computerUse/browserTarget'
 import { parseChromeTabs } from './computerUse/chromeTabs'
 
@@ -155,6 +164,9 @@ export function computerUseEnv(sessionId: string): Record<string, string> {
 
 export function initComputerUseBridge(): Promise<void> {
   if (ready) return ready
+  // First launch installs the fixed-identity helper so the permission flow is
+  // ready without an explicit download step.
+  if (process.platform === 'darwin' && !computerUseBinary() && computerUseHelperArchive()) installComputerUseHelper()
   if (!computerUseBinary()) return Promise.resolve()
   ready = new Promise((resolve, reject) => {
     const server = createServer((req, res) => void handle(req, res))
@@ -244,28 +256,41 @@ function windowTargets(data: Record<string, unknown>, includeChrome = false): Wi
 }
 
 function computerUseAppName(): string {
-  switch (process.env.TOUSHOU_RELEASE_CHANNEL) {
-    case 'local-preview': return '投手开发版'
-    case 'beta': return '投手 Beta'
-    default: return '投手'
-  }
+  // The helper app, not TouShou, is the macOS permission subject.
+  return '投手电脑控制'
 }
 
 /** Called only by the explicit setup action on the Computer Use plugin card. */
 export async function setupComputerUsePermission(permission: ComputerUsePermission): Promise<ComputerUseStatus> {
   if (process.platform === 'darwin') {
-    const status = getComputerUseStatus()
+    const status = await verifyComputerUseStatus()
     if (status.readiness !== 'unsupported-platform' && status.readiness !== 'not-available') {
-      if (permission === 'accessibility' && status.readiness === 'permission-required' &&
-          !systemPreferences.isTrustedAccessibilityClient(true)) {
+      if (permission === 'accessibility' && status.accessibilityGranted !== true) {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
       }
-      if (permission === 'screen' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+      if (permission === 'screen' && status.screenRecordingGranted !== true) {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
       }
     }
   }
   return await verifyComputerUseStatus()
+}
+
+/** Installs or repairs the helper after an explicit card action. */
+export async function installComputerUse(): Promise<ComputerUseStatus> {
+  const installed = installComputerUseHelper()
+  if (!installed.ok) {
+    return { ...(await verifyComputerUseStatus()), detail: installed.error ?? '电脑控制组件安装失败。' }
+  }
+  return await verifyComputerUseStatus()
+}
+
+/** Reveals the helper so the user can drag it into the Accessibility list. */
+export function revealComputerUseHelper(): boolean {
+  const app = computerUseHelperApp()
+  if (process.platform !== 'darwin' || !existsSync(app)) return false
+  shell.showItemInFolder(app)
+  return true
 }
 
 function screenshotContent(result: Record<string, unknown>) {
@@ -437,10 +462,11 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   if (tool.action === 'chrome-tabs' && !target?.chrome) return fail('not-a-chrome-window')
   const binary = computerUseBinary()
   if (!binary) return fail('driver-unavailable')
-  const { readiness } = getComputerUseStatus()
-  if (readiness === 'permission-required') {
+  const permissions = getComputerUseStatus()
+  if (permissions.accessibilityGranted === false) {
     return fail('accessibility-required', `「${computerUseAppName()}」需要 macOS 辅助功能权限。请前往「插件 → 电脑控制」完成授权。`)
   }
+  const screenRecording = permissions.screenRecordingGranted !== false
   if (!live()) return fail('local-turn-required')
   let driver = turn.driver
   if (!driver) {
@@ -465,7 +491,7 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
       return { windowId, appName: window.appName, title: window.title }
     }), ...(!windows.length && { hint: '未找到目标窗口。请确认应用已打开，或使用明确的应用名重新查找。' }) }
   }
-  if (target?.chrome) return runNativeChrome(driver, target, turn, tool, readiness !== 'screen-permission-required', signal, live)
+  if (target?.chrome) return runNativeChrome(driver, target, turn, tool, screenRecording, signal, live)
   if (!target) return fail('window-not-listed')
   if (tool.action === 'chrome-tabs') return fail('not-a-chrome-window')
   // OMP supplies the existing tool approval UI. Main owns the exact window
@@ -475,7 +501,7 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   turn.scope = tool.windowId
   const coords = { pid: target.pid, window_id: target.nativeId }
   if (tool.action === 'inspect') {
-    const includeScreenshot = tool.screenshot && readiness !== 'screen-permission-required'
+    const includeScreenshot = tool.screenshot && screenRecording
     turn.snapshot = undefined
     const result = await driver.call('get_window_state', {
       ...coords, include_accessibility_tree: true, include_screenshot: includeScreenshot,
