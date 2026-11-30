@@ -6,7 +6,7 @@
 - macOS 安装包使用原生入口启动，便于系统将辅助功能授权识别到投手。
 - 更新 OMP 19.3.0 的预设聊天模型目录，修复目录刷新失败和部分模型图片能力标记过时的问题。
 
-[发布说明](docs/releases/v3.1.1.md)
+Apple Silicon 和 Intel 安装包已发布，10 个发行文件均通过回下载校验。已在隔离的 Apple Silicon 版 3.1.0 中实测发现 3.1.1 更新。[正式发布流程](https://github.com/taotao135791-bit/toushou/actions/runs/46410585554) · [发布说明](docs/releases/v3.1.1.md)
 
 ## 3.1.0 — 2026-11-30（macOS）
 
