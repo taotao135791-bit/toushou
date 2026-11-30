@@ -66,6 +66,8 @@ describe('parseBoardsBridgeRequest', () => {
 describe('boards bridge dispatch', () => {
   it('reads daily Meta spend in a local session without write approval or a board draft', async () => {
     const meta = await import('../integrations/meta/CodexMetaSpendReader')
+    const accessModule = await import('../integrations/meta/CodexMetaConnection')
+    const metaAccess = vi.spyOn(accessModule, 'withCodexMetaReadAccess')
     const accountId = 'act_123456'
     const date = '2026-11-27'
     const request = { action: 'meta_read_daily_spend' as const, accountId, date }
@@ -81,6 +83,9 @@ describe('boards bridge dispatch', () => {
       expect(read).not.toHaveBeenCalled()
 
       const deps = { getAccess: () => access, confirm }
+      expect(await authorizeAndDispatch('synthetic', request, deps, signal)).toEqual({ ok: false, error: 'connection_unavailable' })
+      expect(read).not.toHaveBeenCalled()
+      metaAccess.mockImplementation((call, signal) => call(signal ?? new AbortController().signal))
       expect(await authorizeAndDispatch('synthetic', request, deps, signal)).toEqual({ ok: true, ...result })
       expect(read).toHaveBeenCalledWith({ accountId, date }, { signal })
       read.mockResolvedValueOnce({ status: 'no_data', accountId, date })
@@ -90,6 +95,7 @@ describe('boards bridge dispatch', () => {
       expect(confirm).not.toHaveBeenCalled()
     } finally {
       read.mockRestore()
+      metaAccess.mockRestore()
     }
   })
 

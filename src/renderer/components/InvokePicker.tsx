@@ -41,7 +41,7 @@ const CONNECTIONS = {
   feishu: { brand: 'feishu', label: 'connections.feishu', read: 'feishuStatus', packageName: 'toushou-feishu-toolkit' },
   dingtalk: { brand: 'dingtalk', label: 'connections.dingTalk', read: 'dingTalkStatus', packageName: 'toushou-dingtalk-toolkit' },
   tiktok: { brand: 'tiktok', label: 'TikTok Ads', read: 'tiktokStatus', mcpName: 'tiktok-ads', packageName: 'toushou-tiktok-toolkit' },
-  meta: { brand: 'facebook', label: 'Meta Ads', read: 'metaAdsStatus', mcpName: 'meta-ads' },
+  meta: { brand: 'facebook', label: 'Meta Ads', read: 'metaAdsStatus' },
   appsflyer: { brand: 'appsflyer', label: 'AppsFlyer', read: 'appsflyerStatus', mcpName: 'appsflyer', packageName: 'toushou-appsflyer-toolkit' },
   adjust: { brand: 'adjust', label: 'Adjust', read: 'adjustConnectionStatus', packageName: 'toushou-adjust-toolkit' },
   figma: { brand: 'figma', label: 'Figma', read: 'figmaStatus', mcpName: 'figma' }

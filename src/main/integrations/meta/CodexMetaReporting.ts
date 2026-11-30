@@ -132,9 +132,11 @@ function metricValue(value: unknown, depth = 0): MetricValue {
     .map(([key, item]) => [key, metricValue(item, depth + 1)]))
 }
 
-function positive(value: unknown): boolean {
+function deliveryValue(value: unknown): number | null {
   const raw = object(value)?.value ?? value
-  return (typeof raw === 'number' || typeof raw === 'string' && /^\d+(\.\d+)?$/.test(raw)) && Number(raw) > 0
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^\d+(\.\d+)?$/.test(raw))) return null
+  const amount = Number(raw)
+  return Number.isFinite(amount) && amount >= 0 ? amount : null
 }
 
 function normalizeRow(row: Obj, id: string, query: MetaReportQuery, fields: MetaField[]): MetaReportRow | null {
@@ -189,7 +191,7 @@ async function fetchAccountReport(call: CodexMetaCall, account: AccountRef, quer
     reporting_purpose: ['metric_lookup'], include_additional_context: false
   }
   let anyDelivery = false
-  let hasDeliveryData = false
+  let completeDeliveryData = true
   let bytes = 0
   let cursor: string | undefined
   let error: AccountReport['error']
@@ -211,8 +213,10 @@ async function fetchAccountReport(call: CodexMetaCall, account: AccountRef, quer
       if (bytes > byteLimit) { error = 'report_limit'; break }
       result.rows.push(row)
       for (const [name, value] of Object.entries(row.metrics)) if (value !== null) present.add(name)
-      anyDelivery ||= positive(raw.amount_spent) || positive(raw.impressions)
-      hasDeliveryData ||= raw.amount_spent != null || raw.impressions != null
+      const spend = deliveryValue(raw.amount_spent)
+      const impressions = deliveryValue(raw.impressions)
+      anyDelivery ||= (spend !== null && spend > 0) || (impressions !== null && impressions > 0)
+      completeDeliveryData &&= spend !== null && impressions !== null
       result.name ??= accountLevel ? row.name : null
       const currency = object(raw.amount_spent)?.unit
       if (typeof currency === 'string' && /^[A-Z]{3}$/.test(currency)) result.currency ??= currency
@@ -233,7 +237,7 @@ async function fetchAccountReport(call: CodexMetaCall, account: AccountRef, quer
     seenCursors.add(cursor)
   }
   result.missingMetrics = fields.filter(field => !present.has(field.name)).map(field => field.name)
-  result.delivery = anyDelivery ? 'observed' : !error && (hasDeliveryData || result.rows.length === 0) ? 'none' : 'unknown'
+  result.delivery = anyDelivery ? 'observed' : !error && completeDeliveryData ? 'none' : 'unknown'
   if (error) return { ...result, status: result.rows.length ? 'partial' : 'error', error }
   if (query.activeOnly && result.delivery === 'none') return { ...result, status: 'no_delivery', rows: [] }
   return { ...result, status: result.rows.length ? 'ok' : 'no_data' }

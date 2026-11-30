@@ -12,6 +12,7 @@ export type CodexMetaReadTool = 'ads_get_ad_entities' | 'ads_get_ad_accounts' | 
 type FailureCode = 'invalid_request' | 'cli_missing' | 'cli_incompatible' | 'connection_unavailable' | 'account_unavailable' | 'timeout' | 'query_failed' | 'invalid_report'
 export type CodexMetaFailure = { status: 'error'; code: FailureCode }
 export interface CodexMetaReadOptions { executable?: string; timeoutMs?: number; signal?: AbortSignal }
+type MetaConnectOptions = CodexMetaReadOptions & { authorize?: (url: string) => boolean }
 export type CodexMetaCall = (tool: CodexMetaReadTool, args: Record<string, unknown>) => Promise<unknown>
 export type CodexRequest = (method: string, params: Obj) => Promise<unknown>
 export type Obj = Record<string, unknown>
@@ -39,7 +40,7 @@ function codexSearchDirectories(): string[] {
 /** Keep one ephemeral Codex thread for the official read calls in an operation. */
 export async function withCodexAppServer<T>(
   run: (request: CodexRequest, cwd: string) => Promise<T>,
-  options: CodexMetaReadOptions = {}
+  options: MetaConnectOptions = {}
 ): Promise<T | CodexMetaFailure> {
   let lastFailure = failure('cli_missing')
   if (options.executable) return runCodexAppServer(options.executable, run, options)
@@ -70,7 +71,7 @@ export async function withCodexAppServer<T>(
   return options.signal?.aborted ? failure('query_failed') : lastFailure
 }
 
-async function runCodexAppServer<T>(executable: string, run: (request: CodexRequest, cwd: string) => Promise<T>, options: CodexMetaReadOptions): Promise<T | CodexMetaFailure> {
+async function runCodexAppServer<T>(executable: string, run: (request: CodexRequest, cwd: string) => Promise<T>, options: MetaConnectOptions): Promise<T | CodexMetaFailure> {
   const { signal } = options
   if (signal?.aborted) return failure('query_failed')
 
@@ -80,10 +81,11 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
       cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
     })
     let nextId = 0
-    const pending = new Map<number, { method: string; resolve: (result: unknown) => void; reject: (error: CodexMetaFailure) => void }>()
+    const pending = new Map<number, { method: string; params: Obj; resolve: (result: unknown) => void; reject: (error: CodexMetaFailure) => void }>()
     let completed = false
     let initialized = false
     const timer = setTimeout(() => finish(failure('timeout')), options.timeoutMs ?? 45_000)
+    const startup = setTimeout(() => finish(failure('cli_incompatible')), 8000)
     const abort = () => finish(failure('query_failed'))
     signal?.addEventListener('abort', abort, { once: true })
 
@@ -91,6 +93,7 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
       if (completed) return
       completed = true
       clearTimeout(timer)
+      clearTimeout(startup)
       signal?.removeEventListener('abort', abort)
       for (const active of pending.values()) active.reject(isFailure(result) ? result : failure('query_failed'))
       pending.clear()
@@ -104,7 +107,7 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
       if (completed || !child.stdin) return Promise.reject(failure('query_failed'))
       return new Promise((resolveResult, reject) => {
         const id = ++nextId
-        pending.set(id, { method, resolve: resolveResult, reject })
+        pending.set(id, { method, params, resolve: resolveResult, reject })
         child.stdin!.write(JSON.stringify({ id, method, params }) + '\n')
       })
     }
@@ -121,7 +124,23 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
         let response: Obj | undefined
         try { response = object(JSON.parse(line)) }
         catch { finish(failure('query_failed')); return }
-        if (!response || typeof response.id !== 'number') continue
+        if (!response) continue
+        if (typeof response.method === 'string') {
+          if (typeof response.id !== 'number' && typeof response.id !== 'string') continue
+          const params = object(response.params)
+          if (response.method === 'mcpServer/elicitation/request') {
+            const fromMetaRead = params?.serverName === SERVER && [...pending.values()].some(call =>
+              call.method === 'mcpServer/tool/call' && call.params.threadId === params.threadId &&
+              typeof call.params.tool === 'string' && call.params.tool.startsWith('meta_ads.'))
+            const url = typeof params?.url === 'string' && params.mode === 'url' ? params.url : undefined
+            const accepted = Boolean(fromMetaRead && url && options.authorize?.(url))
+            child.stdin?.write(JSON.stringify({ id: response.id, result: { action: accepted ? 'accept' : 'decline' } }) + '\n')
+          } else {
+            child.stdin?.write(JSON.stringify({ id: response.id, error: { code: -32601, message: 'Unsupported server request' } }) + '\n')
+          }
+          continue
+        }
+        if (typeof response.id !== 'number') continue
         const active = pending.get(response.id)
         if (!active) continue
         pending.delete(response.id)
@@ -137,7 +156,7 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
       finish(failure(error.code === 'ENOENT' ? 'cli_missing' : inaccessible ? 'cli_incompatible' : 'query_failed'))
     })
     child.on('close', () => finish(failure(initialized ? 'query_failed' : 'cli_incompatible')))
-    child.stdin?.on('error', () => finish(failure('query_failed')))
+    child.stdin?.on('error', () => finish(failure(initialized ? 'query_failed' : 'cli_incompatible')))
     child.stdout?.on('error', () => finish(failure('query_failed')))
 
     void (async () => {
@@ -147,6 +166,7 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
       })
       if (completed) return
       initialized = true
+      clearTimeout(startup)
       child.stdin!.write(JSON.stringify({ method: 'initialized' }) + '\n')
       finish(await run(request, cwd))
     })().catch((error: unknown) => finish(isFailure(error) ? error : failure('query_failed')))
@@ -155,7 +175,7 @@ async function runCodexAppServer<T>(executable: string, run: (request: CodexRequ
 
 export async function withCodexMetaReader<T>(
   run: (call: CodexMetaCall) => Promise<T>,
-  options: CodexMetaReadOptions = {}
+  options: MetaConnectOptions = {}
 ): Promise<T | CodexMetaFailure> {
   return withCodexAppServer(async (request, cwd) => {
       const started = object(await request('thread/start', { cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true }))

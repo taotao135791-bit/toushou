@@ -24,7 +24,7 @@ import type { AfQuerySpec } from './integrations/appsflyer/appsflyerDataset'
 import { readCodexMetaSpend } from './integrations/meta/CodexMetaSpendReader'
 import { normalizeMetaAccountId, parseMetaAccountScope, readCodexMetaAccounts, type MetaAccountScope } from './integrations/meta/CodexMetaAccounts'
 import { parseMetaReportQuery, readCodexMetaReport, type MetaReportQuery } from './integrations/meta/CodexMetaReporting'
-import { isCodexMetaDisabled } from './integrations/meta/CodexMetaConnection'
+import { withCodexMetaReadAccess } from './integrations/meta/CodexMetaConnection'
 import {
   BOARD_LIMITS,
   WIDGET_DEFAULT_SIZES,
@@ -575,15 +575,14 @@ export async function authorizeAndDispatch(
   if (signal?.aborted) return { ok: false, error: 'permission-denied' }
   if (tool.action === 'meta_read_daily_spend' || tool.action === 'meta_list_accounts' || tool.action === 'meta_read_report') {
     if (access.remoteReadonly) return { ok: false, error: 'permission-denied' }
-    if (isCodexMetaDisabled()) return { ok: false, error: 'connection_unavailable' }
-    const result = tool.action === 'meta_read_daily_spend'
-      ? await readCodexMetaSpend({ accountId: tool.accountId, date: tool.date }, { signal })
-      : tool.action === 'meta_list_accounts'
-        ? await readCodexMetaAccounts(tool.scope, tool.scope.product ? listBoards() : [], { signal })
-        : await readCodexMetaReport(tool.query, tool.query.product ? listBoards() : [], { signal })
+    const result = await withCodexMetaReadAccess(async readSignal => {
+      if (tool.action === 'meta_read_daily_spend') return readCodexMetaSpend({ accountId: tool.accountId, date: tool.date }, { signal: readSignal })
+      if (tool.action === 'meta_list_accounts') return readCodexMetaAccounts(tool.scope, tool.scope.product ? listBoards() : [], { signal: readSignal })
+      return readCodexMetaReport(tool.query, tool.query.product ? listBoards() : [], { signal: readSignal })
+    }, signal)
     const current = getAccess(sessionId)
     if (signal?.aborted || !current || current.remoteReadonly || current.cwd !== access.cwd) return { ok: false, error: 'permission-denied' }
-    if (isCodexMetaDisabled()) return { ok: false, error: 'connection_unavailable' }
+    if (!result) return { ok: false, error: 'connection_unavailable' }
     if (result.status === 'error') return { ok: false, error: result.code }
     return { ok: result.status === 'ok' || result.status === 'partial' || result.status === 'no_data', ...result }
   }
@@ -649,7 +648,13 @@ export async function authorizeAndDispatch(
     if (result.ok === true && typeof tool.buildId === 'string') omp?.finishBoardBuildThinking(sessionId, tool.buildId)
     return result
   }
-  if (tool.action === 'board_meta_accounts') return { ...(await readBoardMetaAccounts()) }
+  if (tool.action === 'board_meta_accounts') {
+    if (access.remoteReadonly) return { ok: false, error: 'permission-denied' }
+    const result = await readBoardMetaAccounts()
+    const current = getAccess(sessionId)
+    if (signal?.aborted || !current || current.remoteReadonly || current.cwd !== access.cwd) return { ok: false, error: 'permission-denied' }
+    return { ...result }
+  }
   const boardRead = tool.action === 'boards_list' || tool.action === 'board_get' || tool.action === 'board_check'
   if (boardRead && tool.buildId === undefined) return dispatch(tool, access.cwd)
   if (boardRead && !state?.buildId) return { ok: false, error: 'board-build-conflict' }

@@ -232,7 +232,7 @@ export interface MetaAdsConnectionSnapshot {
   authorizationUrl?: string
   source?: 'codex'
   accountCount?: number
-  setup?: 'install' | 'update' | 'chatgpt' | 'meta'
+  setup?: 'install' | 'update' | 'chatgpt' | 'meta' | 'meta_settings'
 }
 
 /** AppsFlyer official OAuth connection. Credentials remain in Main. */

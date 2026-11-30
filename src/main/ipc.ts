@@ -276,6 +276,7 @@ import {
   openCodexMetaAuthorizationUrl
 } from './integrations/meta/CodexMetaConnection'
 import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
+import { removeLegacyMetaAdsConfig } from './metaConnection'
 import {
   initializeAppsFlyerConnection,
   getAppsFlyerConnectionSnapshot,
@@ -794,6 +795,7 @@ export function registerIpc() {
   // the refresh schedule); never opens anything without a stored credential.
   void tiktokAdsConnectionManager.initialize()
   void initializeAppsFlyerConnection()
+  removeLegacyMetaAdsConfig()
   // Restore the Figma Dev Mode MCP entry and probe whether the Figma desktop
   // app is currently serving (the endpoint is loopback, no secrets involved).
   void figmaConnectionManager.initialize()

@@ -9,13 +9,14 @@ import { failure, isFailure, object, readMetaPayload, withCodexAppServer, withCo
 import { invalidateBoardRefreshSource } from '../../boardRefresh'
 
 const META_ADS_DEFINITION = { id: 'meta-ads', kind: 'oauth' as const, label: 'Meta Ads', description: '通过 Meta 官方 Ads MCP 只读查询广告账户和表现。', capabilities: ['mcp'] }
-const META_SETUP = 'https://www.facebook.com/business/help/1456422242197840'
+const META_SETTINGS = 'https://chatgpt.com/#settings/Apps'
 const CLI_SETUP = 'https://developers.openai.com/codex/cli'
 const marker = () => path.join(app.getPath('userData'), 'codex-meta-link')
 const initial = (): MetaAdsConnectionSnapshot => ({ definition: META_ADS_DEFINITION, connected: false, status: 'disconnected', source: 'codex' })
 let snapshot = initial()
 let operation: { controller: AbortController; promise: Promise<MetaAdsConnectionSnapshot> } | undefined
 let checkedAt = 0
+let readAccess = new AbortController()
 const STATUS_RECHECK_INTERVAL = 5 * 60_000
 
 function linkage(): string | null {
@@ -25,10 +26,28 @@ function linkage(): string | null {
   }
 }
 
-export function isCodexMetaDisabled(): boolean { return linkage() === 'disabled' }
+function invalidateReadAccess() {
+  readAccess.abort()
+  readAccess = new AbortController()
+  invalidateBoardRefreshSource('meta')
+}
+
+export async function withCodexMetaReadAccess<T>(
+  read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal
+): Promise<T | undefined> {
+  if (signal?.aborted || linkage() !== 'connected') return
+  const current = readAccess
+  if (!snapshot.connected) await getCodexMetaConnectionStatus()
+  if (current.signal.aborted || signal?.aborted || !snapshot.connected || linkage() !== 'connected') return
+  const reading = signal ? AbortSignal.any([current.signal, signal]) : current.signal
+  const result = await read(reading)
+  if (!reading.aborted && snapshot.connected && linkage() === 'connected') return result
+}
 
 function publish(value: Partial<MetaAdsConnectionSnapshot>) {
+  const previouslyConnected = snapshot.connected
   snapshot = { ...initial(), ...value }
+  if (previouslyConnected && !snapshot.connected) invalidateReadAccess()
   for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC_CHANNELS.META_ADS_STATUS, snapshot)
   return snapshot
 }
@@ -48,6 +67,42 @@ function authorizationUrl(value: unknown): string | null {
     const url = new URL(value)
     return url.origin === 'https://auth.openai.com' && !url.username && !url.password ? url.href : null
   } catch { return null }
+}
+
+function metaAuthorizationUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 16_384) return null
+  try {
+    const url = new URL(value)
+    if (url.username || url.password) return null
+    if (url.origin === 'https://chatgpt.com' && /^\/(apps|plugins)\/[a-z0-9_-]+\/?$/i.test(url.pathname)) return url.href
+    if (['https://www.facebook.com', 'https://mcp.facebook.com', 'https://business.facebook.com'].includes(url.origin) &&
+        /^\/(?:v[0-9.]+\/)?(?:dialog\/oauth|oauth\/authorize)\/?$/.test(url.pathname)) return url.href
+  } catch { /* Reject malformed authorization links. */ }
+  return null
+}
+
+async function findMetaInstallUrl(signal: AbortSignal): Promise<string | undefined> {
+  const result = await withCodexAppServer(async request => {
+    let cursor: string | undefined
+    const cursors = new Set<string>()
+    for (let page = 0; page < 5; page++) {
+      const response = object(await request('app/list', { limit: 100, forceRefetch: page === 0, ...(cursor ? { cursor } : {}) }))
+      if (!Array.isArray(response?.data)) break
+      for (const entry of response.data) {
+        const app = object(entry)
+        const developer = object(app?.appMetadata)?.developer
+        if (!app || typeof developer !== 'string' || !/^meta(?: platforms(?:,? inc\.?)?| for business)?$/i.test(developer.trim()) ||
+            typeof app.name !== 'string' || !/^meta ads(?: mcp| manager)?$/i.test(app.name.trim()) || app.isEnabled === false) continue
+        const url = metaAuthorizationUrl(app.installUrl)
+        if (url) return url
+      }
+      if (typeof response.nextCursor !== 'string' || !response.nextCursor || cursors.has(response.nextCursor)) break
+      cursor = response.nextCursor
+      cursors.add(cursor)
+    }
+    return undefined
+  }, { signal, timeoutMs: 12_000 })
+  return typeof result === 'string' ? result : undefined
 }
 
 async function ensureChatGptSession(signal: AbortSignal, interactive: boolean) {
@@ -73,8 +128,8 @@ function verify(interactive: boolean) {
   if (operation) return operation.promise
   const controller = new AbortController()
   const { signal } = controller
-  const waitingForMeta = snapshot.setup === 'meta'
-  if (interactive || !snapshot.connected) publish({ status: 'connecting' })
+  const pendingMeta = snapshot.setup === 'meta' || snapshot.setup === 'meta_settings' ? snapshot : undefined
+  if (!snapshot.connected && !pendingMeta) publish({ status: 'connecting' })
   const promise = (async () => {
     const login = await ensureChatGptSession(signal, interactive)
     if (signal.aborted) return snapshot
@@ -83,6 +138,17 @@ function verify(interactive: boolean) {
       return publish({ status: 'needs_attention', lastError: login.code === 'timeout' ? '登录验证超时，请重试。' : '无法检查 ChatGPT 登录，请重试。' })
     }
     if (login === 'sign_in') return publish({ status: 'needs_attention', setup: 'chatgpt', lastError: '请点击连接并登录 ChatGPT。' })
+    let prompted = false
+    const authorize = interactive ? (value: string) => {
+      const url = metaAuthorizationUrl(value)
+      if (!url || signal.aborted) return false
+      if (!prompted) {
+        prompted = true
+        publish({ status: 'waiting_for_user', setup: 'meta', authorizationUrl: url })
+        void shell.openExternal(url).catch(() => {}) // The card can reopen this exact link.
+      }
+      return snapshot.authorizationUrl === url
+    } : undefined
     const result = await withCodexMetaReader(async call => {
       const list = await fetchCodexMetaAccounts(call)
       if (isFailure(list)) return list
@@ -90,14 +156,18 @@ function verify(interactive: boolean) {
       if (isFailure(fields)) return fields
       if (!Array.isArray(fields.fields) || !fields.fields.length) return failure('cli_incompatible')
       return list
-    }, { signal })
+    }, { signal, authorize, timeoutMs: interactive ? 180_000 : 45_000 })
     if (signal.aborted) return snapshot
     if (isFailure(result)) {
       if (result.code === 'cli_missing' || result.code === 'cli_incompatible') return setupFailure(result.code === 'cli_missing' ? 'install' : 'update', interactive)
-      if (result.code === 'connection_unavailable' || waitingForMeta) {
-        const value = publish({ status: 'waiting_for_user', setup: 'meta', authorizationUrl: META_SETUP,
-          lastError: '请按官方页面完成 Meta Ads 授权，然后回到投手点击重新检查。' })
-        if (interactive && !waitingForMeta) void shell.openExternal(META_SETUP).catch(() => {})
+      if (prompted) return snapshot
+      if (result.code === 'connection_unavailable') {
+        if (!interactive && pendingMeta) return pendingMeta
+        const installUrl = interactive ? await findMetaInstallUrl(signal) : undefined
+        if (signal.aborted) return snapshot
+        const url = installUrl ?? META_SETTINGS
+        const value = publish({ status: 'waiting_for_user', setup: installUrl ? 'meta' : 'meta_settings', authorizationUrl: url })
+        if (interactive) void shell.openExternal(url).catch(() => {})
         return value
       }
       return publish({ status: 'needs_attention', lastError: '暂时无法验证 Meta 账户，请检查网络和授权后重试。' })
@@ -118,8 +188,8 @@ function verify(interactive: boolean) {
 }
 
 export function getCodexMetaConnectionStatus() {
-  if (operation) return snapshot.connected ? Promise.resolve(snapshot) : operation.promise
-  if (snapshot.setup === 'meta') return verify(false)
+  if (operation) return snapshot.connected || snapshot.status === 'waiting_for_user' ? Promise.resolve(snapshot) : operation.promise
+  if (snapshot.setup === 'meta' || snapshot.setup === 'meta_settings') return verify(false)
   if (linkage() === 'connected' && Date.now() - checkedAt >= STATUS_RECHECK_INTERVAL) {
     const previous = snapshot
     const result = verify(false)
@@ -138,12 +208,12 @@ export function cancelCodexMetaConnection() {
 
 export function disconnectCodexMetaConnection() {
   writeFileSync(marker(), 'disabled', { mode: 0o600 })
-  invalidateBoardRefreshSource('meta')
+  if (!snapshot.connected) invalidateReadAccess()
   return cancelCodexMetaConnection()
 }
 
 export async function openCodexMetaAuthorizationUrl(url: string) {
-  if (snapshot.authorizationUrl !== url || (url !== META_SETUP && !authorizationUrl(url))) return false
+  if (snapshot.authorizationUrl !== url || (url !== META_SETTINGS && !authorizationUrl(url) && !metaAuthorizationUrl(url))) return false
   await shell.openExternal(url)
   return true
 }

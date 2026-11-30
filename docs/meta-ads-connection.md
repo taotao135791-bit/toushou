@@ -1,12 +1,14 @@
 # Meta Ads 官方 MCP（开发候选）
 
-在「连接」点 **连接 Meta**，投手检测设备上的 Codex CLI 和 ChatGPT 登录。登录后通过官方 Meta Ads MCP 验证可查询的广告账户，并检查报表指标工具。已完成授权的同事通常一次点击即可连好。首次使用时，在浏览器完成 ChatGPT 登录和 Meta 同意授权。回到投手会重新检查 Meta，也可手动点击「重新检查连接」。
+在「连接」点 **连接 Meta**，投手检测设备上的 Codex CLI 和 ChatGPT 登录。登录后通过官方 Meta Ads MCP 验证可查询的广告账户，并检查报表指标工具。已完成授权的同事通常一次点击即可连好。首次使用时，在浏览器完成 ChatGPT 登录和 Meta 授权。Codex 提供授权页时投手会直接打开；未提供时可从「打开 ChatGPT 应用设置」连接 Meta 官方 Ads 应用。回到投手会重新检查 Meta，也可手动点击「重新检查连接」。
 
 Mac 和 Windows 均按 App Server 和 Meta 工具的实际能力检测。有安装目录且缺少所需接口时提示更新，未检测到 CLI 时提供官方安装指引。旧投手版本需升级到包含新连接页的版本。macOS 本机用已有授权做实际验证，Windows 和全新 Meta 账号的交付验收仍待执行。
 
 Windows 优先检查 PATH、官方独立安装器目录（含 `CODEX_INSTALL_DIR`）和 npm 用户目录。找不到可启动的组件时，再查询当前用户已注册的 ChatGPT 桌面版并尝试复用随附的 Codex。若 Windows 的设备策略禁止复用桌面版组件，可用官方 Windows 版独立安装器。使用默认目录安装后，可直接回到投手点重试。
 
-连接页、对话、今日读数和原生看板使用同一条 Codex 查询链路。断开会停止投手读数。ChatGPT 登录及 Meta 授权由相应服务管理。
+连接页、对话、今日读数和原生看板使用同一条 Codex 查询链路。首次授权后投手才可读数，断开会取消进行中的查询并阻止后续读数。旧 Pipeboard 用户需要在投手重新连接一次，已有看板和账户绑定可继续使用。ChatGPT 登录及 Meta 授权由相应服务管理。
+
+[Meta 官方 Ads MCP 接入说明](https://secure.facebook.com/business/tools/ads-mcp-server)
 
 ### 今日读数
 

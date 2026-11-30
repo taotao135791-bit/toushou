@@ -93,16 +93,20 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
   const connecting = status === 'connecting'
   const failed = status === 'failed' || status === 'degraded' || status === 'needs_attention'
   const hasConnection = snapshot?.connected && !waiting && !connecting && !failed
-  const canCancel = (waiting || connecting) && (busy === null || busy === 'begin')
+  const canCancel = (waiting || connecting) && busy !== 'cancel'
+  const metaSettings = snapshot?.setup === 'meta_settings'
+  const waitingForMeta = waiting && (snapshot?.setup === 'meta' || metaSettings)
+  const waitingMessage = !waiting ? 'connections.metaAdsConnecting' : metaSettings ? 'connections.metaAdsWaitingSettings'
+    : snapshot?.setup === 'chatgpt' ? 'connections.metaAdsWaitingChatGpt' : 'connections.metaAdsWaiting'
   const tokenExpiresAt = snapshot?.tokenExpiresAt
   const tokenExpired = status !== 'disconnected' && !waiting && !connecting
     && typeof tokenExpiresAt === 'number' && tokenExpiresAt > 0 && tokenExpiresAt <= Date.now()
   useEffect(() => {
-    if (!waiting || snapshot?.setup !== 'meta' || busy !== null) return
+    if (!waitingForMeta || busy !== null) return
     const check = () => { void run('status') }
     window.addEventListener('focus', check)
     return () => window.removeEventListener('focus', check)
-  }, [waiting, snapshot?.setup, busy])
+  }, [waitingForMeta, busy])
   const overviewStatus: ConnectionOverviewStatus = error ? 'failed' : tokenExpired ? 'expired' : status ?? 'checking'
   useLayoutEffect(() => { reportOverviewStatus?.('meta', overviewStatus) }, [reportOverviewStatus, overviewStatus])
   const date = (value?: number) => value && Number.isFinite(value) ? new Date(value).toLocaleString() : '—'
@@ -126,10 +130,11 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
 
       {!snapshot && !error && <div role="status" className="mt-4 flex items-center gap-2 text-[12px] text-cream-faint"><LoaderCircle size={14} className="animate-spin" />{t('connections.metaAdsLoading')}</div>}
       {(waiting || connecting) && <div className="mt-4">
-        <div role="status" className="flex items-center gap-2 text-[13px] text-cream-dim"><LoaderCircle size={14} className="animate-spin" />{t(waiting ? snapshot?.setup === 'chatgpt' ? 'connections.metaAdsWaitingChatGpt' : 'connections.metaAdsWaiting' : 'connections.metaAdsConnecting')}</div>
+        <div role="status" className="flex items-center gap-2 text-[13px] text-cream-dim"><LoaderCircle size={14} className="animate-spin" />{t(waitingMessage)}</div>
+        {metaSettings && <p className="mt-2 text-[12px] leading-5 text-cream-dim">{t('connections.metaAdsSettingsInstructions')}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
-          {waiting && snapshot?.authorizationUrl && <button type="button" onClick={() => void open()} disabled={busy !== null && snapshot.setup !== 'chatgpt'} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50"><ArrowUpRight size={12} />{t('connections.metaAdsOpen')}</button>}
-          {waiting && snapshot?.setup === 'meta' && <button type="button" onClick={() => void run('status')} disabled={busy !== null} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.metaAdsVerify')}</button>}
+          {waiting && snapshot?.authorizationUrl && <button type="button" onClick={() => void open()} disabled={busy !== null && busy !== 'begin'} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50"><ArrowUpRight size={12} />{t(metaSettings ? 'connections.metaAdsOpenSettings' : 'connections.metaAdsOpen')}</button>}
+          {waitingForMeta && <button type="button" onClick={() => void run('status')} disabled={busy !== null} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.metaAdsVerify')}</button>}
           <button type="button" onClick={() => void run('cancel')} disabled={!canCancel} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.cancel')}</button>
         </div>
       </div>}

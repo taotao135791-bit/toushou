@@ -31,7 +31,7 @@ function fakeCli(reportReply: object | ((params: { tool: string; arguments: Reco
   stdin.on('data', chunk => {
     const request = JSON.parse(String(chunk))
     calls.push(request)
-    if (!request.id) return
+    if (!request.id || !request.method) return
     const result = request.method === 'thread/start' ? { thread: { id: 'synthetic-thread' } } : {}
     const reply = request.method === 'mcpServer/tool/call'
       ? typeof reportReply === 'function' ? reportReply(request.params) : reportReply
@@ -42,7 +42,7 @@ function fakeCli(reportReply: object | ((params: { tool: string; arguments: Reco
       stdout.write(frame.slice(5))
     })
   })
-  return { calls, kill }
+  return { calls, kill, stdout }
 }
 
 describe('Codex Meta spend MVP', () => {
@@ -169,4 +169,39 @@ describe('Codex Meta reporting', () => {
       accounts: [{ missingMetrics: ['ctr', 'impressions'], rows: [{ metrics: { amount_spent: { value: '0', unit: 'USD' }, ctr: null } }] }]
     })
   })
+})
+
+it('declines unrelated MCP forms and accepts a matching Meta OAuth URL only during setup', async () => {
+  const { withCodexMetaReader } = await import('./CodexMetaClient')
+  const url = 'https://www.facebook.com/dialog/oauth?state=synthetic'
+  const authorize = vi.fn(() => true)
+  const { stdout, calls } = fakeCli(() => {
+    for (const [id, params] of [
+      [4, { mode: 'form', requestedSchema: {}, serverName: 'codex_apps', threadId: 'synthetic-thread' }],
+      ['wrong-thread', { mode: 'url', url, serverName: 'codex_apps', threadId: 'another-thread' }],
+      ['oauth', { mode: 'url', url, serverName: 'codex_apps', threadId: 'synthetic-thread' }]
+    ]) stdout.write(JSON.stringify({ id, method: 'mcpServer/elicitation/request', params }) + '\n')
+    return { result: { structuredContent: { ad_accounts: [] } } }
+  })
+  await expect(withCodexMetaReader(call => call('ads_get_ad_accounts', {}), { executable: 'codex', authorize }))
+    .resolves.toEqual({ structuredContent: { ad_accounts: [] } })
+  expect(authorize).toHaveBeenCalledOnce()
+  expect(authorize).toHaveBeenCalledWith(url)
+  expect(calls.filter(call => call.result)).toEqual([
+    { id: 4, result: { action: 'decline' } },
+    { id: 'wrong-thread', result: { action: 'decline' } },
+    { id: 'oauth', result: { action: 'accept' } }
+  ])
+})
+
+it('keeps an account in the result when spend is zero but impressions are missing', async () => {
+  fakeCli(({ tool }) => {
+    if (tool.endsWith('ads_get_field_context')) {
+      return { result: { structuredContent: { fields: [field('amount_spent'), field('impressions')] } } }
+    }
+    return { result: report([{ id: '100', amount_spent: { value: '0', unit: 'USD' } }]) }
+  })
+  const query = parseMetaReportQuery({ accountIds: ['100'], startDate, endDate, metrics: ['amount_spent', 'impressions'], activeOnly: true })!
+  const result = await readCodexMetaReport(query, [], { executable: 'codex' })
+  expect(result).toMatchObject({ accounts: [{ status: 'ok', delivery: 'unknown', missingMetrics: ['impressions'], rows: [{ id: 'act_100' }] }] })
 })

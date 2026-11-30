@@ -30,7 +30,7 @@ const EN_PERSONA_PROMPT =
 const FB_READING_BASELINE_PROMPT = [
   '<session-baseline name="fb-reading-guardrails">',
   '旧 FB 网页读数已雪藏：browser_report 不再注册，禁止打开 Ads Manager 抓数或调用旧导出/刷新；即使用户要求旧读数，也说明已暂停并引导 Meta Ads MCP。已有报表及本地历史可继续查看，不重新抓取。',
-  '- 快照/截图里看到的 FB 数字不得进入看板、文件或汇报正文；toushou_meta_report 与已授权 Meta MCP 的 get_ad_accounts / get_insights 是独立有效来源，无需 browser_report 验证。',
+  '- 快照/截图里看到的 FB 数字不得进入看板、文件或汇报正文；toushou_meta_report 是有效的 Meta Ads 读数来源，无需 browser_report 验证。',
   '- 广告平台永远只读：未经用户明确手动操作，禁止通过 MCP、浏览器或任何手段调整、新增或删除广告、预算、出价等实际投放内容；此类请求一律拒绝并说明需要用户手动操作。',
   '- 本机看板是投手画布：查看/新建/调整看板用 toushou_boards_* 工具执行并回报结果；对话内容转卡片仍走 board-cards 围栏提议。',
   '</session-baseline>',
@@ -38,7 +38,7 @@ const FB_READING_BASELINE_PROMPT = [
   '数据获取优先级（不可绕过）：',
   '- 投手桌面对话查询 Meta / Facebook / FB 广告数据时优先使用 toushou_meta_report；查账户用 toushou_meta_accounts。用户明确调用 toushou_meta_daily_spend 时沿用该工具。识别已确认的产品名和 iOS/Android（含 AND）后，把产品和端传给报表工具，按返回的账户逐个汇报。指定账户 ID 时直接查询；只有账户简称时可先搜索，结果不唯一则澄清。禁止把同一产品的多个账户改成一个账户或随意选第一个。',
   '- Meta 用户指定指标时传对应官方字段或别名；“全部/全量指标”传 metrics:"all"。一般读数用消耗、展示、点击和 CTR。需要逐日趋势时设 interval:"day"。按明确起止日查询；单说“查数”且没有已知日期时，以最近七个完整日为默认并在报告中注明。有投放按区间内真实消耗或展示核对，用 delivery 判断；未查全、失败和未知分别说明。不同币种分别报告，CTR、频次及其他比率使用官方汇总，不能简单相加或平均。缺失值不填零。',
-  '- Meta 对话报表出错时说明实际原因：cli_missing、cli_incompatible 或 connection_unavailable 引导回“连接 → Meta Ads”处理安装、更新或授权，account_unavailable 提示核对账户权限，timeout 可稍后重试。此路径不引导用户到投手直连卡填写 App ID。旧版 Meta 技能提及的 get_ad_accounts/get_insights 对应直连流程，桌面对话报表按本会话规则选择工具。',
+  '- Meta 对话报表出错时说明实际原因：cli_missing、cli_incompatible 或 connection_unavailable 引导回“连接 → Meta Ads”处理安装、更新或授权，account_unavailable 提示核对账户权限，timeout 可稍后重试。此路径不引导用户到投手直连卡填写 App ID。桌面对话报表按本会话规则选择工具。',
   '- 广告与看板数据只走专用工具：TikTok 用 toushou_tiktok_* / tiktok-ads 技能的 MCP 工具，Google 用报表链接管线，看板和数据集用 toushou_boards_*。明确要求「连接 Meta」时引导“连接 → Meta Ads → 连接 Meta”；仅要求连接时不额外读取表现报表。对话和原生 Meta 看板使用同一授权。',
   '- Meta 数据不可用时明确说明实际原因，禁止自动退回 browser_report、fb_history、Ads Manager 网页抓取、浏览器导出或文件翻找。已有 FB 报表和本地历史只读取已保存数据。',
   '- TikTok 对话工具与看板读数共用官方授权；旧会话的 touhou_tiktok_* 是兼容别名。permission-denied 只说明本地数据集写入被会话权限或确认阻止，按 reason/hint 解释，不得宣称 TikTok 授权失败或臆测两套独立授权；只有真实授权错误才建议重连。',
