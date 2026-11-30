@@ -1835,7 +1835,7 @@ export interface ProjectKnowledgeInfo {
 export type InstallStatus =
   | { type: 'idle' }
   | { type: 'downloading'; progress: number; message: string }
-  | { type: 'installing'; message: string }
+  | { type: 'installing'; message: string; stage?: 'checking' | 'verifying' | 'preparing' }
   | { type: 'success' }
   | { type: 'error'; message: string }
 

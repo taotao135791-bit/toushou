@@ -11,6 +11,8 @@ import { pruneOrphanedHtmlBoards } from './htmlBoards'
 import { cancelOwnerHtmlBoardAiEdits } from './htmlBoardAi'
 import { syncMachineSkills } from './piSettings'
 import { detectCli, getSession, getSessionBridgeAccess, readSessionInstruction } from './omp'
+import { configureManagedOmpPath } from './omp/OmpCapabilities'
+import { managedOmpPath } from './installer'
 import { initUpdater } from './updater'
 import { initSessionTopicBridge } from './sessionTopicBridge'
 import { installNavigationGuards } from './navigation'
@@ -184,6 +186,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  configureManagedOmpPath(managedOmpPath(app.getPath('userData')))
   registerChatMediaProtocol()
   console.info(`[app] starting TouShou ${app.getVersion()} (${process.platform}, electron ${process.versions.electron})`)
   try {

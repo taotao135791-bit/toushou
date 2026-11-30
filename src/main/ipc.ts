@@ -41,6 +41,7 @@ import { listFbAccountBalances } from './fbBalances'
 import { appendFbReadingAccounts, listFbReadingAccounts, removeFbReadingAccount } from './fbReadingAccounts'
 import {
   SessionEvent,
+  CliInfo,
   ExternalSessionDescriptor,
   AppSettings,
   InstallStatus,
@@ -323,8 +324,25 @@ const recentWorkspaceRegistry = new RecentWorkspaceRegistry(grantManager, {
   writePaths: (paths) => setStore('recentProjects', paths)
 })
 
-/** Runtime-settings facade, rebuilt whenever the CLI detection is invalidated. */
-let runtimeSettings = new RuntimeSettings()
+let runtimeSelection: { cli: CliInfo; settings: RuntimeSettings } | undefined
+
+function runtimeSettings(): RuntimeSettings {
+  const cli = detectCli()
+  const previous = runtimeSelection
+  if (previous && cli.path === previous.cli.path && cli.command === previous.cli.command && cli.available === previous.cli.available) {
+    return previous.settings
+  }
+  const settings = new RuntimeSettings({ cli })
+  runtimeSelection = { cli, settings }
+  return settings
+}
+
+function refreshRuntimeSelection(): CliInfo {
+  invalidateCliCache()
+  invalidateModelCache()
+  runtimeSelection = undefined
+  return detectCli()
+}
 let loginFlow: OmpLoginFlow | null = null
 
 function broadcastLoginState(state: LoginState): void {
@@ -1156,13 +1174,7 @@ export function registerIpc() {
   ipcMain.handle(IPC_CHANNELS.FIGMA_DISCONNECT, async () => figmaConnectionManager.disconnect())
 
   ipcMain.handle(IPC_CHANNELS.OMP_DETECT, async (_event: IpcMainInvokeEvent, force?: boolean) => {
-    if (force) {
-      invalidateCliCache()
-      // CLI may have changed (install/upgrade): rebuild the runtime-settings
-      // facade and drop every cached probe result.
-      runtimeSettings = new RuntimeSettings()
-    }
-    return detectCli()
+    return force ? refreshRuntimeSelection() : detectCli()
   })
 
   // CLI version + RPC feature surface for the settings page.
@@ -1182,7 +1194,7 @@ export function registerIpc() {
       grantId: string,
       overrides?: { modelSelector?: unknown; thinkingLevel?: unknown; skillId?: unknown; permissionMode?: unknown }
     ) => {
-      await runtimeSettings.waitForModelDiscovery()
+      await runtimeSettings().waitForModelDiscovery()
       const resolved = requireGrant(grantId)
       if (!resolved) {
         throw new Error('createSession requires a valid WorkspaceGrant id')
@@ -1443,7 +1455,7 @@ export function registerIpc() {
   ipcMain.handle(
     IPC_CHANNELS.OMP_RESUME_SESSION,
     async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown) => {
-      await runtimeSettings.waitForModelDiscovery()
+      await runtimeSettings().waitForModelDiscovery()
       const resolved = requireGrant(grantId)
       if (!resolved || typeof historyId !== 'string') return null
       bindHistorySessionGrantOwnerCleanup(event)
@@ -1978,11 +1990,11 @@ export function registerIpc() {
   // capabilities; all version differences are absorbed in main.
 
   ipcMain.handle(IPC_CHANNELS.RUNTIME_OVERVIEW, async (_event, force?: boolean) => {
-    return runtimeSettings.getOverview(force === true)
+    return runtimeSettings().getOverview(force === true)
   })
 
   ipcMain.handle(IPC_CHANNELS.RUNTIME_LIST_MODELS, async () => {
-    return runtimeSettings.listModels()
+    return runtimeSettings().listModels()
   })
 
   // Full static catalog — the Settings model dropdown (credential-independent).
@@ -1992,7 +2004,7 @@ export function registerIpc() {
 
   ipcMain.handle(IPC_CHANNELS.RUNTIME_REFRESH_MODEL_CATALOG, async () => {
     const result = await refreshModelCatalog()
-    if (result.ok) runtimeSettings.invalidate()
+    if (result.ok) runtimeSettings().invalidate()
     return result
   })
 
@@ -2003,25 +2015,25 @@ export function registerIpc() {
       if (typeof selector !== 'string' || (selector !== '' && !isValidModelSelector(selector))) {
         return { ok: false, error: 'invalid model selector' }
       }
-      return runtimeSettings.setDefaultModel(selector)
+      return runtimeSettings().setDefaultModel(selector)
     }
   )
 
   ipcMain.handle(
     IPC_CHANNELS.RUNTIME_SET_DEFAULT_THINKING,
     async (_event, level: unknown) => {
-      // Config enum (auto is legal, off is not) — verified against omp 17.2.12.
+      // OMP config uses auto for its automatic default.
       if (typeof level !== 'string' || (level !== '' && !DEFAULT_LEVELS.includes(level as DefaultThinkingLevel))) {
         return { ok: false, error: 'invalid thinking level' }
       }
-      return runtimeSettings.setDefaultThinking(level as DefaultThinkingLevel | '')
+      return runtimeSettings().setDefaultThinking(level as DefaultThinkingLevel | '')
     }
   )
 
   ipcMain.handle(
     IPC_CHANNELS.RUNTIME_SET_MACHINE_SKILLS,
     async (_event, enabled: unknown) => {
-      return runtimeSettings.setMachineSkills(enabled === true)
+      return runtimeSettings().setMachineSkills(enabled === true)
     }
   )
 
@@ -2039,7 +2051,9 @@ export function registerIpc() {
     async (_event, raw: unknown): Promise<CustomProviderSaveResult> => {
       const spec = sanitizeCustomProviderSpec(raw)
       if (!spec) return { ok: false, error: 'invalid-spec' }
-      return saveCustomProvider(spec)
+      const result = await saveCustomProvider(spec)
+      if (result.ok) runtimeSettings().invalidate()
+      return result
     }
   )
 
@@ -2047,7 +2061,9 @@ export function registerIpc() {
     IPC_CHANNELS.CUSTOM_PROVIDERS_DELETE,
     async (_event, id: unknown): Promise<CustomProviderDeleteResult> => {
       if (typeof id !== 'string' || !PROVIDER_ID_PATTERN.test(id)) return { ok: false }
-      return deleteCustomProvider(id)
+      const result = await deleteCustomProvider(id)
+      if (result.ok) runtimeSettings().invalidate()
+      return result
     }
   )
 
@@ -2071,7 +2087,7 @@ export function registerIpc() {
     loginFlow = flow
     // Fire-and-forget: progress rides the AUTH_LOGIN_STATE channel.
     void flow.start(providerId).finally(() => {
-      runtimeSettings.invalidate()
+      runtimeSettings().invalidate()
       if (loginFlow === flow) loginFlow = null
     })
     return { ok: true }
@@ -2096,7 +2112,7 @@ export function registerIpc() {
       // flow stays available for interactive login (AUTH_START_LOGIN) but is
       // not used here: it can hang on prompt drift and leave the UI stuck.
       const result = await saveProviderKey(providerId, key)
-      if (result.ok) runtimeSettings.invalidate()
+      if (result.ok) runtimeSettings().invalidate()
       return result.ok
         ? { ok: true }
         : { ok: false, error: 'detail' in result ? (result.detail ?? result.error) : result.error }
@@ -2125,7 +2141,7 @@ export function registerIpc() {
     }
     // Clears both the models.yml override and any vault credential.
     const result = await clearProviderKey(providerId)
-    if (result.ok) runtimeSettings.invalidate()
+    if (result.ok) runtimeSettings().invalidate()
     return result
   })
 
@@ -2148,9 +2164,12 @@ export function registerIpc() {
         if (!sender.isDestroyed()) {
           sender.send(IPC_CHANNELS.OMP_INSTALL_STATUS, status)
         }
-      })
+      }, app.getPath('userData'))
       if (success) {
-        invalidateCliCache()
+        if (!sender.isDestroyed()) {
+          sender.send(IPC_CHANNELS.OMP_INSTALL_STATUS, { type: 'installing', stage: 'preparing', message: 'Preparing the OMP runtime…' } satisfies InstallStatus)
+        }
+        refreshRuntimeSelection()
         // The runtime just became visible: link bundled packages now instead
         // of waiting for the next launch.
         try {

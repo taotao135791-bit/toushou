@@ -161,6 +161,7 @@ const STATUS_BUSY: Partial<Record<SessionRuntimeState, boolean>> = {
  * configuration response.
  */
 let runtimeOverviewRequestGeneration = 0
+let runtimeModelsRequestGeneration = 0
 
 /** A message parked while the session is busy; drained FIFO on idle. */
 export interface QueuedMessage {
@@ -1648,9 +1649,10 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
   },
 
   loadRuntimeModels: async () => {
+    const requestGeneration = ++runtimeModelsRequestGeneration
     try {
       const runtimeModels = await window.electronAPI.runtimeListModels()
-      set({ runtimeModels })
+      if (requestGeneration === runtimeModelsRequestGeneration) set({ runtimeModels })
     } catch {
       // Keep the previous list — a transient IPC failure must not become an
       // unhandled rejection.

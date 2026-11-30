@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { makeExecRunner, configGet, configSet, configReset } from '../../src/main/omp/settings/OmpConfigCli'
+import { makeExecRunner, configGet, configPath, configSet, configReset } from '../../src/main/omp/settings/OmpConfigCli'
 import { RuntimeSettings } from '../../src/main/omp/settings/RuntimeSettings'
 import { createIsolatedOmpEnvironment, binaryAvailable, requireBinary, runOmp } from './isolated-runtime'
 
@@ -113,6 +113,26 @@ describe('current OMP — settings schema fidelity (isolated)', () => {
       const overview = await makeService(iso).getOverview(true)
       expect(overview.modelState.defaultModel).toBe('')
       expect(overview.modelState.defaultModelExplicit).toBe(false)
+    } finally {
+      iso.cleanup()
+    }
+  })
+
+  it('keeps named-profile model settings separate from the default agent directory', async () => {
+    if (!available) return
+    const iso = createIsolatedOmpEnvironment()
+    try {
+      const env = { ...iso.env, USERPROFILE: iso.homeDir, OMP_PROFILE: 'compat-settings' }
+      const run = makeExecRunner(bin, { env, envMode: 'replace', cwd: iso.homeDir })
+      const dir = await configPath(run)
+      const relative = path.relative(iso.homeDir, dir ?? iso.agentDir)
+      expect(relative).toContain('compat-settings')
+      expect(path.isAbsolute(relative) || relative.startsWith('..')).toBe(false)
+      const service = new RuntimeSettings({ cli: { command: 'omp', path: bin, available: true }, env })
+      expect(await service.setDefaultModel('test/profile-model')).toEqual({ ok: true })
+      expect((await configGet(run, 'modelRoles'))?.value).toEqual({ default: 'test/profile-model' })
+      const defaultRunner = makeExecRunner(bin, { env: iso.env, envMode: 'replace' })
+      expect((await configGet(defaultRunner, 'modelRoles'))?.value).toEqual({})
     } finally {
       iso.cleanup()
     }

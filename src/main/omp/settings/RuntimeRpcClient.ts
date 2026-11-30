@@ -40,6 +40,16 @@ export interface RpcClientEvents {
   onExit?: (code: number | null, stderrTail: string) => void
 }
 
+/** Apply the same shell-independent defaults to settings CLI and RPC calls. */
+export function runtimeToolEnv(mode: EnvMode, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return mode === 'replace' ? { ...overrides } : {
+    PATH: executableSearchDirs().join(path.delimiter),
+    HOME: homedir(),
+    FORCE_COLOR: '0',
+    ...overrides
+  }
+}
+
 export class RuntimeRpcClient {
   private constructor(private readonly session: OmpSession) {}
 
@@ -53,14 +63,10 @@ export class RuntimeRpcClient {
     events: RpcClientEvents = {}
   ): Promise<RuntimeRpcClient | null> {
     if (!cli.available) return null
+    const envMode = opts.envMode ?? 'inherit'
     const proc = spawnCommand(cli.path ?? cli.command, ['--mode', 'rpc', ...(opts.args ?? [])], {
       cwd: opts.cwd ?? homedir(),
-      env: resolveSubprocessEnv(opts.envMode ?? 'inherit', {
-        PATH: executableSearchDirs().join(path.delimiter),
-        HOME: homedir(),
-        FORCE_COLOR: '0',
-        ...(opts.env ?? {})
-      })
+      env: resolveSubprocessEnv(envMode, runtimeToolEnv(envMode, opts.env))
     })
     const stderr = { text: '' }
     proc.stderr?.on('data', (c: Buffer) => {

@@ -9,7 +9,7 @@ import {
   RuntimeOverview,
   RuntimeProfile
 } from '../../../shared/types'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { detectCli } from '../OmpCapabilities'
 import {
   authBrokerLogout,
@@ -21,7 +21,7 @@ import {
   makeExecRunner,
   OmpConfigEntry
 } from './OmpConfigCli'
-import { BOOTSTRAP_PROVIDER_ID, RuntimeRpcClient } from './RuntimeRpcClient'
+import { BOOTSTRAP_PROVIDER_ID, RuntimeRpcClient, runtimeToolEnv } from './RuntimeRpcClient'
 import { ProviderRegistry } from './ProviderRegistry'
 import { isValidModelSelector, PROVIDER_ID_PATTERN, splitModelSelector } from './modelSelector'
 import { switchModelSelector } from '../../../shared/modelSelector'
@@ -63,7 +63,7 @@ export interface RuntimeSettingsDeps {
   spawnProbe?: typeof RuntimeRpcClient.spawnWithBootstrap
   /** Provider-registry reader (tests inject a fresh/canned one). */
   registry?: ProviderRegistry
-  /** Environment overrides for the runner + probe (test isolation). */
+  /** Complete isolated environment for both the runner and probe. */
   env?: NodeJS.ProcessEnv
   /** Custom runners must opt in explicitly to corrections on an isolated profile. */
   modelsFile?: string
@@ -94,6 +94,15 @@ function machineSkillsStateOf(entry: OmpConfigEntry | null): MachineSkillsState 
   return 'unknown'
 }
 
+/** A successful, unset record is empty. An unreadable record cannot be safely replaced. */
+function modelRolesRecord(entry: OmpConfigEntry | null): Record<string, string> | null {
+  if (!entry || (entry.type !== undefined && entry.type !== 'record')) return null
+  if (entry.value === undefined) return entry.type === 'record' ? {} : null
+  const value = entry.value
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return Object.values(value).every(role => typeof role === 'string') ? value as Record<string, string> : null
+}
+
 /**
  * Read `modelRoles.default`. Returns { selector, explicit } where explicit
  * is true only when the runtime has an actual non-empty string under the
@@ -101,12 +110,8 @@ function machineSkillsStateOf(entry: OmpConfigEntry | null): MachineSkillsState 
  * resolution, which must NOT be faked from the catalog or `enabledModels`.
  */
 function defaultModelOf(entry: OmpConfigEntry | null): { selector: string; explicit: boolean } {
-  const value = entry?.value
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const def = (value as Record<string, unknown>).default
-    if (typeof def === 'string' && def.length > 0) return { selector: def, explicit: true }
-  }
-  return { selector: '', explicit: false }
+  const selector = modelRolesRecord(entry)?.default ?? ''
+  return { selector, explicit: selector.length > 0 }
 }
 
 export class RuntimeSettings {
@@ -124,19 +129,19 @@ export class RuntimeSettings {
 
   constructor(deps: RuntimeSettingsDeps = {}) {
     this.cli = deps.cli ?? detectCli()
-    this.run = deps.runner ?? makeExecRunner(this.cli.path ?? this.cli.command, { env: deps.env })
+    const envMode = deps.env ? 'replace' : 'inherit'
+    const env = runtimeToolEnv(envMode, deps.env)
+    const cwd = env.HOME && isAbsolute(env.HOME) ? env.HOME : undefined
+    this.run = deps.runner ?? makeExecRunner(this.cli.path ?? this.cli.command, { cwd, env, envMode })
     this.repairModels = (!deps.runner && !deps.env) || !!deps.modelsFile
     this.modelsFile = deps.modelsFile
     this.thinkingCatalog = deps.thinkingCatalog ?? listOmpModelThinking
     this.capabilityCatalog = deps.capabilityCatalog ?? listOmpModelCapabilities
-    this.spawnProbe = deps.spawnProbe ?? RuntimeRpcClient.spawnWithBootstrap
+    const spawnProbe = deps.spawnProbe ?? RuntimeRpcClient.spawnWithBootstrap
+    this.spawnProbe = (cli, opts, events) => spawnProbe(cli, {
+      ...opts, cwd: opts?.cwd ?? cwd, env: { ...env, ...opts?.env }, envMode
+    }, events)
     this.registry = deps.registry ?? new ProviderRegistry()
-    if (deps.env && !deps.spawnProbe) {
-      // Isolate the login-provider probe too (never the developer's env),
-      // while still honoring a fully injected probe in unit tests.
-      this.spawnProbe = (cli, opts, events) =>
-        RuntimeRpcClient.spawnWithBootstrap(cli, { ...opts, env: { ...(opts?.env ?? {}), ...deps.env } }, events)
-    }
   }
 
   get profile(): RuntimeProfile {
@@ -250,7 +255,7 @@ export class RuntimeSettings {
       defaultThinkingLevel:
         typeof defaultThinking?.value === 'string' ? defaultThinking.value : ''
     }
-    capabilities.defaultModelConfig = modelRoles ? 'supported' : 'unsupported'
+    capabilities.defaultModelConfig = modelRolesRecord(modelRoles) ? 'supported' : 'unknown'
     capabilities.defaultThinkingConfig = defaultThinking ? 'supported' : 'unsupported'
     capabilities.machineSkillsConfig = machineSkills ? 'supported' : 'unsupported'
     capabilities.modelCatalog = 'supported' // omp models / get_available_models
@@ -409,37 +414,20 @@ export class RuntimeSettings {
       return { ok: false, error: 'invalid model selector' }
     }
     return this.enqueue(async () => {
-      if (selector) {
-        const before = await configGet(this.run, CONFIG_MODEL_ROLES)
-        const currentDefault = this.modelRolesRecord(before).default ?? ''
-        // Preserve the role-level thinking override when the caller switches
-        // only the model half (A:high → B:high, never silently dropping :high).
-        const effective = switchModelSelector(currentDefault, selector)
-        const merged = { ...this.modelRolesRecord(before), default: effective }
-        if (!(await configSet(this.run, CONFIG_MODEL_ROLES, merged))) {
-          return { ok: false, error: 'omp config set failed' }
-        }
-        const verify = await configGet(this.run, CONFIG_MODEL_ROLES)
-        this.invalidate()
-        const actual = this.modelRolesRecord(verify).default
-        if (actual !== effective) {
-          return {
-            ok: false,
-            error: `runtime did not confirm the change (got "${actual || 'unset'}")`
-          }
-        }
-        return { ok: true }
+      const before = modelRolesRecord(await configGet(this.run, CONFIG_MODEL_ROLES))
+      if (!before) return { ok: false, error: 'could not read omp modelRoles' }
+      const { default: currentDefault = '', ...otherRoles } = before
+      // Preserve the configured effort when switching models. For automatic
+      // resolution, drop only the default role.
+      const next = selector ? { ...before, default: switchModelSelector(currentDefault, selector) } : otherRoles
+      if (!(await configSet(this.run, CONFIG_MODEL_ROLES, next))) {
+        return { ok: false, error: 'omp config set failed' }
       }
-      // '' = reset to automatic resolution: drop only the `default` role.
-      const before = await configGet(this.run, CONFIG_MODEL_ROLES)
-      const { default: _drop, ...rest } = this.modelRolesRecord(before)
-      if (!(await configSet(this.run, CONFIG_MODEL_ROLES, rest))) {
-        return { ok: false, error: 'omp config reset failed' }
-      }
-      const verify = await configGet(this.run, CONFIG_MODEL_ROLES)
+      const actual = modelRolesRecord(await configGet(this.run, CONFIG_MODEL_ROLES))
       this.invalidate()
-      if (this.modelRolesRecord(verify).default !== undefined) {
-        return { ok: false, error: 'runtime did not confirm the reset' }
+      const expected = Object.entries(next)
+      if (!actual || Object.keys(actual).length !== expected.length || expected.some(([role, value]) => actual[role] !== value)) {
+        return { ok: false, error: 'runtime did not confirm the model roles' }
       }
       return { ok: true }
     })
@@ -513,17 +501,6 @@ export class RuntimeSettings {
       }
       return { ok: true }
     })
-  }
-
-  /** Coerce a modelRoles entry to a plain record (never throw on bad shape). */
-  private modelRolesRecord(entry: OmpConfigEntry | null): Record<string, string> {
-    const value = entry?.value
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-    const out: Record<string, string> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof v === 'string') out[k] = v
-    }
-    return out
   }
 }
 

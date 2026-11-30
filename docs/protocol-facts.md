@@ -5,7 +5,8 @@ records what is **verified**, against which version, and how the host absorbs
 the differences. Sources of truth, in order: the installed binary's behavior,
 its shipped type declarations, its bundled source. Facts below were verified
 against **`@earendil-works/pi-coding-agent` 0.80.3** (legacy) and
-**`@oh-my-pi/pi-coding-agent` 17.2.12** (current, installed by `omp.sh`).
+**`@oh-my-pi/pi-coding-agent` 17.2.12** (current profile at the time).
+The release compatibility suite also runs against the pinned Oh My Pi 19.3.0.
 
 ## Runtime profiles
 

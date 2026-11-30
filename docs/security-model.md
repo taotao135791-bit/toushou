@@ -142,14 +142,12 @@ short-lived `PackageDescriptor` id (`src/main/packageActionGrant.ts`).
 
 ## Installer trust model
 
-The auto-installer runs remote code, so its boundary is explicit:
-
-- HTTPS-only, host allowlist, redirect-host validation, redirect cap, script
-  size cap.
-- The child process receives a **minimal** environment (PATH/HOME/SHELL/… only)
-  — provider keys, `GITHUB_TOKEN`, `AWS_*` etc. are never forwarded.
-- Failures surface an exit code + a safe stderr summary, never environment
-  values.
+The OMP installer downloads the native 19.3.0 release asset for the active
+platform and architecture. It uses HTTPS, a host allowlist and a redirect cap.
+The byte count and SHA-256 must match the pinned asset before it runs. The
+`--version` check uses a temporary home and a minimal environment without
+provider credentials. Only the verified asset is moved into the app's runtime
+directory. The existing system CLI and user configuration stay in place.
 - The pinned compatibility gate installs an exact version from the official npm
   package (`@oh-my-pi/pi-coding-agent@<version>`) and verifies `omp --version`
   matches before running tests. The canary job tests the latest release but does

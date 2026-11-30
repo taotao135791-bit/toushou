@@ -74,6 +74,16 @@ function modelRoles(value: Record<string, string>): string {
 }
 
 describe('RuntimeSettings · current profile overview', () => {
+  it('passes the selected CLI and isolated profile to the RPC probe', async () => {
+    const env = { HOME: tmpdir(), OMP_PROFILE: 'audit-profile' }
+    const spawnProbe = vi.fn(fakeProbe({}))
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: fakeRunner({}).run, env, spawnProbe })
+    await svc.getOverview()
+    expect(spawnProbe).toHaveBeenCalledWith(OMP_CLI, {
+      args: ['--no-extensions'], envMode: 'replace', env, cwd: env.HOME
+    }, undefined)
+  })
+
   it('reads default model from modelRoles.default, never enabledModels', async () => {
     const { run } = fakeRunner({
       'config get modelRoles --json': {
@@ -267,6 +277,35 @@ describe('RuntimeSettings · provider list from the CLI registry', () => {
 })
 
 describe('RuntimeSettings · current profile writes (read-after-write)', () => {
+  it.each(['d/e', ''])('refuses to replace model roles when their current value is unreadable (%s)', async (selector) => {
+    const { run, calls } = fakeRunner({ 'config get modelRoles --json': { ok: false } })
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run })
+    expect(await svc.setDefaultModel(selector)).toMatchObject({ ok: false })
+    expect(calls).toEqual([['config', 'get', 'modelRoles', '--json'], ['config', 'get', 'modelRoles', '--json']])
+  })
+
+  it('does not drop role entries from a record with an unrecognized value type', async () => {
+    const { run, calls } = fakeRunner({ 'config get modelRoles --json': {
+      stdout: JSON.stringify({ key: 'modelRoles', type: 'record', value: { slow: { selector: 'x/y' } } })
+    } })
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run })
+    expect(await svc.setDefaultModel('d/e')).toMatchObject({ ok: false })
+    expect(calls).toEqual([['config', 'get', 'modelRoles', '--json']])
+  })
+
+  it('accepts a valid unset model roles record', async () => {
+    let stored = JSON.stringify({ key: 'modelRoles', type: 'record' })
+    const { run } = fakeRunner({
+      'config get modelRoles --json': () => ({ stdout: stored }),
+      'config set modelRoles {"default":"d/e"} --json': () => {
+        stored = modelRoles({ default: 'd/e' })
+        return { stdout: '{}' }
+      }
+    })
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run })
+    expect(await svc.setDefaultModel('d/e')).toEqual({ ok: true })
+  })
+
   it('setDefaultModel writes modelRoles.default and preserves other roles', async () => {
     let roles: Record<string, string> = { default: 'a/b', smol: 'x/y', slow: 'z/w' }
     const { run, calls } = fakeRunner({
@@ -301,6 +340,19 @@ describe('RuntimeSettings · current profile writes (read-after-write)', () => {
     expect(r.error).toMatch(/did not confirm/)
   })
 
+  it('fails verification when a runtime accepts the new default but loses another role', async () => {
+    let roles = { default: 'a/b', smol: 'x/y' }
+    const { run } = fakeRunner({
+      'config get modelRoles --json': () => ({ stdout: modelRoles(roles) }),
+      'config set modelRoles {"default":"d/e","smol":"x/y"} --json': () => {
+        roles = { default: 'd/e', smol: '' }
+        return { stdout: '{}' }
+      }
+    })
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run })
+    expect(await svc.setDefaultModel('d/e')).toMatchObject({ ok: false, error: expect.stringMatching(/did not confirm/) })
+  })
+
   it("setDefaultModel('') drops only default, preserving unrelated roles", async () => {
     let roles: Record<string, string> = { default: 'a/b', smol: 'x/y' }
     const { run } = fakeRunner({
@@ -313,6 +365,19 @@ describe('RuntimeSettings · current profile writes (read-after-write)', () => {
     const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run, spawnProbe: fakeProbe({}) })
     const r = await svc.setDefaultModel('')
     expect(r.ok).toBe(true)
+  })
+
+  it('cannot confirm a reset when the read-back fails', async () => {
+    let reset = false
+    const { run } = fakeRunner({
+      'config get modelRoles --json': () => ({ ok: !reset, stdout: modelRoles({ default: 'a/b' }) }),
+      'config set modelRoles {} --json': () => {
+        reset = true
+        return { stdout: '{}' }
+      }
+    })
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run })
+    expect(await svc.setDefaultModel('')).toMatchObject({ ok: false, error: expect.stringMatching(/did not confirm/) })
   })
 
   it('setDefaultThinking verifies the level (auto is a legal config value)', async () => {

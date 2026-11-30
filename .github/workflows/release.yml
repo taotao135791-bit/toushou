@@ -116,12 +116,11 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      # OMP 17.2+ dispatches its CLI through Bun; keep this minimum runtime
-      # explicit so a clean macOS runner cannot install `omp` yet fail to run it.
+      # The compatibility gate uses the official OMP 19.3.0 npm launcher.
       - name: Set up Bun for OMP
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.4
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -340,7 +339,7 @@ jobs:
       - name: Set up Bun for OMP
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.4
 
       - name: Install
         run: pnpm install --frozen-lockfile
