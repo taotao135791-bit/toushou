@@ -14,7 +14,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 1. 打开投手，按提示安装或连接 Agent 运行时，并在设置中选择模型。
 2. 需要分类保存时，从侧栏或输入框创建项目；未选项目时使用默认保存位置。
-3. 在「连接」中授权需要的服务。TikTok、AppsFlyer 和 Adjust 支持浏览器授权，Adjust 可只读查询聚合归因报表。Meta Ads 通过第三方 Pipeboard MCP 只读连接，Google 通过支持的报表入口读取。
+3. 在「连接」中授权需要的服务。TikTok、AppsFlyer 和 Adjust 支持浏览器授权，Adjust 可只读查询聚合归因报表。Meta Ads 支持只读查询，授权方式见 [Meta 接入说明](docs/meta-ads-connection.md)。Google 通过支持的报表入口读取。
 4. 在「今日」选择账户及日期后查看读数；需要进一步分析时，在对话中向投手提问或保存读数到看板。
 5. 使用看板和文件功能时，核对来源、数据与权限提示，再确认需要的本机更改。
 
@@ -23,7 +23,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 ## 使用限制
 
 - AppsFlyer 可读取授权应用的聚合事件并与媒体数据关联；事件和归因口径须分别核对。看板按绑定的数据源和日期刷新，查询配方最多保存 20 组；结果完整性及当天部分数据说明见[接入说明](docs/appsflyer-connection.md)。
-- Meta 授权和数据访问经过第三方 Pipeboard；看板日期范围使用本机日历，可能与账户时区不同。读数尚未与广告后台逐项核对，详见 [Meta 接入说明](docs/meta-ads-connection.md)。
+- 更新到含 Meta 官方连接的版本后，原 Pipeboard 用户需在连接页重新授权。看板日期范围使用本机日历，可能与账户时区不同。读数尚未与广告后台逐项核对，详见 [Meta 接入说明](docs/meta-ads-connection.md)。
 
 ## 最新发版
 

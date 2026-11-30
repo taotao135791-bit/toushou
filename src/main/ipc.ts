@@ -269,15 +269,14 @@ import { setTikTokOAuthCredentialLoader } from './integrations/tiktok/resolveTik
 import { importFbReportFile, readFbReportReadings } from './fbReportReadings'
 import { FigmaConnectionManager } from './integrations/figma/FigmaConnectionManager'
 import {
-  initializeMetaAdsConnection,
-  getMetaAdsConnectionSnapshot,
-  readMetaBoard,
-  beginMetaAdsConnection,
-  cancelMetaAdsConnection,
-  disconnectMetaAdsConnection,
-  openMetaAdsAuthorizationUrl,
-  shutdownMetaAdsConnection
-} from './metaConnection'
+  getCodexMetaConnectionStatus,
+  beginCodexMetaConnection,
+  cancelCodexMetaConnection,
+  disconnectCodexMetaConnection,
+  openCodexMetaAuthorizationUrl
+} from './integrations/meta/CodexMetaConnection'
+import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
+import { removeLegacyMetaAdsConfig } from './metaConnection'
 import {
   initializeAppsFlyerConnection,
   getAppsFlyerConnectionSnapshot,
@@ -779,7 +778,7 @@ function redactScaffoldOutputLog(value: unknown, canonicalDir: string): string {
  */
 export function shutdownSessionsForQuit(): void {
   void shutdownAppsFlyerConnection().catch(() => {})
-  void shutdownMetaAdsConnection().catch(() => {})
+  cancelCodexMetaConnection()
   try {
     killAllSessions()
   } catch {
@@ -796,7 +795,7 @@ export function registerIpc() {
   // the refresh schedule); never opens anything without a stored credential.
   void tiktokAdsConnectionManager.initialize()
   void initializeAppsFlyerConnection()
-  void initializeMetaAdsConnection()
+  removeLegacyMetaAdsConfig()
   // Restore the Figma Dev Mode MCP entry and probe whether the Figma desktop
   // app is currently serving (the endpoint is loopback, no secrets involved).
   void figmaConnectionManager.initialize()
@@ -1027,17 +1026,14 @@ export function registerIpc() {
 
   // MetaAds uses the same Main-owned grant for its card and read-only tools.
   // Neither official OAuth credentials nor arbitrary tool calls cross this IPC.
-  ipcMain.handle(IPC_CHANNELS.META_ADS_STATUS, async () => {
-    await initializeMetaAdsConnection()
-    return getMetaAdsConnectionSnapshot()
-  })
-  ipcMain.handle(IPC_CHANNELS.META_ADS_READING, (_event, input: unknown) => readMetaBoard(input))
-  ipcMain.handle(IPC_CHANNELS.META_ADS_BEGIN, () => beginMetaAdsConnection())
-  ipcMain.handle(IPC_CHANNELS.META_ADS_CANCEL, () => cancelMetaAdsConnection())
-  ipcMain.handle(IPC_CHANNELS.META_ADS_DISCONNECT, () => disconnectMetaAdsConnection())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_STATUS, () => getCodexMetaConnectionStatus())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_READING, (_event, input: unknown) => readCodexMetaBoard(input))
+  ipcMain.handle(IPC_CHANNELS.META_ADS_BEGIN, () => beginCodexMetaConnection())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_CANCEL, () => cancelCodexMetaConnection())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_DISCONNECT, () => disconnectCodexMetaConnection())
   ipcMain.handle(IPC_CHANNELS.META_ADS_OPEN_URL, (_event, url: unknown) => {
     if (typeof url !== 'string' || url.length > 16384) return false
-    return openMetaAdsAuthorizationUrl(url)
+    return openCodexMetaAuthorizationUrl(url)
   })
 
   // AppsFlyer uses the same Main-owned grant for its card and read-only tools.

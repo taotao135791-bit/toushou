@@ -42,9 +42,63 @@ describe('parseBoardsBridgeRequest', () => {
     expect(parseBoardsBridgeRequest(null)).toBeNull()
     expect(parseBoardsBridgeRequest('x')).toBeNull()
   })
+
+  it('only accepts one Meta account ID and a real calendar date for the daily spend read', () => {
+    const request = { action: 'meta_read_daily_spend', accountId: '123456', date: '2026-11-27' }
+    expect(parseBoardsBridgeRequest(request)).toEqual({ ...request, accountId: 'act_123456' })
+    expect(parseBoardsBridgeRequest({ ...request, accountId: 'act_123456' })).toEqual({ ...request, accountId: 'act_123456' })
+    expect(parseBoardsBridgeRequest({ ...request, accountId: 123456 })).toBeNull()
+    expect(parseBoardsBridgeRequest({ ...request, date: '2026-02-29' })).toBeNull()
+    expect(parseBoardsBridgeRequest({ ...request, buildId: 'draft' })).toBeNull()
+  })
+
+  it('validates Meta reporting scope, dates and fields before invoking Codex', () => {
+    const request = { action: 'meta_read_report', product: '示例产品', platforms: ['ios', 'android'], startDate: '2026-11-23', endDate: '2026-11-29', metrics: 'all' }
+    expect(parseBoardsBridgeRequest(request)).toMatchObject({ query: { product: '示例产品', interval: 'total', activeOnly: true, metrics: 'all' } })
+    expect(parseBoardsBridgeRequest({ ...request, accountIds: ['100'] })).toBeNull()
+    expect(parseBoardsBridgeRequest({ ...request, endDate: '2026-11-22' })).toBeNull()
+    expect(parseBoardsBridgeRequest({ ...request, metrics: ['campaign{unsupported}'] })).toBeNull()
+    expect(parseBoardsBridgeRequest({ ...request, command: 'other' })).toBeNull()
+    expect(parseBoardsBridgeRequest({ action: 'meta_list_accounts', search: 'iOS4' })).toMatchObject({ scope: { search: 'iOS4' } })
+  })
 })
 
 describe('boards bridge dispatch', () => {
+  it('reads daily Meta spend in a local session without write approval or a board draft', async () => {
+    const meta = await import('../integrations/meta/CodexMetaSpendReader')
+    const accessModule = await import('../integrations/meta/CodexMetaConnection')
+    const metaAccess = vi.spyOn(accessModule, 'withCodexMetaReadAccess')
+    const accountId = 'act_123456'
+    const date = '2026-11-27'
+    const request = { action: 'meta_read_daily_spend' as const, accountId, date }
+    const result = { status: 'ok' as const, accountId, date, spend: 32.75, currency: 'USD', timezone: 'Asia/Shanghai' }
+    const read = vi.spyOn(meta, 'readCodexMetaSpend').mockResolvedValue(result)
+    const confirm = vi.fn(async () => false)
+    const access = { cwd: dir, mode: 'ask' as const, remoteReadonly: false }
+    const signal = new AbortController().signal
+    try {
+      expect(await dispatch(request)).toEqual({ ok: false, error: 'session-required' })
+      expect(await authorizeAndDispatch('synthetic', request, { getAccess: () => null, confirm })).toEqual({ ok: false, error: 'no-session' })
+      expect(await authorizeAndDispatch('synthetic', request, { getAccess: () => ({ ...access, remoteReadonly: true }), confirm })).toEqual({ ok: false, error: 'permission-denied' })
+      expect(read).not.toHaveBeenCalled()
+
+      const deps = { getAccess: () => access, confirm }
+      expect(await authorizeAndDispatch('synthetic', request, deps, signal)).toEqual({ ok: false, error: 'connection_unavailable' })
+      expect(read).not.toHaveBeenCalled()
+      metaAccess.mockImplementation((call, signal) => call(signal ?? new AbortController().signal))
+      expect(await authorizeAndDispatch('synthetic', request, deps, signal)).toEqual({ ok: true, ...result })
+      expect(read).toHaveBeenCalledWith({ accountId, date }, { signal })
+      read.mockResolvedValueOnce({ status: 'no_data', accountId, date })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toEqual({ ok: true, status: 'no_data', accountId, date })
+      read.mockResolvedValueOnce({ status: 'error', code: 'account_unavailable' })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toEqual({ ok: false, error: 'account_unavailable' })
+      expect(confirm).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+      metaAccess.mockRestore()
+    }
+  })
+
   it('runs filtered AppsFlyer planning as a read in both ask and read-only modes', async () => {
     const af = await import('../integrations/appsflyer/appsflyerDataset')
     const authorization = vi.spyOn(af, 'getVerifiedAppsFlyerDatasetScope').mockResolvedValue(afTestScope)
