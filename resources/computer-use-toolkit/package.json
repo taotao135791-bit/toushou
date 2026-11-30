@@ -1,0 +1,18 @@
+{
+  "name": "toushou-computer-use",
+  "version": "0.1.0",
+  "description": "Operate a specific desktop window through the TouShou desktop app.",
+  "displayName": "电脑控制 (Computer Use)",
+  "author": "投手团队",
+  "license": "MIT",
+  "keywords": ["pi-package", "computer-use"],
+  "pi": {
+    "extensions": ["extensions/index.ts"],
+    "skills": ["skills"]
+  },
+  "omp": {
+    "extensions": ["extensions/index.ts"],
+    "skills": ["skills"]
+  },
+  "files": ["extensions", "skills"]
+}

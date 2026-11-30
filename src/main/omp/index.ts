@@ -31,6 +31,7 @@ import { hydrateTranscriptImages } from '../sessionTranscriptFile'
 import type { ChatPromptImageRefs } from '../sessionPromptImageRefs'
 import { isSessionFilePath, isSessionUuid, readSessionUuid } from '../sessionHistory'
 import { isSessionMoving } from '../sessionProjectMove'
+import { beginComputerUseTurn, endComputerUseTurn } from '../computerUseBridge'
 import { planSpawn, removeApprovalConfig, resolvePermissionMode, spawnProcess, writeApprovalConfig } from './OmpProcess'
 import { OmpSession } from './OmpSession'
 import { sessionModelThinking } from './OmpProtocol'
@@ -371,6 +372,7 @@ export function sendMessage(
   // Capture accepted user input in Main before yielding to runtime tool calls.
   // Generation constraints cannot be replaced by model-supplied check options.
   registerBoardBuildTurn(sessionId, entry.session.cwd, text)
+  if (startsTurn) beginComputerUseTurn(sessionId, owner)
   onUserTurn?.(sessionId)
   return true
 }
@@ -469,6 +471,7 @@ export function killSession(sessionId: string): boolean {
 
 export function abortSession(sessionId: string): boolean {
   setMemoryTurnOwner(sessionId)
+  endComputerUseTurn(sessionId)
   const session = sessions.get(sessionId)
   const aborted = session?.abort() ?? false
   if (aborted && !session?.isManuallyCompacting) {
@@ -612,13 +615,14 @@ export async function steer(
   if (session && isProjectDeletionInProgress(session.cwd)) return false
   cancelPendingMemoryMutations(sessionId)
   stopThinkingForCurrentDraft(sessionId)
-  if (session) onUserTurn?.(sessionId)
   const res = await querySession(sessionId, {
     type: 'steer',
     message: mcpTurnPrompt(message, listMcpConnections),
     ...(images?.length ? { images } : {})
   })
-  return Boolean(res && res.success === true)
+  if (!res || res.success !== true) return false
+  if (session) onUserTurn?.(sessionId)
+  return true
 }
 
 /** Queue a follow-up message, delivered after the current turn finishes. */

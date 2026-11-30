@@ -11,7 +11,7 @@ description: 用投手内置浏览器完成网页操作任务：导航、读内�
 
 1. **先用 `browser_snapshot`**：正文文本 + 可交互元素清单（带 ref 编号）一次到手，便宜且精确
 2. **只有源码回答不了才用 `browser_screenshot`**：判断视觉版面、确认渲染效果、页面是纯图片/Canvas 时
-3. 截图返回的是 PNG 路径——用你的文件读取能力查看它
+3. 截图会保存为预览。当前模型支持图片输入时，工具会直接返回图像；文字模型可继续使用页面快照。
 4. **FB Ads Manager 页面读数用 `browser_report`**：返回结构化 JSON（消耗/点击/安装等逐行数字 + 汇总交叉校验），比转抄正文精确；非 Ads Manager 页它会明确报 unparseable-page，此时再退回 snapshot
 5. **FB 数字只认两个来源**：`browser_report`（verified=true）与 `fb_history`。快照/截图里看到的 FB 数字**永远不能**进入任何交付物——看板卡片、文件、汇报正文都不行，"标注口径仅供参考"也不行。读不了就如实说读不了
 

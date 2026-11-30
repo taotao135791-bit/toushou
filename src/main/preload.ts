@@ -138,6 +138,8 @@ import {
   CustomProviderSaveResult,
   CustomProviderDeleteResult,
   PackageLocalSourceGrant,
+  ComputerUsePermission,
+  ComputerUseStatus,
   KimiComputerUseStatus,
   KimiComputerUseMutationResult,
   ManagedPluginDraft,
@@ -243,6 +245,8 @@ export interface ElectronAPI {
   updatePackage: (packageId: string) => Promise<PackageActionResult>
   setPackageEnabled: (packageId: string, enabled: boolean) => Promise<PackageActionResult>
   /** Detect the separately installed Kimi CU runtime without touching desktop state. */
+  getComputerUseStatus: () => Promise<ComputerUseStatus>
+  setupComputerUsePermission: (permission: ComputerUsePermission) => Promise<ComputerUseStatus>
   getKimiComputerUseStatus: () => Promise<KimiComputerUseStatus>
   /** Explicitly add/remove OMP GUI's managed Kimi CU MCP bridge registration. */
   setKimiComputerUseEnabled: (enabled: boolean) => Promise<KimiComputerUseMutationResult>
@@ -838,6 +842,8 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.PACKAGES_UPDATE, packageId),
   setPackageEnabled: (packageId: string, enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.PACKAGES_SET_ENABLED, packageId, enabled),
+  getComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_STATUS),
+  setupComputerUsePermission: (permission) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_SETUP_PERMISSION, permission),
   getKimiComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_STATUS),
   setKimiComputerUseEnabled: (enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_SET_ENABLED, enabled),

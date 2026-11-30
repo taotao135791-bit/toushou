@@ -133,6 +133,14 @@ describe('browser-use e2e (real Electron panel)', () => {
     expect(steps['A click link'].ok).toBe(true)
     expect(steps['A snapshot after click'].text).toContain('second page')
 
+    // Only an agent click displays a marker, without intercepting that input.
+    expect(steps['ordinary pointer has no agent marker']).toMatchObject({ positions: [], active: false })
+    expect(steps['A click on current page'].ok).toBe(true)
+    const marker = steps['A click marker']
+    expect(marker.click).toEqual(expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }))
+    expect(marker.positions).toEqual([{ ...(marker.click as { x: number; y: number }), pointerEvents: 'none' }])
+    expect(steps['A marker after screenshot'].active).toBe(false)
+
     // A stale report call fails before any browser extraction.
     expect(steps['A report (non-Ads-Manager, expect unparseable)'].ok).toBe(false)
     expect(steps['A report (non-Ads-Manager, expect unparseable)'].error).toBe('legacy-facebook-browser-suspended')

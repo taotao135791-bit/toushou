@@ -1005,6 +1005,12 @@ export interface PackageActionResult {
 }
 
 // ---------------------------------------------------------------------------
+export interface ComputerUseStatus {
+  readiness: 'ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+}
+
+export type ComputerUsePermission = 'accessibility' | 'screen'
+
 // Kimi Computer Use bridge — Kimi CU stays a separate, user-installed local
 // runtime. These are deliberately status/configuration records only: raw
 // executable paths, MCP traffic and desktop screenshots never cross preload.

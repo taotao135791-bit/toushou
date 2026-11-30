@@ -5,6 +5,7 @@ import { readdirSync, unlinkSync } from 'node:fs'
 import { getStore, setStore, applyFirstRunDefaults } from './store'
 import { ensureBundledPackages } from './bundledPackages'
 import { initBrowserUseBridge } from './browserUse'
+import { initComputerUseBridge, shutdownComputerUse } from './computerUseBridge'
 import { initializeAppsFlyerToolBridge, ensureAppsFlyerFreshToken } from './appsflyerConnection'
 import { registerIpc, shutdownSessionsForQuit, tiktokAdsConnectionManager } from './ipc'
 import { pruneOrphanedHtmlBoards } from './htmlBoards'
@@ -212,6 +213,11 @@ app.whenReady().then(async () => {
     console.warn('[browser-use] bridge unavailable', error)
   }
   try {
+    await initComputerUseBridge()
+  } catch {
+    console.warn('[computer-use] bridge unavailable')
+  }
+  try {
     await initFeishuBridge()
   } catch (error) {
     console.warn('[feishu] tool bridge unavailable', error)
@@ -309,6 +315,7 @@ app.on('before-quit', (event) => {
     return
   }
   quitDraftFlushReady = false
+  shutdownComputerUse()
   dingTalkConnectionManager.shutdown()
   for (const window of windows) cancelOwnerHtmlBoardAiEdits(window.webContents.id)
   shutdownSessionsForQuit()

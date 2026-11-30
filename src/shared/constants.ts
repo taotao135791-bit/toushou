@@ -63,6 +63,8 @@ export const IPC_CHANNELS = {
   PACKAGES_UPDATE: 'packages:update',
   PACKAGES_SET_ENABLED: 'packages:set-enabled',
   /** Read-only health/configuration state for the user-installed Kimi CU runtime. */
+  COMPUTER_USE_STATUS: 'computer-use:status',
+  COMPUTER_USE_SETUP_PERMISSION: 'computer-use:setup-permission',
   KIMI_CU_STATUS: 'kimi-cu:status',
   /** Explicitly add/remove OMP GUI's managed Kimi CU MCP registration. */
   KIMI_CU_SET_ENABLED: 'kimi-cu:set-enabled',

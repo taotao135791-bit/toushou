@@ -29,6 +29,7 @@ interface BridgeResult {
     value?: string
   }>
   imagePath?: string
+  image?: { data?: unknown; mimeType?: unknown }
   truncated?: boolean
   snapshotId?: string
   tabId?: number
@@ -38,8 +39,9 @@ interface BridgeResult {
 const BRIDGE = process.env.TOUSHOU_BROWSER_USE
 
 function serializeResult(result: BridgeResult): string {
+  const { image: _image, ...metadata } = result
   const projected: BridgeResult = {
-    ...result,
+    ...metadata,
     ...(typeof result.text === 'string' && result.text.length > 12_000
       ? { text: `${result.text.slice(0, 11_999)}…`, truncated: true }
       : {}),
@@ -75,38 +77,41 @@ function serializeResult(result: BridgeResult): string {
     : JSON.stringify({ ok: false, truncated: true, error: 'result-too-large' })
 }
 
-async function call(body: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  let result: BridgeResult
+async function request(body: Record<string, unknown>, signal?: AbortSignal): Promise<BridgeResult> {
   if (!BRIDGE) {
-    result = {
+    return {
       ok: false,
       error: 'browser-use bridge unavailable: these tools only work inside the 投手 desktop app'
     }
-  } else {
-    try {
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 20_000)
-      const onAbort = () => controller.abort()
-      if (signal?.aborted) controller.abort()
-      signal?.addEventListener('abort', onAbort, { once: true })
-      const res = await fetch(BRIDGE, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal
-      })
-      try {
-        result = (await res.json()) as BridgeResult
-      } finally {
-        clearTimeout(timeout)
-        signal?.removeEventListener('abort', onAbort)
-      }
-    } catch (err) {
-      result = { ok: false, error: err instanceof Error ? err.message : String(err) }
-    }
   }
-  return serializeResult(result)
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  const timeout = setTimeout(onAbort, 20_000)
+  if (signal?.aborted) onAbort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const res = await fetch(BRIDGE, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      redirect: 'error',
+      body: JSON.stringify(body),
+      signal: controller.signal
+    })
+    return (await res.json()) as BridgeResult
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
+
+async function call(body: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+  return serializeResult(await request(body, signal))
+}
+
+type ToolContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: 'image/jpeg' }
+type ToolContext = { model?: { input?: unknown } }
 
 interface ToolDef {
   name: string
@@ -129,8 +134,8 @@ interface ToolHostApi {
       params: Record<string, unknown>,
       signal: AbortSignal | undefined,
       onUpdate: unknown,
-      ctx: unknown
-    ) => Promise<{ content: Array<{ type: 'text'; text: string }> }>
+      ctx?: ToolContext
+    ) => Promise<{ content: ToolContent[] }>
   }): void
 }
 
@@ -254,17 +259,30 @@ export default function browserUseTools(api: ToolHostApi): void {
     })
   )
 
-  api.registerTool(
-    tool({
-      name: 'browser_screenshot',
-      label: 'Browser Screenshot',
-      description:
-        '截取当前页面的渲染截图，保存为 PNG 并返回文件路径。仅在源码快照无法回答时使用（如判断视觉版面、验证渲染结果）。',
-      parameters: { type: 'object', properties: {} },
-      approval: 'read',
-      execute: () => call({ action: 'screenshot' })
-    })
-  )
+  api.registerTool({
+    name: 'browser_screenshot',
+    label: 'Browser Screenshot',
+    description: '截取当前网页并保存预览。支持图片输入的模型可直接查看返回图片。仅在源码快照无法判断视觉版面或画布内容时使用。',
+    parameters: { type: 'object', properties: {} },
+    approval: 'read',
+    execute: async (_id, _params, signal, _update, ctx) => {
+      const inputs = ctx?.model?.input
+      const includeImage = Array.isArray(inputs) && inputs.includes('image')
+      const result = await request({ action: 'screenshot', ...(includeImage ? { includeImage: true } : {}) }, signal)
+      const content: ToolContent[] = [{ type: 'text', text: serializeResult(result) }]
+      const visual = result.image
+      if (includeImage && result.ok && visual?.mimeType === 'image/jpeg' &&
+          typeof visual.data === 'string' && visual.data.length > 0 && visual.data.length <= 2_000_000) {
+        content.push({ type: 'image', mimeType: visual.mimeType, data: visual.data })
+      } else if (result.ok) {
+        content.push({
+          type: 'text',
+          text: includeImage ? '截图已保存，但图片未能返回给当前模型。' : '当前模型不支持图片输入。可读取页面结构，或换用支持视觉的模型查看截图。'
+        })
+      }
+      return { content }
+    }
+  })
 
   api.registerTool(
     tool({

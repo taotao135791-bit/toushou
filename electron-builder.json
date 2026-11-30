@@ -51,6 +51,10 @@
       "to": "memory-toolkit"
     },
     {
+      "from": "resources/computer-use-toolkit",
+      "to": "computer-use-toolkit"
+    },
+    {
       "from": "resources/browser-use-toolkit",
       "to": "browser-use-toolkit"
     },

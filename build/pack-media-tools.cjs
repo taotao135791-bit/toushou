@@ -1,8 +1,8 @@
 const { execFileSync } = require('node:child_process')
-const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { checksum, verifiedArchive } = require('./verified-archive.cjs')
 
 const version = '9.1'
 const ffmpegSource = {
@@ -19,34 +19,6 @@ const names = ['ffmpeg', 'ffprobe']
 // Bump when changing configure flags or builder inputs. All downloads are
 // checked again on reuse, and the compiled cache is per-platform and arch.
 const recipe = 'native-2'
-
-function checksum(filename) {
-  const hash = createHash('sha256')
-  const handle = fs.openSync(filename, 'r')
-  try {
-    const buffer = Buffer.allocUnsafe(512 * 1024)
-    let read
-    while ((read = fs.readSync(handle, buffer, 0, buffer.length, null))) hash.update(buffer.subarray(0, read))
-  } finally { fs.closeSync(handle) }
-  return hash.digest('hex')
-}
-
-function verifiedArchive(input, cache) {
-  const target = path.join(cache, input.name)
-  if (fs.existsSync(target) && checksum(target) === input.sha256) return target
-  const temp = fs.mkdtempSync(path.join(cache, 'download-'))
-  try {
-    const staged = path.join(temp, input.name)
-    console.log('Downloading media tools dependency ' + input.name)
-    const curl = process.platform === 'win32' ? 'curl.exe' : 'curl'
-    execFileSync(curl, ['--disable', '--fail', '--silent', '--show-error', '--location', '--retry', '2',
-      '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '20',
-      '--max-time', '300', '--output', staged, input.url], { stdio: 'inherit', windowsHide: true })
-    if (checksum(staged) !== input.sha256) throw new Error('Media tools SHA-256 mismatch for ' + input.name)
-    fs.renameSync(staged, target)
-    return target
-  } finally { fs.rmSync(temp, { recursive: true, force: true }) }
-}
 
 function runLogged(executable, args, cwd, log) {
   const handle = fs.openSync(log, 'a', 0o600)
@@ -104,7 +76,7 @@ function preparedMediaTools(platform, arch, cache, source) {
   fs.mkdirSync(output)
   try {
     if (platform === 'darwin') buildForMac(staging, source, arch)
-    else unpackWindows(staging, verifiedArchive(windowsBuild, cache))
+    else unpackWindows(staging, verifiedArchive(windowsBuild, cache, 'media tools'))
     fs.writeFileSync(path.join(output, 'TOOL-SHA256.json'),
       JSON.stringify(Object.fromEntries(filenames.map(name => [name, checksum(path.join(output, name))]))) + '\n')
     // Keep a successfully prepared concurrent build, if any.
@@ -123,13 +95,14 @@ function packMediaTools(context) {
   if (platform === 'darwin' && context.arch !== 1 && context.arch !== 3) throw new Error('Unsupported media tools architecture')
   const cache = path.join(os.homedir(), '.cache', 'toushou', 'media-tools')
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
-  const source = verifiedArchive(ffmpegSource, cache)
+  const source = verifiedArchive(ffmpegSource, cache, 'media tools')
   const prepared = preparedMediaTools(platform, arch, cache, source)
   const destination = path.join(context.packager.getResourcesDir(context.appOutDir), 'media-tools')
   fs.mkdirSync(destination, { recursive: true })
   fs.cpSync(prepared, destination, { recursive: true })
   fs.copyFileSync(source, path.join(destination, ffmpegSource.name))
   fs.copyFileSync(path.join(__dirname, 'pack-media-tools.cjs'), path.join(destination, 'build-recipe.cjs'))
+  fs.copyFileSync(path.join(__dirname, 'verified-archive.cjs'), path.join(destination, 'verified-archive.cjs'))
   fs.writeFileSync(path.join(destination, 'SOURCES.txt'), [
     'FFmpeg and FFprobe ' + version + '. Separate native executables used for local media.',
     'FFmpeg source archive included in this directory: ' + ffmpegSource.url,

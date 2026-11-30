@@ -21,6 +21,7 @@ import {
   Check,
   Loader2,
   Power,
+  Monitor,
   MonitorSmartphone,
   Download,
   Pencil,
@@ -30,6 +31,8 @@ import {
 } from 'lucide-react'
 import {
   CommunityPackageInfo,
+  type ComputerUsePermission,
+  type ComputerUseStatus,
   KimiComputerUseStatus,
   ManagedPluginDescriptor,
   ManagedPluginDetail,
@@ -50,6 +53,15 @@ import { PluginGuideDialog } from '../components/PluginGuideDialog'
 type PageTab = 'installed' | 'marketplace'
 type SourceMode = 'github' | 'npm'
 type StudioTarget = 'new' | ManagedPluginDetail | null
+type ComputerUseReadiness = ComputerUseStatus['readiness'] | 'checking' | 'status-unavailable'
+type ComputerUseAction = ComputerUsePermission | 'retry'
+
+const COMPUTER_USE_ACTIONS: Partial<Record<ComputerUseReadiness, ComputerUseAction>> = {
+  'permission-required': 'accessibility',
+  'screen-permission-required': 'screen',
+  'driver-unavailable': 'retry',
+  'status-unavailable': 'retry'
+}
 
 const CATEGORY_KEYS: Record<string, I18nKey> = {
   web: 'plugins.category.web',
@@ -133,6 +145,8 @@ export default function PackagesPage() {
   const [studioTarget, setStudioTarget] = useState<StudioTarget>(null)
   const [managedBusyId, setManagedBusyId] = useState<string | null>(null)
   const [managedError, setManagedError] = useState<string | null>(null)
+  const [computerUseReadiness, setComputerUseReadiness] = useState<ComputerUseReadiness>('checking')
+  const [computerUsePending, setComputerUsePending] = useState(false)
   const [kimiStatus, setKimiStatus] = useState<KimiComputerUseStatus | null>(null)
   const [kimiPending, setKimiPending] = useState(false)
   const [kimiError, setKimiError] = useState<string | null>(null)
@@ -140,10 +154,12 @@ export default function PackagesPage() {
   const fileDragDepth = useRef(0)
   const refreshGeneration = useRef(0)
   const managedRefreshGeneration = useRef(0)
+  const computerUseRefreshGeneration = useRef(0)
   const kimiRefreshGeneration = useRef(0)
 
   const isCurrentOmp = packageCapabilities.profile === 'current'
   const isLegacyPi = packageCapabilities.profile === 'legacy'
+  const showPackageTabs = capabilitiesLoaded && (isCurrentOmp || isLegacyPi)
   const canUseAssemblyLayout = packageCapabilities.profile === 'legacy' || packageCapabilities.canToggle
   const mounted = packages.filter((p) => p.enabled)
   const parts = packages.filter((p) => !p.enabled)
@@ -203,6 +219,24 @@ export default function PackagesPage() {
     }
   }, [])
 
+  const refreshComputerUseStatus = useCallback(async (request?: ComputerUseAction) => {
+    const generation = ++computerUseRefreshGeneration.current
+    if (request) setComputerUsePending(true)
+    try {
+      const status = await withTimeout(
+        request && request !== 'retry'
+          ? window.electronAPI.setupComputerUsePermission(request)
+          : window.electronAPI.getComputerUseStatus(),
+        PLUGINS_LOAD_TIMEOUT_MS
+      )
+      if (generation === computerUseRefreshGeneration.current) setComputerUseReadiness(status.readiness)
+    } catch {
+      if (generation === computerUseRefreshGeneration.current) setComputerUseReadiness('status-unavailable')
+    } finally {
+      if (generation === computerUseRefreshGeneration.current) setComputerUsePending(false)
+    }
+  }, [])
+
   const refreshKimiStatus = useCallback(async () => {
     if (!supportsKimiBridge) return
     const generation = ++kimiRefreshGeneration.current
@@ -230,8 +264,19 @@ export default function PackagesPage() {
     void refreshKimiStatus()
   }, [refreshKimiStatus, refreshManagedPlugins])
 
+  useEffect(() => {
+    if (tab !== 'installed') return
+    const refreshStatus = () => void refreshComputerUseStatus()
+    refreshStatus()
+    window.addEventListener('focus', refreshStatus)
+    return () => {
+      window.removeEventListener('focus', refreshStatus)
+      computerUseRefreshGeneration.current += 1
+    }
+  }, [refreshComputerUseStatus, tab])
+
   const refreshAll = async () => {
-    await Promise.all([refresh(), refreshManagedPlugins(), refreshKimiStatus()])
+    await Promise.all([refresh(), refreshManagedPlugins(), refreshKimiStatus(), refreshComputerUseStatus()])
   }
 
   const run = async (action: PendingAction, fn: () => Promise<{ ok: boolean; log: string }>) => {
@@ -460,6 +505,13 @@ export default function PackagesPage() {
       {log.text}
     </pre>
   ) : null
+  const computerUseCard = (
+    <ComputerUseCard
+      readiness={computerUseReadiness}
+      pending={computerUsePending}
+      onAction={(request) => void refreshComputerUseStatus(request)}
+    />
+  )
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
@@ -479,12 +531,13 @@ export default function PackagesPage() {
 
       <div className="flex-1 overflow-y-auto p-5 pb-20">
         <div className="mx-auto max-w-[760px] space-y-4">
+          {!showPackageTabs && tab === 'installed' && computerUseCard}
           {!capabilitiesLoaded ? (
             <section role="status" className="flex items-center gap-2.5 rounded-[16px] border border-line bg-ink-850 px-4 py-3 text-xs text-cream-dim shadow-card">
               <Loader2 size={14} className="animate-spin text-accent" />
               {t('plugins.loadingCapabilities')}
             </section>
-          ) : !isCurrentOmp && !isLegacyPi ? (
+          ) : !showPackageTabs ? (
             <section role="alert" className="flex items-start gap-2.5 rounded-[16px] border border-red-500/30 bg-red-500/5 px-4 py-3 text-xs leading-5 text-cream-dim shadow-card">
               <Info size={14} className="mt-0.5 shrink-0 text-red-600 dark:text-red-300" />
               <div>
@@ -520,6 +573,7 @@ export default function PackagesPage() {
             />
           ) : (
             <>
+              {computerUseCard}
               {/* Install */}
               <section className="rounded-[16px] border border-line bg-ink-850 p-4 shadow-card">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -880,6 +934,60 @@ export default function PackagesPage() {
       )}
       {pendingConfirm && <ConfirmDialog request={pendingConfirm} onClose={() => setPendingConfirm(null)} />}
     </div>
+  )
+}
+
+function ComputerUseCard({ readiness, pending, onAction }: {
+  readiness: ComputerUseReadiness
+  pending: boolean
+  onAction: (request: ComputerUseAction) => void
+}) {
+  const t = useT()
+  const desktopReady = readiness === 'ready' || readiness === 'screen-permission-required'
+  const request = COMPUTER_USE_ACTIONS[readiness]
+
+  return (
+    <section aria-labelledby="computer-use-heading" className="rounded-[16px] border border-line bg-ink-850 p-4 shadow-card">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+          <Monitor size={14} aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 id="computer-use-heading" className="text-[13px] font-semibold text-cream">
+              {t('plugins.computerUse.title')}
+            </h2>
+            <span
+              role="status"
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                desktopReady ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-dim'
+              }`}
+            >
+              {t(`plugins.computerUse.status.${readiness}`)}
+            </span>
+          </div>
+          <p className="mt-1 text-xs leading-5 text-cream-dim">{t('plugins.computerUse.description')}</p>
+          <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.modelHint')}</p>
+          {readiness === 'permission-required' && (
+            <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.permissionHint')}</p>
+          )}
+          {readiness === 'screen-permission-required' && (
+            <p className="mt-1 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.screenPermissionHint')}</p>
+          )}
+          {request && (
+            <button
+              type="button"
+              onClick={() => onAction(request)}
+              disabled={pending}
+              className="focus-ring mt-2.5 inline-flex min-h-8 items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] font-medium text-cream transition hover:border-ink-600 disabled:opacity-50"
+            >
+              {pending && <Loader2 aria-hidden="true" size={12} className="motion-safe:animate-spin" />}
+              {t(`plugins.computerUse.action.${request}`)}
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
   )
 }
 

@@ -130,6 +130,8 @@ import { installOmp } from './installer'
 import { ensureBundledPackages } from './bundledPackages'
 import { beginRuntimePreparation } from './runtimePreparationGate'
 import { readBrowserScreenshotData, revokeBrowserUseSession } from './browserUse'
+import { endComputerUseTurn, revokeComputerUseSession, setupComputerUsePermission } from './computerUseBridge'
+import { verifyComputerUseStatus } from './computerUse/driver'
 import { logRendererError, readLogTail } from './lib/logger'
 import {
   listTasks,
@@ -427,11 +429,15 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeSessionTopicBridge(event.sessionId)
     nameSessionDurally.forget(event.sessionId)
     revokeBrowserUseSession(event.sessionId)
+    revokeComputerUseSession(event.sessionId)
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
   }
-  if (event.type === 'status' && event.status === 'idle') nameSessionDurally.runtimeIdle(event.sessionId)
+  if (event.type === 'status' && event.status === 'idle') {
+    if (event.isTerminal !== false) endComputerUseTurn(event.sessionId)
+    nameSessionDurally.runtimeIdle(event.sessionId)
+  }
   maybeNotifyTurnFinished(event)
   maybeNotifyUiRequest(event)
 }
@@ -473,8 +479,8 @@ const nameSessionDurally = createSessionNamer({
   markMetadata: (id, metadata) => { const session = getSession(id); if (session) { session.titleSource = metadata.source; session.titleRevision = metadata.revision } },
   onTitleChanged: (id, result) => broadcastSessionEvent({ type: 'title_changed', sessionId: id, ...result })
 })
-setSessionUserTurnHook(id => { nameSessionDurally.advance(id) })
-setSessionGoneHook(id => { revokeSessionTopicBridge(id); revokeDingTalkBridgeTokens(id); nameSessionDurally.forget(id) })
+setSessionUserTurnHook(id => nameSessionDurally.advance(id))
+setSessionGoneHook(id => { revokeSessionTopicBridge(id); revokeDingTalkBridgeTokens(id); revokeComputerUseSession(id); nameSessionDurally.forget(id) })
 
 /** Drop one overlay entry (session file deleted — keep the map orphan-free). */
 function forgetSessionTitle(filePath: string): void {
@@ -2777,6 +2783,15 @@ export function registerIpc() {
   ipcMain.handle(IPC_CHANNELS.PACKAGES_SET_ENABLED, async (event, packageId: unknown, enabled: unknown) => {
     if (typeof enabled !== 'boolean') return { ok: false, log: 'invalid package enabled state' }
     return performPackageRowAction(event, packageId, 'toggle', enabled)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATUS, () => verifyComputerUseStatus())
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_SETUP_PERMISSION, (event, permission: unknown) => {
+    if (permission !== 'accessibility' && permission !== 'screen') throw new Error('Invalid computer use permission')
+    const frame = event.senderFrame
+    if (!frame || !BrowserWindow.fromWebContents(event.sender) || frame !== event.sender.mainFrame ||
+        new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
+    return setupComputerUsePermission(permission)
   })
 
   // Kimi CU is an optional user-installed desktop runtime. Status is
