@@ -115,7 +115,7 @@ function verifyVersion(filename: string, sandbox: string): Promise<void> {
     NO_COLOR: '1'
   }
   return new Promise((resolve, reject) => {
-    execFile(filename, ['--version'], { cwd: sandbox, env, timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 8192, windowsHide: true }, (error, stdout) => {
+    execFile(filename, ['--version'], { cwd: sandbox, env, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 8192, windowsHide: true }, (error, stdout) => {
       if (error || stdout.trim() !== `omp/${OMP_TARGET_VERSION}`) {
         reject(new Error(`Downloaded runtime could not verify OMP ${OMP_TARGET_VERSION}.`))
         return

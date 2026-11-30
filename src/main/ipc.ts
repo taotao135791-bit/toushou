@@ -2173,7 +2173,7 @@ export function registerIpc() {
         // The runtime just became visible: link bundled packages now instead
         // of waiting for the next launch.
         try {
-          const preparation = await ensureBundledPackages()
+          const preparation = await ensureBundledPackages(true)
           if (!preparation.ok) console.warn('[bundled-packages] runtime installation preparation incomplete', preparation.failed)
         } catch (error) {
           console.warn('[bundled-packages] runtime installation preparation failed', error)

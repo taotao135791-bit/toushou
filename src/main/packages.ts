@@ -528,7 +528,7 @@ function runCli(
       finish(false, 'timed out')
     }, options.timeoutMs ?? PI_COMMAND_TIMEOUT_MS)
     proc.on('error', (err) => finish(false, err.message))
-    proc.on('exit', (code) => finish(code === 0))
+    proc.on('close', (code) => finish(code === 0))
   })
 }
 

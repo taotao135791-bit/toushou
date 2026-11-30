@@ -80,21 +80,23 @@ export function planBundledPackageAction(facts: BundledPackageFacts, bundledVers
 export interface BundledPreparationResult { ok: boolean; failed: string[] }
 let inFlight: Promise<BundledPreparationResult> | null = null
 /** Share only the active attempt; unavailable CLI/link results can retry later. */
-export function ensureBundledPackages(): Promise<BundledPreparationResult> {
+export function ensureBundledPackages(afterRuntimeInstall = false): Promise<BundledPreparationResult> {
   if (inFlight) return inFlight
   const finish = beginRuntimePreparation()
-  inFlight = synchronize().catch(() => {
+  inFlight = synchronize(afterRuntimeInstall).catch(() => {
     console.warn('[bundled-packages] synchronization-unavailable')
     return { ok: false, failed: ['synchronization-unavailable'] }
   }).finally(() => { inFlight = null; finish() })
   return inFlight
 }
-async function synchronize(): Promise<BundledPreparationResult> {
-  const deadline = Date.now() + 30_000
+async function synchronize(afterRuntimeInstall: boolean): Promise<BundledPreparationResult> {
+  // The first native OMP command extracts and loads its platform addon. This
+  // took over 20 seconds in a fresh Intel package running under Rosetta.
+  const deadline = Date.now() + (afterRuntimeInstall ? 60_000 : 30_000)
   const remaining = () => Math.max(0, deadline - Date.now())
   const failed: string[] = []
   let listed: PackageInfo[]
-  try { listed = await listPackagesStrict(undefined, { timeoutMs: Math.min(20_000, remaining()) }) } catch {
+  try { listed = await listPackagesStrict(undefined, { timeoutMs: Math.min(afterRuntimeInstall ? 45_000 : 20_000, remaining()) }) } catch {
     console.warn('[bundled-packages] package-list-unavailable')
     return { ok: false, failed: ['package-list-unavailable'] }
   }
