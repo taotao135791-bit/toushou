@@ -20,7 +20,7 @@ const INDEX_HTML = `<!doctype html><html><head><title>fixture-index</title></hea
   <form action="/searched" method="get"><input id="q" name="q" placeholder="type here"><button id="go" type="submit">Search</button></form>
 </main></body></html>`
 
-const PAGE2_HTML = `<!doctype html><html><head><title>fixture-page2</title></head><body><main><h1>second page</h1></main></body></html>`
+const PAGE2_HTML = `<!doctype html><html><head><title>fixture-page2</title></head><body><main><h1>second page</h1><button id="stay">Stay here</button></main></body></html>`
 
 function startFixtureServer() {
   const server = http.createServer((req, res) => {
@@ -82,7 +82,8 @@ app.whenReady().then(async () => {
     const snap2 = await post(envA, { action: 'snapshot' })
     const link = (snap2.elements || []).find((e) => e.tag === 'a')
     record('A click link', await post(envA, { action: 'click', ref: link.ref, snapshotId: snap2.snapshotId }))
-    record('A snapshot after click', await post(envA, { action: 'snapshot' }))
+    const page2 = await post(envA, { action: 'snapshot' })
+    record('A snapshot after click', page2)
 
     // 5.5 Structured report on a non-Ads-Manager page: fails closed with
     // the page text attached so the agent can fall back to reading it.
@@ -98,6 +99,32 @@ app.whenReady().then(async () => {
     win.show()
     win.focus()
     await new Promise((r) => setTimeout(r, 1_000))
+    const contents = panels.getActiveBrowserPanel().webContents
+    const cursorState = `({
+      positions: window.cursorFixture.positions,
+      click: window.cursorFixture.click,
+      active: Array.from(document.documentElement.children).some(window.cursorFixture.isMarker)
+    })`
+    await contents.executeJavaScript(`
+      const isMarker = (node) => node instanceof HTMLDivElement && node.inert && node.getAttribute('aria-hidden') === 'true'
+      window.cursorFixture = { positions: [], click: null, isMarker }
+      new MutationObserver((records) => {
+        for (const node of records.flatMap((record) => Array.from(record.addedNodes)).filter(isMarker)) {
+          const bounds = node.getBoundingClientRect()
+          window.cursorFixture.positions.push({ x: bounds.left + 3, y: bounds.top + 3, pointerEvents: getComputedStyle(node).pointerEvents })
+        }
+      }).observe(document.documentElement, { childList: true })
+      document.querySelector('#stay').addEventListener('click', (event) => {
+        window.cursorFixture.click = { x: event.clientX, y: event.clientY }
+      })
+      null
+    `)
+    contents.sendInputEvent({ type: 'mouseMove', x: 1, y: 1 })
+    record('ordinary pointer has no agent marker', await contents.executeJavaScript(cursorState))
+    const stay = (page2.elements || []).find((e) => e.tag === 'button')
+    if (!stay) throw new Error('snapshot did not expose the fixture button')
+    record('A click on current page', await post(envA, { action: 'click', ref: stay.ref, snapshotId: page2.snapshotId }))
+    record('A click marker', await contents.executeJavaScript(cursorState))
     // Under full-suite load the compositor may not have painted yet; the
     // action itself retries empty captures, and this outer loop rides out a
     // longer stall without turning an environment hiccup into a red test.
@@ -107,8 +134,9 @@ app.whenReady().then(async () => {
       shot = await post(envA, { action: 'screenshot' })
     }
     record('A screenshot', shot)
+    record('A marker after screenshot', await contents.executeJavaScript(cursorState))
     // Page-owned animation scheduling must never hold the serialized bridge.
-    await panels.getActiveBrowserPanel().webContents.executeJavaScript('window.requestAnimationFrame = () => 0; null')
+    await contents.executeJavaScript('window.requestAnimationFrame = () => 0; null')
     record('A screenshot without animation frames', await post(envA, { action: 'screenshot' }))
     record('A snapshot after stalled animation frames', await post(envA, { action: 'snapshot' }))
     win.hide()

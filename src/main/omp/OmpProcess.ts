@@ -11,11 +11,14 @@ import { executableSearchDirs } from './OmpCapabilities'
 import { EnvMode, resolveSubprocessEnv } from './env'
 import { spawnCommand } from '../command'
 import { browserUseEnv } from '../browserUse'
+import { computerUseEnv } from '../computerUseBridge'
 import { feishuBridgeEnv } from '../integrations/feishu/feishuBridge'
 import { dingTalkBridgeEnv } from '../dingTalkBridge'
 import { tasksBridgeEnv } from '../tasksBridge'
 import { tiktokBridgeEnv } from '../tiktokBridge'
 import { appsFlyerToolEnv } from '../appsflyerConnection'
+import { adjustBridgeEnv } from '../integrations/adjust/adjustBridge'
+import { bundledMediaToolDirectory } from '../mediaTools'
 import { boardsBridgeEnv } from '../boardsBridge'
 import { memoryBridgeEnv } from '../memoryBridge'
 import { adsCopyBridgeEnv } from '../adsCopyBridge'
@@ -131,7 +134,7 @@ export function resolvePermissionMode(mode: PermissionMode): {
  * job). Keep the list valid across both runtime generations.
  */
 const OMP_READONLY_TOOLS = ['read', 'grep', 'glob', 'lsp', 'web_search', 'todo']
-const OMP_NO_BASH_TOOLS = [...OMP_READONLY_TOOLS, 'edit', 'write', 'notebook', 'browser']
+const OMP_NO_BASH_TOOLS = [...OMP_READONLY_TOOLS, 'edit', 'write']
 
 export interface CurrentPermissionPlan {
   tools?: string
@@ -202,6 +205,10 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
       : path.join(app.getAppPath(), 'resources', 'context-policy', 'index.ts')
     args.push('--config', contextPolicyFile)
     if (existsSync(contextExtension)) args.push('-e', contextExtension)
+    const mediaHistory = app.isPackaged
+      ? path.join(process.resourcesPath, 'chat-media-history', 'index.ts')
+      : path.join(app.getAppPath(), 'resources', 'chat-media-history', 'index.ts')
+    if (existsSync(mediaHistory)) args.push('-e', mediaHistory)
     const plan = resolvePermissionModeCurrent(opts.permissionMode)
     // Restricted runtime profiles keep their fixed tool allowlist.
     if (!plan.tools) {
@@ -239,12 +246,19 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
   // A SKILL launch appends its SOP inside the same system prompt.
   args.push(...buildAgentArgs(opts.language, opts.skillSystemPrompt))
 
+  const desktopToolkit = path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
+    'computer-use-toolkit', 'extensions', 'index.ts')
+  const desktopEnv = existsSync(desktopToolkit) ? computerUseEnv(sessionId) : {}
+  if (desktopEnv.TOUSHOU_COMPUTER_USE) args.push('-e', desktopToolkit)
+
   const approvalConfigFile = writeApprovalConfig(sessionId, approval)
+  const mediaTools = bundledMediaToolDirectory()
+  const searchDirectories = executableSearchDirs()
   return {
     command: cli.path ?? cli.command,
     args,
     env: resolveSubprocessEnv(opts.envMode ?? 'inherit', {
-      PATH: executableSearchDirs().join(path.delimiter),
+      PATH: (mediaTools ? [...searchDirectories, mediaTools] : searchDirectories).join(path.delimiter),
       HOME: homedir(),
       FORCE_COLOR: '0',
       OMP_APPROVAL_CONFIG: approvalConfigFile,
@@ -253,11 +267,13 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
       // bridge could not start; the tools then report a clear error). The
       // per-session token binds bridge actions to this session.
       ...browserUseEnv(sessionId),
+      ...desktopEnv,
       ...feishuBridgeEnv(sessionId),
       ...dingTalkBridgeEnv(sessionId),
       ...tasksBridgeEnv(sessionId),
       ...tiktokBridgeEnv(sessionId),
       ...appsFlyerToolEnv(),
+      ...adjustBridgeEnv(sessionId),
       ...boardsBridgeEnv(sessionId),
       ...memoryBridgeEnv(sessionId),
       ...adsCopyBridgeEnv(sessionId),

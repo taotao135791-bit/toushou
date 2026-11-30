@@ -91,7 +91,8 @@ function reply(content: string) {
   const html = renderToStaticMarkup(<Markdown content={content} replyAttachments />)
   const document = parseFragment(html)
   const footers = elements(document, 'ul').filter(list => ['附件', 'Attachments'].includes(attr(list, 'aria-label') ?? ''))
-  return { html, document, footers }
+  const gallery = elements(document, 'div').find(div => attr(div, 'data-chat-media-gallery') !== undefined)
+  return { html, document, footers, gallery }
 }
 
 describe('assistant reply attachment mentions and footer', () => {
@@ -117,11 +118,12 @@ describe('assistant reply attachment mentions and footer', () => {
   })
 
   it('deduplicates range folder cards while preserving links whose actual target is a literal range filename', () => {
-    const { document, footers } = reply('输出目录：`/tmp/sample-plots/`，图片有 `fig1–3.png` 和 fig4-6.png。另附[单个文件](fig8-9.png)。')
+    const { document, footers, gallery } = reply('输出目录：`/tmp/sample-plots/`，图片有 `fig1–3.png` 和 fig4-6.png。另附[单个文件](fig8-9.png)。')
     const paragraph = elements(document, 'p')[0]
     expect(elements(paragraph, 'button').map(visibleText)).toEqual(['/tmp/sample-plots/', 'fig1–3.png', 'fig4-6.png'])
     expect(mentionsIn(paragraph).map(el => attr(el, 'title'))).toEqual(['/tmp/sample-plots/fig8-9.png'])
-    expect(elements(footers[0], 'li').map(el => attr(elements(el, 'button')[0], 'title'))).toEqual(['/tmp/sample-plots', '/tmp/sample-plots/fig8-9.png'])
+    expect(elements(footers[0], 'li').map(el => attr(elements(el, 'button')[0], 'title'))).toEqual(['/tmp/sample-plots'])
+    expect(gallery && attr(elements(gallery, 'button')[0], 'title')).toBe('单个文件')
     const unknown = reply('输出为 `fig1-3.png` 和 `.md`。')
     expect(unknown.footers).toHaveLength(0)
     expect(elements(unknown.document, 'code').map(visibleText)).toEqual(['fig1-3.png', '.md'])
@@ -155,9 +157,10 @@ describe('assistant reply attachment mentions and footer', () => {
   })
 
   it('reuses a unique explicit file path for a basename and preserves an explicitly linked literal range filename', () => {
-    const { document, footers } = reply('打开 `report.pdf`，完整路径是 `/tmp/sample/report.pdf`。\n\n[文件](./fig1-3.png)')
+    const { document, footers, gallery } = reply('打开 `report.pdf`，完整路径是 `/tmp/sample/report.pdf`。\n\n[文件](./fig1-3.png)')
     expect(mentionsIn(elements(document, 'p')[0]).map(el => attr(el, 'title'))).toEqual(['/tmp/sample/report.pdf', '/tmp/sample/report.pdf'])
-    expect(elements(footers[0], 'li')).toHaveLength(2)
+    expect(elements(footers[0], 'li')).toHaveLength(1)
+    expect(gallery && attr(elements(gallery, 'button')[0], 'title')).toBe('文件')
   })
 
   it('keeps labels and punctuation in the sentence and puts the deduplicated card after the closing paragraph', () => {
@@ -200,7 +203,7 @@ describe('assistant reply attachment mentions and footer', () => {
   })
 
   it('preserves list and table text, resolves reference links and uses an image icon for a local photo', () => {
-    const { html, document, footers } = reply([
+    const { html, document, footers, gallery } = reply([
       '- 查看[原始明细][report]，然后核对。',
       '',
       '| 文件 | 状态 |', '| --- | --- |', '| ![截图](./assets/chart.png) | 已校验 |',
@@ -221,7 +224,8 @@ describe('assistant reply attachment mentions and footer', () => {
     expect(attr(photo[0], 'data-attachment-kind')).toBe('photo')
     expect(elements(photo[0], 'img').length + elements(photo[0], 'svg').length).toBe(1)
     expect(footers).toHaveLength(1)
-    expect(elements(footers[0], 'li')).toHaveLength(2)
+    expect(elements(footers[0], 'li')).toHaveLength(1)
+    expect(gallery && attr(elements(gallery, 'button')[0], 'title')).toBe('截图')
     expect(html.indexOf('核对完毕。')).toBeLessThan(html.lastIndexOf('<ul'))
   })
 

@@ -7,6 +7,7 @@ describe('tool brands', () => {
     ['toushou_tiktok_update', 'tiktok'],
     ['mcp__appsflyer_analytics_fetch_aggregated_data', 'appsflyer'],
     ['toushou_appsflyer_apps', 'appsflyer'],
+    ['toushou_adjust_report', 'adjust'],
     ['fb_history', 'facebook'],
     ['mcp__facebook_ads_get_insights', 'facebook'],
     ['feishu_docs', 'feishu'],

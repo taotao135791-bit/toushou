@@ -1,4 +1,4 @@
-import { sanitizeImages } from './imageValidation'
+import { messageContentImages } from './imageValidation'
 import { assistantReplyKey } from './assistantReplyKey'
 import { ChatMessage } from '../shared/types'
 import { normalizeToolCall } from '../shared/toolNames'
@@ -78,12 +78,12 @@ export function mapAgentMessages(messages: AgentMessage[]): ChatMessage[] {
 
     if (msg.role === 'user') {
       const text = displayMcpTurnPrompt(joinText(msg.content, '\n').trim())
-      const images = Array.isArray(msg.content) ? sanitizeImages(msg.content.filter(block => block?.type === 'image')) : undefined
+      const images = messageContentImages(msg.content)
       if (!text && !images) continue
       out.push({
         id: crypto.randomUUID(),
         role: 'user',
-        ...(images && { images: images.map(({ data, mimeType }) => ({ data, mimeType })) }),
+        ...(images && { images }),
         content: text,
         // OMP records steered messages with `steering: true` on the user message.
         kind: msg.steering === true ? 'steer' : 'prompt'
@@ -94,10 +94,12 @@ export function mapAgentMessages(messages: AgentMessage[]): ChatMessage[] {
     if (msg.role === 'assistant') {
       const blocks = typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : msg.content
       if (!Array.isArray(blocks)) continue
+      let hasText = false
       for (const block of blocks) {
         if (block?.type === 'text' && typeof (block as AgentTextBlock).text === 'string') {
           const text = (block as AgentTextBlock).text
           if (!text.trim()) continue
+          hasText = true
           const current = appendableAssistantText(out)
           if (current) {
             current.content = current.content ? `${current.content}\n\n${text}` : text
@@ -130,7 +132,13 @@ export function mapAgentMessages(messages: AgentMessage[]): ChatMessage[] {
         }
         // unknown blocks are skipped
       }
-      const key = assistantReplyKey(msg)
+      const images = messageContentImages(blocks)
+      if (images) {
+        const current = appendableAssistantText(out)
+        if (current) current.images = images
+        else out.push({ id: crypto.randomUUID(), role: 'assistant', content: '', images })
+      }
+      const key = hasText || images ? assistantReplyKey(msg) : undefined
       const reply = out.at(-1)
       if (key && reply?.role === 'assistant' && !reply.toolCall) reply.replyKey = key
       continue

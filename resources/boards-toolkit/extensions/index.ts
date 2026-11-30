@@ -12,6 +12,7 @@ interface ToolHostApi {
     description: string
     parameters: unknown
     approval?: 'read' | 'write' | 'exec'
+    loadMode?: 'essential'
     execute: (toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: Array<{ type: 'text'; text: string }> }>
   }): void
 }
@@ -99,6 +100,59 @@ export default function boardsTools(api: ToolHostApi): void {
       execute: async (_id, params, signal) => ({ content: [{ type: 'text', text: await call({ ...params, action: operation.action }, signal) }] })
     })
   }
+  api.registerTool({
+    name: 'toushou_meta_accounts', label: '查看 Meta 授权账户',
+    description: '通过本机 Codex 的 Meta 授权发现广告账户。可按产品（结合本机 Meta 看板绑定）、账户名或简称（如 iOS4）、以及 iOS/Android 筛选。账户状态表示账号状态，是否有投放用报表中的 delivery 核对。仅查询当前授权范围。',
+    parameters: {
+      type: 'object',
+      properties: {
+        product: { type: 'string', maxLength: 120 },
+        search: { type: 'string', maxLength: 120, description: '账户名、简称或账户 ID' },
+        platforms: { type: 'array', maxItems: 2, items: { type: 'string', enum: ['ios', 'android'] } }
+      },
+      additionalProperties: false
+    },
+    approval: 'read', loadMode: 'essential',
+    execute: async (_id, params, signal) => ({ content: [{ type: 'text', text: await call({ ...params, action: 'meta_list_accounts' }, signal) }] })
+  })
+  api.registerTool({
+    name: 'toushou_meta_report', label: '查询 Meta 广告报表',
+    description: 'Meta/FB 对话多指标和多账户只读报表。明确账户时传 accountIds。以产品和端查询时传 product 和 platforms，例如产品名 + ios/android，系统按授权列表和看板绑定匹配账户，并默认用指定期间内的消耗或展示识别有投放的账户。可查指定指标或 all 官方指标，可查期间汇总或逐日、账户/广告系列/广告组/广告。各账户独立返回。unknown/partial 表示证据有缺口，missingMetrics 或 unavailable 的指标保留未知。数字使用 Meta 返回的口径。',
+    parameters: {
+      type: 'object',
+      properties: {
+        accountIds: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string', pattern: '^(act_)?[0-9]{1,30}$' } },
+        product: { type: 'string', maxLength: 120, description: '产品名，与 accountIds 二选一' },
+        platforms: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', enum: ['ios', 'android'] } },
+        startDate: { type: 'string', format: 'date' },
+        endDate: { type: 'string', format: 'date' },
+        level: { type: 'string', enum: ['ad_account', 'campaign', 'adset', 'ad'], default: 'ad_account' },
+        interval: { type: 'string', enum: ['total', 'day'], default: 'total' },
+        metrics: { anyOf: [{ const: 'all' }, { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string' } }], description: 'Meta 指标字段/别名，或 all。省略查询消耗、展示、点击、CTR。' },
+        activeOnly: { type: 'boolean', description: '筛选日期范围内有投放的账户。产品查询默认开启。' }
+      },
+      required: ['startDate', 'endDate'],
+      additionalProperties: false
+    },
+    approval: 'read', loadMode: 'essential',
+    execute: async (_id, params, signal) => ({ content: [{ type: 'text', text: await call({ ...params, action: 'meta_read_report' }, signal) }] })
+  })
+  api.registerTool({
+    name: 'toushou_meta_daily_spend', label: '查询 Meta 单日消耗',
+    description: '在投手桌面对话中通过本机 Codex 已授权的 Meta Ads 连接，读取一个广告账户在一个明确日期的账户级消耗。返回账户 ID、日期、币种、消耗和账户时区（如有）。只接受明确的账户 ID 和日期，无明细不代表消耗为零。',
+    parameters: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', pattern: '^(act_)?[0-9]{1,30}$', description: 'Meta 广告账户 ID，数字文本，可带 act_ 前缀' },
+        date: { type: 'string', format: 'date', description: '按广告账户统计日的 YYYY-MM-DD' }
+      },
+      required: ['accountId', 'date'],
+      additionalProperties: false
+    },
+    approval: 'read',
+    loadMode: 'essential',
+    execute: async (_id, params, signal) => ({ content: [{ type: 'text', text: await call({ ...params, action: 'meta_read_daily_spend' }, signal) }] })
+  })
   api.registerTool({
     name: 'toushou_board_meta_accounts', label: '查看 Meta 账户',
     description: '通过现有 Meta 连接只读列出已授权账户，供新建或设置原生Meta看板时选择。只使用当前任务明确指定的账户；有多个同样适用的账户时简短询问，不随意选择第一项。把确认的真实账户ID写入meta-reading组件config.accountId，随后board_refresh真实取数。未连接或没有权限时说明实际缺口。此工具不会新建看板或修改广告。',

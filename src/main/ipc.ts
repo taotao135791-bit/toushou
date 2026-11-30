@@ -2,7 +2,10 @@ import { isAutoCompactThreshold } from '../shared/compaction'
 import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
-import { handleChatAttachment, openChatAttachmentFolder, transcriptReferencesAttachment } from './chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
+import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
+import { adjustConnection } from './integrations/adjust/adjustConnection'
 import type { MoveConversationResult, ReplyForkTarget } from '../shared/types'
 import { suspendedFacebookBrowserResult } from './legacyFacebookBrowser'
 import { ipcMain, dialog, shell, app, BrowserWindow, IpcMainInvokeEvent } from 'electron'
@@ -38,6 +41,7 @@ import { listFbAccountBalances } from './fbBalances'
 import { appendFbReadingAccounts, listFbReadingAccounts, removeFbReadingAccount } from './fbReadingAccounts'
 import {
   SessionEvent,
+  CliInfo,
   ExternalSessionDescriptor,
   AppSettings,
   InstallStatus,
@@ -126,6 +130,8 @@ import { installOmp } from './installer'
 import { ensureBundledPackages } from './bundledPackages'
 import { beginRuntimePreparation } from './runtimePreparationGate'
 import { readBrowserScreenshotData, revokeBrowserUseSession } from './browserUse'
+import { endComputerUseTurn, revokeComputerUseSession, setupComputerUsePermission } from './computerUseBridge'
+import { verifyComputerUseStatus } from './computerUse/driver'
 import { logRendererError, readLogTail } from './lib/logger'
 import {
   listTasks,
@@ -263,15 +269,14 @@ import { setTikTokOAuthCredentialLoader } from './integrations/tiktok/resolveTik
 import { importFbReportFile, readFbReportReadings } from './fbReportReadings'
 import { FigmaConnectionManager } from './integrations/figma/FigmaConnectionManager'
 import {
-  initializeMetaAdsConnection,
-  getMetaAdsConnectionSnapshot,
-  readMetaBoard,
-  beginMetaAdsConnection,
-  cancelMetaAdsConnection,
-  disconnectMetaAdsConnection,
-  openMetaAdsAuthorizationUrl,
-  shutdownMetaAdsConnection
-} from './metaConnection'
+  getCodexMetaConnectionStatus,
+  beginCodexMetaConnection,
+  cancelCodexMetaConnection,
+  disconnectCodexMetaConnection,
+  openCodexMetaAuthorizationUrl
+} from './integrations/meta/CodexMetaConnection'
+import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
+import { removeLegacyMetaAdsConfig } from './metaConnection'
 import {
   initializeAppsFlyerConnection,
   getAppsFlyerConnectionSnapshot,
@@ -320,8 +325,25 @@ const recentWorkspaceRegistry = new RecentWorkspaceRegistry(grantManager, {
   writePaths: (paths) => setStore('recentProjects', paths)
 })
 
-/** Runtime-settings facade, rebuilt whenever the CLI detection is invalidated. */
-let runtimeSettings = new RuntimeSettings()
+let runtimeSelection: { cli: CliInfo; settings: RuntimeSettings } | undefined
+
+function runtimeSettings(): RuntimeSettings {
+  const cli = detectCli()
+  const previous = runtimeSelection
+  if (previous && cli.path === previous.cli.path && cli.command === previous.cli.command && cli.available === previous.cli.available) {
+    return previous.settings
+  }
+  const settings = new RuntimeSettings({ cli })
+  runtimeSelection = { cli, settings }
+  return settings
+}
+
+function refreshRuntimeSelection(): CliInfo {
+  invalidateCliCache()
+  invalidateModelCache()
+  runtimeSelection = undefined
+  return detectCli()
+}
 let loginFlow: OmpLoginFlow | null = null
 
 function broadcastLoginState(state: LoginState): void {
@@ -406,11 +428,15 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeSessionTopicBridge(event.sessionId)
     nameSessionDurally.forget(event.sessionId)
     revokeBrowserUseSession(event.sessionId)
+    revokeComputerUseSession(event.sessionId)
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
   }
-  if (event.type === 'status' && event.status === 'idle') nameSessionDurally.runtimeIdle(event.sessionId)
+  if (event.type === 'status' && event.status === 'idle') {
+    if (event.isTerminal !== false) endComputerUseTurn(event.sessionId)
+    nameSessionDurally.runtimeIdle(event.sessionId)
+  }
   maybeNotifyTurnFinished(event)
   maybeNotifyUiRequest(event)
 }
@@ -452,8 +478,8 @@ const nameSessionDurally = createSessionNamer({
   markMetadata: (id, metadata) => { const session = getSession(id); if (session) { session.titleSource = metadata.source; session.titleRevision = metadata.revision } },
   onTitleChanged: (id, result) => broadcastSessionEvent({ type: 'title_changed', sessionId: id, ...result })
 })
-setSessionUserTurnHook(id => { nameSessionDurally.advance(id) })
-setSessionGoneHook(id => { revokeSessionTopicBridge(id); revokeDingTalkBridgeTokens(id); nameSessionDurally.forget(id) })
+setSessionUserTurnHook(id => nameSessionDurally.advance(id))
+setSessionGoneHook(id => { revokeSessionTopicBridge(id); revokeDingTalkBridgeTokens(id); revokeComputerUseSession(id); nameSessionDurally.forget(id) })
 
 /** Drop one overlay entry (session file deleted — keep the map orphan-free). */
 function forgetSessionTitle(filePath: string): void {
@@ -752,7 +778,7 @@ function redactScaffoldOutputLog(value: unknown, canonicalDir: string): string {
  */
 export function shutdownSessionsForQuit(): void {
   void shutdownAppsFlyerConnection().catch(() => {})
-  void shutdownMetaAdsConnection().catch(() => {})
+  cancelCodexMetaConnection()
   try {
     killAllSessions()
   } catch {
@@ -769,7 +795,7 @@ export function registerIpc() {
   // the refresh schedule); never opens anything without a stored credential.
   void tiktokAdsConnectionManager.initialize()
   void initializeAppsFlyerConnection()
-  void initializeMetaAdsConnection()
+  removeLegacyMetaAdsConfig()
   // Restore the Figma Dev Mode MCP entry and probe whether the Figma desktop
   // app is currently serving (the endpoint is loopback, no secrets involved).
   void figmaConnectionManager.initialize()
@@ -1000,17 +1026,14 @@ export function registerIpc() {
 
   // MetaAds uses the same Main-owned grant for its card and read-only tools.
   // Neither official OAuth credentials nor arbitrary tool calls cross this IPC.
-  ipcMain.handle(IPC_CHANNELS.META_ADS_STATUS, async () => {
-    await initializeMetaAdsConnection()
-    return getMetaAdsConnectionSnapshot()
-  })
-  ipcMain.handle(IPC_CHANNELS.META_ADS_READING, (_event, input: unknown) => readMetaBoard(input))
-  ipcMain.handle(IPC_CHANNELS.META_ADS_BEGIN, () => beginMetaAdsConnection())
-  ipcMain.handle(IPC_CHANNELS.META_ADS_CANCEL, () => cancelMetaAdsConnection())
-  ipcMain.handle(IPC_CHANNELS.META_ADS_DISCONNECT, () => disconnectMetaAdsConnection())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_STATUS, () => getCodexMetaConnectionStatus())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_READING, (_event, input: unknown) => readCodexMetaBoard(input))
+  ipcMain.handle(IPC_CHANNELS.META_ADS_BEGIN, () => beginCodexMetaConnection())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_CANCEL, () => cancelCodexMetaConnection())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_DISCONNECT, () => disconnectCodexMetaConnection())
   ipcMain.handle(IPC_CHANNELS.META_ADS_OPEN_URL, (_event, url: unknown) => {
     if (typeof url !== 'string' || url.length > 16384) return false
-    return openMetaAdsAuthorizationUrl(url)
+    return openCodexMetaAuthorizationUrl(url)
   })
 
   // AppsFlyer uses the same Main-owned grant for its card and read-only tools.
@@ -1153,13 +1176,7 @@ export function registerIpc() {
   ipcMain.handle(IPC_CHANNELS.FIGMA_DISCONNECT, async () => figmaConnectionManager.disconnect())
 
   ipcMain.handle(IPC_CHANNELS.OMP_DETECT, async (_event: IpcMainInvokeEvent, force?: boolean) => {
-    if (force) {
-      invalidateCliCache()
-      // CLI may have changed (install/upgrade): rebuild the runtime-settings
-      // facade and drop every cached probe result.
-      runtimeSettings = new RuntimeSettings()
-    }
-    return detectCli()
+    return force ? refreshRuntimeSelection() : detectCli()
   })
 
   // CLI version + RPC feature surface for the settings page.
@@ -1179,7 +1196,7 @@ export function registerIpc() {
       grantId: string,
       overrides?: { modelSelector?: unknown; thinkingLevel?: unknown; skillId?: unknown; permissionMode?: unknown }
     ) => {
-      await runtimeSettings.waitForModelDiscovery()
+      await runtimeSettings().waitForModelDiscovery()
       const resolved = requireGrant(grantId)
       if (!resolved) {
         throw new Error('createSession requires a valid WorkspaceGrant id')
@@ -1440,7 +1457,7 @@ export function registerIpc() {
   ipcMain.handle(
     IPC_CHANNELS.OMP_RESUME_SESSION,
     async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown) => {
-      await runtimeSettings.waitForModelDiscovery()
+      await runtimeSettings().waitForModelDiscovery()
       const resolved = requireGrant(grantId)
       if (!resolved || typeof historyId !== 'string') return null
       bindHistorySessionGrantOwnerCleanup(event)
@@ -1821,25 +1838,25 @@ export function registerIpc() {
 
   // Resolve attachment capabilities in Main. Use the same journal identity
   // for live sessions and history previews of the same conversation.
-  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean) {
+  async function attachmentContext(event: IpcMainInvokeEvent, grantId: unknown, sessionId: unknown) {
     const workspace = requireGrant(grantId)
-    if (!workspace) return 'unavailable'
+    if (!workspace) return
     let readMessages: () => ReturnType<typeof readSessionTranscript> = async () => null
     let attachmentSessionScope: string | undefined
     try {
       if (sessionId != null) {
-        if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return 'unavailable'
+        if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return
         if (sessionId.startsWith('preview:')) {
           const historyId = sessionId.slice(8)
           const context = { workspaceGrantId: workspace.grant.id, workspaceRealPath: workspace.realPath, ownerWebContentsId: event.sender.id }
           const journal = await historySessionGrantManager.resolve(historyId, context)
-          if (!journal) return 'unavailable'
+          if (!journal) return
           attachmentSessionScope = JSON.stringify([event.sender.id, 'journal', journal])
           readMessages = () => historySessionGrantManager.withResolved(historyId, context,
             journal => readSessionFileTranscript(journal, { hydrateImages: false }))
         } else {
           const live = getSession(sessionId)
-          if (!live || canonicalExistingPath(live.cwd) !== workspace.realPath) return 'unavailable'
+          if (!live || canonicalExistingPath(live.cwd) !== workspace.realPath) return
           const journal = live.sessionFile ?? live.resumeFrom
           const canonicalJournal = journal ? await fs.promises.realpath(journal).catch(() => undefined) : undefined
           attachmentSessionScope = canonicalJournal
@@ -1852,14 +1869,43 @@ export function registerIpc() {
         directory: getWorkspaceSystemPaths().downloads,
         isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await readMessages(), path, kind)
       }
-      return folder ? await openChatAttachmentFolder(workspace.realPath, target, downloads)
-        : await handleChatAttachment(workspace.realPath, target, action, downloads, attachmentSessionScope)
+      return { workspace, downloads, attachmentSessionScope, readMessages }
+    } catch { return undefined }
+  }
+  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean) {
+    const context = await attachmentContext(event, grantId, sessionId)
+    if (!context) return 'unavailable'
+    try {
+      return folder ? await openChatAttachmentFolder(context.workspace.realPath, target, context.downloads)
+        : await handleChatAttachment(context.workspace.realPath, target, action, context.downloads, context.attachmentSessionScope)
     } catch { return 'unavailable' }
   }
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT, (event, grantId, target, action, sessionId) =>
     dispatchAttachment(event, grantId, target, action, sessionId, false))
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, (event, grantId, directory, sessionId) =>
     dispatchAttachment(event, grantId, directory, null, sessionId, true))
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_GRANT_DROPPED_FILE, (event, trustedPath: unknown) =>
+    rememberChatMediaSelection(trustedPath, event.sender.id))
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown) => {
+    if (typeof target !== 'string' || target.length > 4096 || (mode !== 'thumbnail' && mode !== 'open' && mode !== 'draft')) return null
+    try {
+      const selected = await selectedChatMediaPath(target)
+      if (mode === 'draft' && selected) return await inspectChatMedia(selected, event.sender)
+      const context = await attachmentContext(event, grantId, sessionId)
+      if (!context) return null
+      // Optimistic user bubbles appear before the runtime persists the prompt.
+      const userSelected = selected && (wasChatMediaJustSelected(target, event.sender.id) ||
+        transcriptReferencesFile((await context.readMessages())?.filter(message => message.role === 'user') ?? null, target))
+      const source = await resolveChatMediaSource(context.workspace.realPath, target, context.downloads, context.attachmentSessionScope, mode === 'open', userSelected ? selected : undefined)
+      return source ? await inspectChatMedia(source, event.sender) : null
+    } catch { return null }
+  })
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_CONVERT, (event, playbackUrl: unknown) => convertChatVideoPreview(playbackUrl, event.sender))
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_STATUS, () => adjustConnection.status())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_CONNECT, () => adjustConnection.connect())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_CANCEL, () => adjustConnection.cancel())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_CHECK, () => adjustConnection.check())
+  ipcMain.handle(IPC_CHANNELS.ADJUST_CONNECTION_DISCONNECT, () => adjustConnection.disconnect())
   let workspaceIcons: Promise<{ finder?: string; terminal?: string }> | undefined
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_APP_ICONS, () => {
     if (process.platform !== 'win32') return {}
@@ -1946,11 +1992,11 @@ export function registerIpc() {
   // capabilities; all version differences are absorbed in main.
 
   ipcMain.handle(IPC_CHANNELS.RUNTIME_OVERVIEW, async (_event, force?: boolean) => {
-    return runtimeSettings.getOverview(force === true)
+    return runtimeSettings().getOverview(force === true)
   })
 
   ipcMain.handle(IPC_CHANNELS.RUNTIME_LIST_MODELS, async () => {
-    return runtimeSettings.listModels()
+    return runtimeSettings().listModels()
   })
 
   // Full static catalog — the Settings model dropdown (credential-independent).
@@ -1960,7 +2006,7 @@ export function registerIpc() {
 
   ipcMain.handle(IPC_CHANNELS.RUNTIME_REFRESH_MODEL_CATALOG, async () => {
     const result = await refreshModelCatalog()
-    if (result.ok) runtimeSettings.invalidate()
+    if (result.ok) runtimeSettings().invalidate()
     return result
   })
 
@@ -1971,25 +2017,25 @@ export function registerIpc() {
       if (typeof selector !== 'string' || (selector !== '' && !isValidModelSelector(selector))) {
         return { ok: false, error: 'invalid model selector' }
       }
-      return runtimeSettings.setDefaultModel(selector)
+      return runtimeSettings().setDefaultModel(selector)
     }
   )
 
   ipcMain.handle(
     IPC_CHANNELS.RUNTIME_SET_DEFAULT_THINKING,
     async (_event, level: unknown) => {
-      // Config enum (auto is legal, off is not) — verified against omp 17.2.12.
+      // OMP config uses auto for its automatic default.
       if (typeof level !== 'string' || (level !== '' && !DEFAULT_LEVELS.includes(level as DefaultThinkingLevel))) {
         return { ok: false, error: 'invalid thinking level' }
       }
-      return runtimeSettings.setDefaultThinking(level as DefaultThinkingLevel | '')
+      return runtimeSettings().setDefaultThinking(level as DefaultThinkingLevel | '')
     }
   )
 
   ipcMain.handle(
     IPC_CHANNELS.RUNTIME_SET_MACHINE_SKILLS,
     async (_event, enabled: unknown) => {
-      return runtimeSettings.setMachineSkills(enabled === true)
+      return runtimeSettings().setMachineSkills(enabled === true)
     }
   )
 
@@ -2007,7 +2053,9 @@ export function registerIpc() {
     async (_event, raw: unknown): Promise<CustomProviderSaveResult> => {
       const spec = sanitizeCustomProviderSpec(raw)
       if (!spec) return { ok: false, error: 'invalid-spec' }
-      return saveCustomProvider(spec)
+      const result = await saveCustomProvider(spec)
+      if (result.ok) runtimeSettings().invalidate()
+      return result
     }
   )
 
@@ -2015,7 +2063,9 @@ export function registerIpc() {
     IPC_CHANNELS.CUSTOM_PROVIDERS_DELETE,
     async (_event, id: unknown): Promise<CustomProviderDeleteResult> => {
       if (typeof id !== 'string' || !PROVIDER_ID_PATTERN.test(id)) return { ok: false }
-      return deleteCustomProvider(id)
+      const result = await deleteCustomProvider(id)
+      if (result.ok) runtimeSettings().invalidate()
+      return result
     }
   )
 
@@ -2039,7 +2089,7 @@ export function registerIpc() {
     loginFlow = flow
     // Fire-and-forget: progress rides the AUTH_LOGIN_STATE channel.
     void flow.start(providerId).finally(() => {
-      runtimeSettings.invalidate()
+      runtimeSettings().invalidate()
       if (loginFlow === flow) loginFlow = null
     })
     return { ok: true }
@@ -2064,7 +2114,7 @@ export function registerIpc() {
       // flow stays available for interactive login (AUTH_START_LOGIN) but is
       // not used here: it can hang on prompt drift and leave the UI stuck.
       const result = await saveProviderKey(providerId, key)
-      if (result.ok) runtimeSettings.invalidate()
+      if (result.ok) runtimeSettings().invalidate()
       return result.ok
         ? { ok: true }
         : { ok: false, error: 'detail' in result ? (result.detail ?? result.error) : result.error }
@@ -2093,7 +2143,7 @@ export function registerIpc() {
     }
     // Clears both the models.yml override and any vault credential.
     const result = await clearProviderKey(providerId)
-    if (result.ok) runtimeSettings.invalidate()
+    if (result.ok) runtimeSettings().invalidate()
     return result
   })
 
@@ -2116,13 +2166,16 @@ export function registerIpc() {
         if (!sender.isDestroyed()) {
           sender.send(IPC_CHANNELS.OMP_INSTALL_STATUS, status)
         }
-      })
+      }, app.getPath('userData'))
       if (success) {
-        invalidateCliCache()
+        if (!sender.isDestroyed()) {
+          sender.send(IPC_CHANNELS.OMP_INSTALL_STATUS, { type: 'installing', stage: 'preparing', message: 'Preparing the OMP runtime…' } satisfies InstallStatus)
+        }
+        refreshRuntimeSelection()
         // The runtime just became visible: link bundled packages now instead
         // of waiting for the next launch.
         try {
-          const preparation = await ensureBundledPackages()
+          const preparation = await ensureBundledPackages(true)
           if (!preparation.ok) console.warn('[bundled-packages] runtime installation preparation incomplete', preparation.failed)
         } catch (error) {
           console.warn('[bundled-packages] runtime installation preparation failed', error)
@@ -2726,6 +2779,15 @@ export function registerIpc() {
   ipcMain.handle(IPC_CHANNELS.PACKAGES_SET_ENABLED, async (event, packageId: unknown, enabled: unknown) => {
     if (typeof enabled !== 'boolean') return { ok: false, log: 'invalid package enabled state' }
     return performPackageRowAction(event, packageId, 'toggle', enabled)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATUS, () => verifyComputerUseStatus())
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_SETUP_PERMISSION, (event, permission: unknown) => {
+    if (permission !== 'accessibility' && permission !== 'screen') throw new Error('Invalid computer use permission')
+    const frame = event.senderFrame
+    if (!frame || !BrowserWindow.fromWebContents(event.sender) || frame !== event.sender.mainFrame ||
+        new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
+    return setupComputerUsePermission(permission)
   })
 
   // Kimi CU is an optional user-installed desktop runtime. Status is
@@ -3622,7 +3684,7 @@ export function registerIpc() {
     return result.canceled ? null : result.filePaths[0]
   })
 
-  ipcMain.handle(IPC_CHANNELS.DIALOG_SELECT_FILE, async (_event, filters?: unknown, asComposerAttachment?: boolean) => {
+  ipcMain.handle(IPC_CHANNELS.DIALOG_SELECT_FILE, async (event, filters?: unknown, asComposerAttachment?: boolean) => {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
       filters: sanitizeDialogFilters(filters)
@@ -3634,6 +3696,7 @@ export function registerIpc() {
       if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext) || /^(avif|heic|heif|svg|bmp|tiff?|ico)$/.test(ext)) {
         return readSelectedImage(selected)
       }
+      await rememberChatMediaSelection(selected, event.sender.id)
     }
     return selected
   })

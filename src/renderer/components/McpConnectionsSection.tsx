@@ -12,28 +12,14 @@ import {
 } from 'lucide-react'
 import type { McpConnectionInfo, McpTestOutcome } from '@shared/connections'
 import { useT } from '../i18n'
+import { isSocialpeta, SOCIALPETA_MCP_PRESET } from '../lib/mcpConnectionDisplay'
 import BrandIcon from './BrandIcon'
 import type { ConnectionOverviewStatus } from './connectionOverviewStatus'
-
-/**
- * Keep the original server identifier so existing tokens and chat tool names
- * still work after moving the connection to its own page.
- */
-export const SOCIALPETA_MCP_PRESET = {
-  name: 'socialpeta_mcp',
-  url: 'https://mcp.socialpeta.com/mcp/',
-  tokenPage: 'https://socialpeta.com/modules/global/user/ai-token'
-} as const
 
 type Mode = 'custom' | 'paste'
 type SectionProps = {
   active?: boolean
   onStatus?: (status: ConnectionOverviewStatus) => void
-}
-
-function isSocialpeta(entry: McpConnectionInfo): boolean {
-  return entry.name === SOCIALPETA_MCP_PRESET.name && entry.transport === 'http'
-    && entry.endpointMasked.replace(/\/$/, '') === SOCIALPETA_MCP_PRESET.url.slice(0, -1)
 }
 
 export function SocialpetaConnectionSection({ active = true, onStatus }: SectionProps) {

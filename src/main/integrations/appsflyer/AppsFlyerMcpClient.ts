@@ -1,6 +1,7 @@
 import Papa from 'papaparse'
 import { proxyFetchFor } from '../tiktok/proxyFetch'
 import { APPSFLYER_MCP_ENDPOINT } from './constants'
+import { ReadOnlyMcpClient } from '../mcp/ReadOnlyMcpClient'
 import type { MmpEventAggregate } from '../../../shared/mmpEvents'
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
@@ -43,59 +44,20 @@ export function eventQueryArguments(q: AppsFlyerEventQuery): Obj {
 
 /** A single authenticated MCP session, restricted to the two known read-only tools. */
 export class AppsFlyerMcpClient {
-  private session?: string
-  private version = '2025-03-26'
-  private nextId = 0
-  private tools = new Map<string, Obj>()
-  constructor(private readonly accessToken: string, private readonly fetcher: Fetcher = fetchProxy, private readonly signal?: AbortSignal) {}
-  private async send(method: string, params: Obj, notification = false): Promise<Obj> {
-    const id = ++this.nextId
-    const headers: Record<string, string> = { authorization: `Bearer ${this.accessToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
-    if (this.session) headers['Mcp-Session-Id'] = this.session
-    if (method !== 'initialize') headers['MCP-Protocol-Version'] = this.version
-    const timeout = AbortSignal.timeout(30_000)
-    const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout
-    let r: Response
-    try { r = await this.fetcher(APPSFLYER_MCP_ENDPOINT, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', ...(notification ? {} : { id }), method, params }), signal, redirect: 'error' }) } catch { throw new Error('appsflyer-network-error') }
-    if (!r.ok) {
-      // The message stays exactly 'appsflyer-authorization-error' / '…-request-error'
-      // (callers match on it); status + a bounded body snippet ride as properties.
-      const base = r.status === 401 || r.status === 403 ? 'appsflyer-authorization-error' : 'appsflyer-request-error'
-      const detail = await r.text().then((t) => t.slice(0, 200)).catch(() => '')
-      const error = new Error(base) as Error & { statusCode?: number; detail?: string }
-      error.statusCode = r.status
-      error.detail = detail
-      throw error
-    }
-    this.session = r.headers.get('mcp-session-id') ?? this.session
-    if (notification) return {}
-    const text = await r.text()
-    if (text.length > 5_000_000) throw new Error('appsflyer-response-too-large')
-    let payload: unknown
-    try { payload = r.headers.get('content-type')?.includes('text/event-stream') ? text.split(/\r?\n\r?\n/).map(e => e.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n')).filter(Boolean).map(x => JSON.parse(x)).find(x => x.id === id) : JSON.parse(text) } catch { throw new Error('appsflyer-invalid-response') }
-    const p = obj(payload)
-    if (!p || p.jsonrpc !== '2.0' || p.id !== id || p.error || !obj(p.result)) throw new Error('appsflyer-invalid-response')
-    return obj(p.result)!
+  private readonly transport: ReadOnlyMcpClient
+
+  constructor(accessToken: string, fetcher: Fetcher = fetchProxy, signal?: AbortSignal) {
+    this.transport = new ReadOnlyMcpClient({
+      id: 'appsflyer',
+      url: APPSFLYER_MCP_ENDPOINT,
+      toolNames: TOOLS,
+      clientName: 'toushou-appsflyer-readings'
+    }, accessToken, fetcher, signal)
   }
-  async initialize(): Promise<void> {
-    const result = await this.send('initialize', { protocolVersion: this.version, capabilities: {}, clientInfo: { name: 'toushou-appsflyer-readings', version: '1.0.0' } })
-    if (typeof result.protocolVersion !== 'string' || !result.protocolVersion) throw new Error('appsflyer-protocol-error')
-    this.version = result.protocolVersion; await this.send('notifications/initialized', {}, true)
-    let cursor: string | undefined; const seen = new Set<string>()
-    for (let i = 0; i < 20; i++) {
-      const p = await this.send('tools/list', cursor ? { cursor } : {})
-      if (!Array.isArray(p.tools)) throw new Error('appsflyer-invalid-tools')
-      for (const v of p.tools) { const t = obj(v); if (t && typeof t.name === 'string' && TOOLS.includes(t.name as AppsFlyerTool)) this.tools.set(t.name, t) }
-      if (!p.nextCursor) return
-      if (typeof p.nextCursor !== 'string' || seen.has(p.nextCursor)) throw new Error('appsflyer-invalid-tools')
-      cursor = p.nextCursor; seen.add(cursor)
-    }
-    throw new Error('appsflyer-tool-limit')
-  }
-  toolDescriptions(): Obj[] { return TOOLS.flatMap(name => { const tool = this.tools.get(name); return tool ? [tool] : [] }) }
+  initialize(): Promise<void> { return this.transport.initialize() }
+  toolDescriptions(): Obj[] { return this.transport.toolDescriptions() }
   private async call(name: AppsFlyerTool, args: Obj): Promise<string> {
-    if (!TOOLS.includes(name) || !this.tools.has(name)) throw new Error('appsflyer-tool-unavailable')
-    const result = await this.send('tools/call', { name, arguments: args })
+    const result = await this.transport.call(name, args)
     if (result.isError) {
       // Keep the tool's own message (bounded): rate-limit vs validation cannot
       // be told apart from the bare code, and the dataset retry policy needs it.

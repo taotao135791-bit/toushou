@@ -116,12 +116,11 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      # OMP 17.2+ dispatches its CLI through Bun; keep this minimum runtime
-      # explicit so a clean macOS runner cannot install `omp` yet fail to run it.
+      # The compatibility gate uses the official OMP 19.3.0 npm launcher.
       - name: Set up Bun for OMP
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.4
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -223,9 +222,8 @@ jobs:
           # `electron-builder` can reuse a host-architecture Electron bundle
           # when electronDist is pinned locally. Check the staged apps, not
           # just their artifact filenames, before publishing either archive.
-          # afterPack adds a shell launcher beside the Mach-O binary. Resolve
-          # the declared entry, then inspect its real binary rather than a
-          # filesystem-order-dependent find result.
+          # The declared entry itself must be native for macOS desktop
+          # permission attribution to follow the app's bundle identity.
           shopt -s nullglob
           for staged in release/mac-arm64 release/mac; do
             apps=("${staged}"/*.app)
@@ -234,15 +232,41 @@ jobs:
             entry="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${app_path}/Contents/Info.plist")"
             app_bin="${app_path}/Contents/MacOS/${entry}"
             test -x "${app_bin}"
-            if [[ -f "${app_bin}.bin" ]]; then app_bin="${app_bin}.bin"; fi
+            native_binaries=()
+            if [[ -f build/pack-computer-use.cjs ]]; then
+              codesign --verify --deep --strict "${app_path}"
+              test -s "${app_path}/Contents/Resources/computer-use-toolkit/extensions/index.ts"
+              cua_tools="${app_path}/Contents/Resources/computer-use"
+              for notice in SOURCES.txt LICENSE.md THIRD_PARTY_NOTICES.md; do
+                test -s "${cua_tools}/${notice}"
+              done
+              native_binaries+=("${cua_tools}/cua-driver" "${cua_tools}/cua-cursor-theme")
+            elif [[ -f "${app_bin}.bin" ]]; then
+              # Recovery can rebuild an immutable tag that predates Computer Use.
+              app_bin="${app_bin}.bin"
+            fi
             test -s "${app_path}/Contents/Resources/session-topic/index.ts"
             test -s "${app_path}/Contents/Resources/mcp-mention/index.ts"
             test -s "${app_path}/Contents/Resources/appsflyer-toolkit/package.json"
             test -s "${app_path}/Contents/Resources/appsflyer-toolkit/extensions/index.ts"
+            test -s "${app_path}/Contents/Resources/adjust-toolkit/extensions/index.ts"
+            test -s "${app_path}/Contents/Resources/chat-media-history/index.ts"
+            media_tools="${app_path}/Contents/Resources/media-tools"
+            test -s "${media_tools}/SOURCES.txt"
+            test -s "${media_tools}/COPYING.LGPLv2.1"
+            test -s "${media_tools}/build-recipe.cjs"
+            source_archives=("${media_tools}"/ffmpeg-*.tar.xz)
+            test "${#source_archives[@]}" -eq 1
+            test -s "${source_archives[0]}"
             case "${staged}" in
-              release/mac-arm64) file "${app_bin}" | grep -Eq 'arm64|arm64e' ;;
-              release/mac) file "${app_bin}" | grep -Eq 'x86_64|x86-64' ;;
+              release/mac-arm64) expected_arch=arm64 ;;
+              release/mac) expected_arch=x86_64 ;;
             esac
+            native_binaries+=("${app_bin}" "${media_tools}/ffmpeg" "${media_tools}/ffprobe")
+            for binary in "${native_binaries[@]}"; do
+              test -x "${binary}"
+              lipo "${binary}" -verify_arch "${expected_arch}"
+            done
           done
 
           blockmaps="$(find release -maxdepth 1 -type f -name '*.blockmap' | wc -l | tr -d '[:space:]')"
@@ -269,6 +293,14 @@ jobs:
           entry="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${apps[0]}/Contents/Info.plist")"
           app_bin="${apps[0]}/Contents/MacOS/${entry}"
           test -x "${app_bin}"
+          "${apps[0]}/Contents/Resources/media-tools/ffmpeg" -version | sed -n '1p'
+          "${apps[0]}/Contents/Resources/media-tools/ffprobe" -version | sed -n '1p'
+          if [[ -f build/pack-computer-use.cjs ]]; then
+            cua_tools="${apps[0]}/Contents/Resources/computer-use"
+            cua_version="$(sed -n '1s/^Cua Driver //p' "${cua_tools}/SOURCES.txt")"
+            test -n "${cua_version}"
+            test "$(DO_NOT_TRACK=1 CUA_DRIVER_RS_UPDATE_CHECK=false "${cua_tools}/cua-driver" --version)" = "cua-driver ${cua_version}"
+          fi
           node tools/release-smoke.cjs "${app_bin}"
 
       - name: Generate SHA-256 checksums
@@ -325,7 +357,7 @@ jobs:
       - name: Set up Bun for OMP
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.4
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -421,6 +453,16 @@ jobs:
           test -s "release/win-unpacked/resources/mcp-mention/index.ts"
           test -s "release/win-unpacked/resources/appsflyer-toolkit/package.json"
           test -s "release/win-unpacked/resources/appsflyer-toolkit/extensions/index.ts"
+          if [[ -f build/pack-computer-use.cjs ]]; then
+            test -s "release/win-unpacked/resources/computer-use-toolkit/extensions/index.ts"
+            cua_tools="release/win-unpacked/resources/computer-use"
+            for file in cua-driver.exe cua-cursor-theme.exe cua-driver-uia.exe SOURCES.txt LICENSE.md THIRD_PARTY_NOTICES.md; do
+              test -s "${cua_tools}/${file}"
+            done
+            cua_version="$(sed -n '1s/^Cua Driver //p' "${cua_tools}/SOURCES.txt")"
+            test -n "${cua_version}"
+            test "$(DO_NOT_TRACK=1 CUA_DRIVER_RS_UPDATE_CHECK=false "${cua_tools}/cua-driver.exe" --version | tr -d '\r')" = "cua-driver ${cua_version}"
+          fi
           node tools/release-smoke.cjs "${app_bin}"
 
       - name: Generate SHA-256 checksums

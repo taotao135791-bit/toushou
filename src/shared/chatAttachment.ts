@@ -3,7 +3,7 @@ const types = {
   docx: ['doc', 'docx', 'odt', 'rtf', 'pages'],
   pptx: ['ppt', 'pptx', 'odp', 'key'],
   pdf: ['pdf'],
-  photo: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'avif', 'tiff', 'bmp'],
+  photo: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'avif', 'tif', 'tiff', 'bmp'],
   video: ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi'],
   audio: ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg'],
   zip: ['zip', '7z', 'rar', 'gz', 'tar'],

@@ -7,6 +7,7 @@ import {
   catalogOrigin,
   listOmpModelCatalog,
   listOmpModelCapabilities,
+  listOmpModelThinking,
   refreshModelCatalog,
   refreshedCatalogFile
 } from '../omp/settings/OmpModelCatalog'
@@ -19,6 +20,24 @@ const CATALOG = {
   'test-prov': {
     'model-a': { id: 'model-a', name: 'Model A', provider: 'test-prov', reasoning: true },
     'test-prov/model-b': { id: 'test-prov/model-b', name: 'Model B' }
+  }
+}
+
+function compact(provider = 'gateway', id = `${provider}/vision`, baseUrl = 'https://gateway.example/v1') {
+  return {
+    version: 1,
+    keys: ['api', 'baseUrl', 'input', 'contextWindow', 'maxTokens', 'reasoning', 'thinking', 'mode', 'efforts', 'kind'],
+    booleanShapes: [[], [5]],
+    nodes: [
+      [0, [0, 'openai-completions', 1, baseUrl], 1, [1]],
+      [1, ['text', 'image']],
+      [1, ['low', 'high']],
+      [0, [7, 'effort', 8, [2]], 0, []],
+      [0, [2, [1], 3, 1_000_000, 4, 384_000, 6, [3]], 0, []],
+      [0, [2, [1], 9, 'image'], 0, []]
+    ],
+    compat: [],
+    providers: [[provider, [0], [[id, [4]], ['render-image', [5]]]]]
   }
 }
 
@@ -47,6 +66,44 @@ describe('layered catalog loading', () => {
     const ids = models.filter((m) => m.provider === 'test-prov').map((m) => m.id)
     expect(ids).toEqual(['model-a', 'model-b'])
     expect(catalogOrigin({ appPath, userDataDir })).toBe('bundled')
+  })
+
+  it('decodes compact model rows and retains provider-level fields and exact chat IDs', async () => {
+    writeBundled(compact())
+    const models = await listOmpModelCatalog(undefined, { appPath, userDataDir })
+    expect(models).toEqual([expect.objectContaining({
+      selector: 'gateway/gateway/vision', id: 'gateway/vision', provider: 'gateway',
+      input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 384_000,
+      reasoning: true, thinking: ['low', 'high'], api: 'openai-completions', baseUrl: 'https://gateway.example/v1'
+    })])
+  })
+
+  it('uses a bundled compact entry ahead of stale refreshed metadata and accepts newer compact catalogs', () => {
+    writeBundled(compact())
+    writeFileSync(refreshedCatalogFile(userDataDir)!, JSON.stringify({ gateway: {
+      old: { id: 'gateway/vision', provider: 'gateway', input: ['text'] },
+      unlisted: { id: 'additional' }
+    } }))
+    expect(catalogOrigin({ appPath, userDataDir })).toBe('bundled')
+    expect(listOmpModelCapabilities({ appPath, userDataDir }).get('gateway/gateway/vision')?.input).toEqual(['text', 'image'])
+    expect(listOmpModelCapabilities({ appPath, userDataDir }).has('gateway/additional')).toBe(true)
+
+    writeFileSync(refreshedCatalogFile(userDataDir)!, JSON.stringify(compact('gateway', 'gateway/vision', 'https://new.example/v1')))
+    expect(catalogOrigin({ appPath, userDataDir })).toBe('refreshed')
+    expect(listOmpModelCapabilities({ appPath, userDataDir }).get('gateway/gateway/vision')?.baseUrl).toBe('https://new.example/v1')
+  })
+
+  it('preserves published DeepSeek Flash limits and default thinking only on the official endpoint', () => {
+    const paths = { appPath, userDataDir }
+    writeBundled(compact('deepseek', 'deepseek-flash', 'https://api.deepseek.com'))
+    expect(listOmpModelCapabilities(paths).get('deepseek/deepseek-flash')).toMatchObject({
+      input: ['text', 'image'], contextWindow: 1_048_576, maxTokens: 393_216, thinking: ['low', 'high', 'max']
+    })
+    expect(listOmpModelThinking(paths).get('deepseek/deepseek-flash')?.defaultLevel).toBe('high')
+    writeBundled(compact('deepseek', 'deepseek-flash'))
+    expect(listOmpModelCapabilities(paths).get('deepseek/deepseek-flash')).toMatchObject({
+      contextWindow: 1_000_000, maxTokens: 384_000, thinking: ['low', 'high']
+    })
   })
 
   it('prefers the refreshed userData copy over the bundled snapshot', async () => {
@@ -131,6 +188,19 @@ describe('refreshModelCatalog', () => {
     const r = await refreshModelCatalog({ userDataDir }, fakeFetch('garbage'))
     expect(r.ok).toBe(false)
     expect(JSON.parse(readFileSync(refreshedCatalogFile(userDataDir)!, 'utf-8'))).toEqual(CATALOG)
+  })
+
+  it('accepts a compact refresh and preserves it if a later compact response is malformed', async () => {
+    const catalog = compact()
+    const original = JSON.stringify(catalog)
+    const file = refreshedCatalogFile(userDataDir)!
+    expect(await refreshModelCatalog({ userDataDir }, fakeFetch(original))).toEqual({ ok: true, providers: 1 })
+    const cycle = { ...catalog, nodes: [...catalog.nodes] }
+    cycle.nodes[1] = [1, [[1]]]
+    for (const invalid of [{ ...catalog, version: 2 }, { ...catalog, nodes: [] }, cycle]) {
+      expect(await refreshModelCatalog({ userDataDir }, fakeFetch(JSON.stringify(invalid)))).toMatchObject({ ok: false })
+      expect(readFileSync(file, 'utf-8')).toBe(original)
+    }
   })
 
   it('rejects a JSON payload that is not a provider catalog', async () => {

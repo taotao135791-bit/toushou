@@ -1,0 +1,12 @@
+{
+  "name": "toushou-adjust-toolkit",
+  "version": "0.1.0",
+  "description": "通过官方 Adjust MCP 只读查询聚合归因报表",
+  "displayName": "Adjust 只读查询",
+  "author": "投手团队",
+  "license": "MIT",
+  "keywords": ["omp-plugin", "pi-package", "adjust", "readonly"],
+  "pi": { "extensions": ["extensions/index.ts"] },
+  "omp": { "extensions": ["extensions/index.ts"] },
+  "files": ["extensions"]
+}

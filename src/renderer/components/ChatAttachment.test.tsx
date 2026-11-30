@@ -48,6 +48,7 @@ it('opens, reveals and saves attachments separately and opens explicit directori
         macMenu: '在 Finder 中显示', windowsMenu: 'Show in File Explorer', windowsDirectoryMenu: 'Open folder in File Explorer',
         onlyAfterChoice: true, keyboardFocus: true, escaped: true, staleContextIgnored: true, rightClickDefaults: [true, true, true]
       },
+      media: { imageOpened: true, imageWrapped: true, videoTile: true, assistantVideoTile: true, overflow: '+1', videoRequested: true, viewerClosed: true },
       calls: [
         ['w', 'test%20report.pdf', 'open', 's'], ['w', 'test%20report.pdf', 'reveal', 's'], ['w', 'test%20report.pdf', 'save', 's'],
         ['https://example.org/report.pdf'], ['folder', 'w', '/synthetic/results', 's'], ['folder', 'w', '/synthetic/results', 's'], ['w', 'report.html', 'reveal', 's'],
@@ -62,14 +63,23 @@ const fixture = `
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { useAppStore } from '../store'
-import { AttachmentCard, AttachmentFolderCard, AttachmentFolderMention, AttachmentMention } from './ChatAttachment'
+import { AttachmentCard, AttachmentFolderCard, AttachmentFolderMention, AttachmentMention, PromptAttachments } from './ChatAttachment'
+import ChatMediaGallery, { chatMediaItem } from './ChatMediaGallery'
 
 const calls = []
+const previews = []
+const image = { mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR4kAAAAASUVORK5CYII=' }
 window.electronAPI = {
   platform: 'darwin',
   chatAttachment: async (...args) => { calls.push(args); return args[1].startsWith('sandbox:') ? 'cancelled' : 'ok' },
   openExternalUrl: async (...args) => { calls.push(args); return { ok: true } },
-  openChatAttachmentFolder: async (...args) => { calls.push(['folder', ...args]); return 'unavailable' }
+  openChatAttachmentFolder: async (...args) => { calls.push(['folder', ...args]); return 'unavailable' },
+  getChatMedia: async (_workspace, target, _session, mode) => {
+    previews.push([target, mode])
+    const isVideo = target.endsWith('.mp4')
+    return { kind: isVideo ? 'video' : 'image', thumbnailUrl: 'data:image/png;base64,' + image.data,
+      ...(!isVideo && { playbackUrl: 'data:image/png;base64,' + image.data }), ...(isVideo && { duration: 51 }) }
+  }
 }
 useAppStore.setState({ language: 'zh', currentWorkspace: { id: 'w' }, currentSessionId: 's' })
 const root = createRoot(document.getElementById('root'))
@@ -82,6 +92,8 @@ flushSync(() => root.render(<>
   <div id="html-mention"><AttachmentMention target="report.html" label="报告" /></div>
   <div id="remote-mention"><AttachmentMention target="https://example.org/report.pdf" /></div>
   <div id="sandbox"><AttachmentCard target="sandbox:/mnt/data/example.pdf" /></div>
+  <div id="user-media"><PromptAttachments text={'Samples\\n@/synthetic/demo.mp4'} images={[image]} /></div>
+  <div id="assistant-media"><ChatMediaGallery items={['frame.png', 'second.png', 'third.png', 'fourth.png', 'clip.mp4'].map(file => chatMediaItem('/synthetic/' + file))} /></div>
 </>))
 const buttons = id => [...document.querySelectorAll('#' + id + ' button')]
 const next = () => new Promise(resolve => setTimeout(resolve, 25))
@@ -134,6 +146,17 @@ window.checkActions = async () => {
   await click(menuItem())
   const staleContextIgnored = calls.length === beforeSessionChange
   const context = { macMenu, windowsMenu, windowsDirectoryMenu, onlyAfterChoice, keyboardFocus, escaped, staleContextIgnored, rightClickDefaults }
-  return { revealLabel, macHint, windowsHint: buttons('local')[1].title, remoteButtons: buttons('remote').length, htmlActions, folderError, directoryCardName, directoryCardPath, cancelledQuietly, context, calls }
+  await click(buttons('user-media')[0])
+  const imageOpened = !!document.querySelector('dialog[open] img')
+  await click(document.querySelector('dialog button[aria-label="Next attachment"]'))
+  const imageWrapped = document.querySelector('dialog [title="demo.mp4"]') !== null
+  await click(document.querySelector('dialog button[aria-label="Close preview"]'))
+  const videoTile = buttons('user-media')[1].dataset.attachmentKind === 'video'
+  const assistantVideoTile = buttons('assistant-media')[3].dataset.attachmentKind === 'video'
+  const overflow = buttons('assistant-media')[2].querySelector('[data-media-overflow]')?.textContent
+  const videoRequested = previews.some(value => value[0] === '/synthetic/demo.mp4' && value[1] === 'open')
+  const viewerClosed = !document.querySelector('dialog[open]')
+  const media = { imageOpened, imageWrapped, videoTile, assistantVideoTile, overflow, videoRequested, viewerClosed }
+  return { revealLabel, macHint, windowsHint: buttons('local')[1].title, remoteButtons: buttons('remote').length, htmlActions, folderError, directoryCardName, directoryCardPath, cancelledQuietly, context, media, calls }
 }
 `

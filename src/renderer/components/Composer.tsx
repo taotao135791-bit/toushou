@@ -23,9 +23,11 @@ import {
   Layers
 } from 'lucide-react'
 import { AttachedImage } from './ChatAttachment'
+import ChatMediaGallery, { chatMediaItem } from './ChatMediaGallery'
 import { base64DecodedBytes, IMAGE_MIME_BY_EXT, isPromptImageMime, MAX_IMAGE_BYTES, MAX_IMAGE_COUNT as MAX_IMAGES, MAX_TOTAL_IMAGE_BYTES } from '@shared/promptImages'
 import { PromptImage, SlashCommand } from '@shared/types'
-import { isMcpMentionName, MCP_MENTION_PREFIX } from '@shared/mcpMentions'
+import type { McpConnectionInfo } from '@shared/connections'
+import { MCP_MENTION_PREFIX } from '@shared/mcpMentions'
 import { QueuedMessage, useAppStore } from '../store'
 import {
   ComposerDraftFile,
@@ -40,6 +42,8 @@ import { filterSlashItems, groupSlashItems, SlashMenuItem } from '../lib/slashCo
 import { useGitInfo } from '../lib/useGitInfo'
 import { basename } from '../lib/path'
 import { showNotice } from '../lib/notice'
+import { displayMcpConnection, listInvokableMcpConnections } from '../lib/mcpConnectionDisplay'
+import BrandIcon from './BrandIcon'
 import ModelThinkingPicker from './ModelThinkingPicker'
 import PermissionPicker from './PermissionPicker'
 import UsageMonitor, { ContextReadout } from './UsageMonitor'
@@ -238,7 +242,7 @@ export default memo(function Composer({
   const dragDepth = useRef(0)
   const [workspaceFiles, setWorkspaceFiles] = useState<{ id: string; files: string[] } | null>(null)
   const filesLoadedAt = useRef<{ id: string; time: number } | null>(null)
-  const [mcpNames, setMcpNames] = useState<string[]>([])
+  const [mcpConnections, setMcpConnections] = useState<McpConnectionInfo[]>([])
   const [mcpStatus, setMcpStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const mentionMenuId = useId()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -489,17 +493,12 @@ export default memo(function Composer({
 
   useEffect(() => {
     if (!atOpen) return
-    if (!window.electronAPI.mcpList) {
-      setMcpNames([])
-      setMcpStatus('ready')
-      return
-    }
     let cancelled = false
-    setMcpNames([])
+    setMcpConnections([])
     setMcpStatus('loading')
-    window.electronAPI.mcpList().then((connections) => {
+    listInvokableMcpConnections().then((connections) => {
       if (cancelled) return
-      setMcpNames(connections.filter(({ enabled, name }) => enabled && isMcpMentionName(name)).map(({ name }) => name))
+      setMcpConnections(connections)
       setMcpStatus('ready')
     }).catch(() => {
       if (!cancelled) setMcpStatus('error')
@@ -510,8 +509,10 @@ export default memo(function Composer({
   const mcpItems = useMemo(() => {
     if (!atOpen) return []
     const query = mcpOnly ? atQuery.slice(MCP_MENTION_PREFIX.length) : atQuery
-    return mcpNames.filter(name => name.toLowerCase().includes(query)).slice(0, MAX_MCP_ITEMS)
-  }, [atOpen, atQuery, mcpNames, mcpOnly])
+    return mcpConnections.map(entry => ({ name: entry.name, ...displayMcpConnection(entry, t) }))
+      .filter(({ name, label }) => name.toLowerCase().includes(query) || label.toLowerCase().includes(query))
+      .slice(0, MAX_MCP_ITEMS)
+  }, [atOpen, atQuery, mcpConnections, mcpOnly, t])
 
   const fileItems = useMemo(() => {
     if (!wantFiles || !projectFiles) return []
@@ -595,7 +596,7 @@ export default memo(function Composer({
       replaceRange(at.start, caret, `@${fileItems[index - mcpItems.length]} `)
       return
     }
-    const edit = planInvocation(text, at.start, caret, { kind: 'mcp', name: mcpItems[index] })
+    const edit = planInvocation(text, at.start, caret, { kind: 'mcp', name: mcpItems[index].name })
     if (!edit) {
       setAtDismissed(true)
       showNotice('composer.invoke.commandMcpConflict')
@@ -694,17 +695,43 @@ export default memo(function Composer({
    * Paths resolve through the main process; virtual files that carry no
    * filesystem path keep their display name. Dedupe is by resolved path.
    */
+  const stageFileAttachments = (resolved: DroppedAttachment[], sessionIdAtAction: string | null) => {
+    if (resolved.length === 0 || useAppStore.getState().currentSessionId !== sessionIdAtAction) return
+    setPendingFiles((prev) => {
+      const next = [...prev]
+      let skipped = 0
+      for (const attachment of resolved) {
+        if (next.some(item => item.path === attachment.path)) continue
+        if (next.length >= MAX_FILE_ITEMS) skipped += 1
+        else next.push(attachment)
+      }
+      if (skipped > 0) showNotice('composer.tooManyFiles')
+      if (next.length === prev.length) return prev
+      const state = useAppStore.getState()
+      const session = state.sessions.find(item => item.id === sessionIdAtAction)
+      const latest = state.composerDrafts[session ? sessionComposerDraftKey(session) : NEW_CHAT_DRAFT_KEY]
+      setComposerDraft(sessionIdAtAction ?? NEW_CHAT_DRAFT_KEY, {
+        text: latest?.text ?? text, images: latest?.images ?? toPromptImages(images), files: toDraftFiles(next)
+      })
+      return next
+    })
+  }
+
   const stageDroppedFiles = (dropped: DroppedEntry[]) => {
     const sessionIdAtAction = currentSessionId
-    const textAtAction = text
-    const imagesAtAction = images
+    const grants: Promise<void>[] = []
     const resolved: DroppedAttachment[] = []
     for (const entry of dropped) {
       let path = entry.name
       if (entry.file) {
         try {
           const resolvedPath = window.electronAPI.getPathForFile(entry.file)
-          if (resolvedPath) path = resolvedPath
+          if (resolvedPath) {
+            path = resolvedPath
+            if (!entry.isDirectory && chatMediaItem(path) && grants.length < MAX_FILE_ITEMS && window.electronAPI.grantDroppedChatMedia) {
+              grants.push(window.electronAPI.grantDroppedChatMedia(entry.file).catch(() => {}))
+            }
+          }
         } catch {
           // Virtual files (dragged out of another app) carry no filesystem path.
         }
@@ -719,26 +746,8 @@ export default memo(function Composer({
         kind: attachmentKind(entry.isDirectory, name)
       })
     }
-    if (resolved.length === 0) return
-    // A box-selected pile of 200 files is almost never intentional; the
-    // message would carry 200 @path lines. Cap the total and say so.
-    setPendingFiles((prev) => {
-      const next = [...prev]
-      let added = false
-      let skipped = 0
-      for (const att of resolved) {
-        if (next.some((p) => p.path === att.path)) continue
-        if (next.length >= MAX_FILE_ITEMS) {
-          skipped += 1
-          continue
-        }
-        next.push(att)
-        added = true
-      }
-      if (skipped > 0) showNotice('composer.tooManyFiles')
-      if (added) writeDraft(sessionIdAtAction, textAtAction, imagesAtAction, next)
-      return next
-    })
+    if (grants.length) void Promise.all(grants).then(() => stageFileAttachments(resolved, sessionIdAtAction))
+    else stageFileAttachments(resolved, sessionIdAtAction)
   }
 
   /**
@@ -835,6 +844,10 @@ export default memo(function Composer({
     if (typeof filePath !== 'string') {
       if (filePath.ok) addImage(filePath.data, filePath.mimeType)
       else setImageError(filePath.error)
+      return
+    }
+    if (chatMediaItem(filePath)) {
+      stageFileAttachments([{ id: crypto.randomUUID(), path: filePath, name: basename(filePath), isDirectory: false, kind: 'file' }], sessionIdAtAction)
       return
     }
     const rel =
@@ -1201,7 +1214,7 @@ export default memo(function Composer({
               <div className="px-2.5 pb-1 pt-2 text-[10px] font-medium uppercase tracking-[0.08em] text-cream-faint">
                 {t('composer.atMcpTitle')}
               </div>
-              {mcpItems.map((name, i) => (
+              {mcpItems.map(({ name, label, brand }, i) => (
                 <button
                   key={name}
                   id={`${mentionMenuId}-${i}`}
@@ -1216,8 +1229,8 @@ export default memo(function Composer({
                     i === activeMentionIndex ? 'bg-overlay-strong' : ''
                   }`}
                 >
-                  <Plug size={13} className="shrink-0 text-accent" />
-                  <span className="min-w-0 truncate text-[12px] text-cream">{name}</span>
+                  {brand ? <BrandIcon brand={brand} size={14} /> : <Plug size={13} className="shrink-0 text-accent" />}
+                  <span className="min-w-0 truncate text-[12px] text-cream">{label}</span>
                 </button>
               ))}
               {mcpItems.length === 0 && (
@@ -1353,13 +1366,15 @@ export default memo(function Composer({
                   </button>
                 </div>
               ))}
-              {pendingFiles.map((file) => (
+              {pendingFiles.map((file) => {
+                const media = file.isDirectory ? undefined : chatMediaItem(file.path, file.name)
+                return (
                 <div
                   key={file.id}
                   title={file.path}
                   className="flex h-14 min-w-0 items-center gap-2 rounded-[10px] border border-line bg-ink-900 py-1 pl-2.5 pr-1"
                 >
-                  {file.kind === 'folder' ? (
+                  {media ? <ChatMediaGallery compact draft items={[media]} /> : file.kind === 'folder' ? (
                     <Folder size={16} className="shrink-0 text-accent" />
                   ) : file.kind === 'archive' ? (
                     <FileArchive size={16} className="shrink-0 text-cream-faint" />
@@ -1384,7 +1399,8 @@ export default memo(function Composer({
                     <X size={12} />
                   </button>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
           {imageError && (

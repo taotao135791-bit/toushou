@@ -39,6 +39,14 @@ export const IPC_CHANNELS = {
   /** Open a granted workspace in Finder/Terminal/VS Code; grant id in, real path resolved in Main. */
   CHAT_ATTACHMENT: 'chat:attachment',
   CHAT_ATTACHMENT_FOLDER: 'chat:attachment-folder',
+  CHAT_MEDIA_PREVIEW: 'chat:media-preview',
+  CHAT_MEDIA_CONVERT: 'chat:media-convert',
+  CHAT_MEDIA_GRANT_DROPPED_FILE: 'chat:media-grant-dropped-file',
+  ADJUST_CONNECTION_STATUS: 'adjust:connection-status',
+  ADJUST_CONNECTION_CONNECT: 'adjust:connection-connect',
+  ADJUST_CONNECTION_CANCEL: 'adjust:connection-cancel',
+  ADJUST_CONNECTION_CHECK: 'adjust:connection-check',
+  ADJUST_CONNECTION_DISCONNECT: 'adjust:connection-disconnect',
   WORKSPACE_APP_ICONS: 'workspace:app-icons',
   OPEN_WORKSPACE_IN: 'workspace:open-in',
   PACKAGES_LIST: 'packages:list',
@@ -55,6 +63,8 @@ export const IPC_CHANNELS = {
   PACKAGES_UPDATE: 'packages:update',
   PACKAGES_SET_ENABLED: 'packages:set-enabled',
   /** Read-only health/configuration state for the user-installed Kimi CU runtime. */
+  COMPUTER_USE_STATUS: 'computer-use:status',
+  COMPUTER_USE_SETUP_PERMISSION: 'computer-use:setup-permission',
   KIMI_CU_STATUS: 'kimi-cu:status',
   /** Explicitly add/remove OMP GUI's managed Kimi CU MCP registration. */
   KIMI_CU_SET_ENABLED: 'kimi-cu:set-enabled',

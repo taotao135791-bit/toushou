@@ -2,7 +2,7 @@ import { createServer, IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { abortBoardBuild, afPresetPlaceholder, beginBoardBuild, buildStatus, checkFrozenBoardBuild, commitBoardBuild, getBoardBuildSession, getBoardBuildTurnId, hasBoardBuildAfPreset, hasBoardBuildTurn, recordBoardBuildSourceEvidence, registerBoardBuildAfPreset, requestBoardEditTargets, withCurrentBoardBuild, type AfPresetScope, type BoardTargetUiEvent } from './boardBuilds'
-import { validateWidgetDateScope } from '../shared/boardWindows'
+import { isBoardDate, validateWidgetDateScope } from '../shared/boardWindows'
 import { readBoardMetaAccounts, refreshBoard } from './boardRefresh'
 import { boardBuildRoot } from './boardBuildStorage'
 import { boardWidgetDatasetBindings } from '../shared/boardDataWidgets'
@@ -21,6 +21,10 @@ import { pruneHtmlBoardsForBoard } from './htmlBoards'
 import { listDatasets, listDatasetsStrict } from './boardDatasets'
 import { isAppsFlyerBuiltInEvent } from './integrations/appsflyer/AppsFlyerMcpClient'
 import type { AfQuerySpec } from './integrations/appsflyer/appsflyerDataset'
+import { readCodexMetaSpend } from './integrations/meta/CodexMetaSpendReader'
+import { normalizeMetaAccountId, parseMetaAccountScope, readCodexMetaAccounts, type MetaAccountScope } from './integrations/meta/CodexMetaAccounts'
+import { parseMetaReportQuery, readCodexMetaReport, type MetaReportQuery } from './integrations/meta/CodexMetaReporting'
+import { withCodexMetaReadAccess } from './integrations/meta/CodexMetaConnection'
 import {
   BOARD_LIMITS,
   WIDGET_DEFAULT_SIZES,
@@ -47,8 +51,7 @@ import type { BoardRefreshResult } from '../shared/boardRefresh'
  * toushou_boards_* tools and calls back into Main over this server. Boards are
  * the app's LOCAL canvas — the agent may list, inspect, create and reshape
  * them directly (the user asked for zero-friction board operations with a
- * done-report), while the ad platforms themselves stay strictly read-only:
- * nothing here ever reaches TikTok/FB/Google.
+ * done-report), while access to ad platforms stays strictly read-only.
  *
  * Every write re-validates the whole board through saveBoard's strict
  * validator, so an out-of-domain widget config is rejected atomically.
@@ -67,7 +70,7 @@ const BOARD_TEXT: Record<string, string> = {
   'boards.preset.meta.dailySpend': '每日消耗趋势',
   'boards.preset.meta.accountSpend': '分账户消耗',
   'boards.preset.meta.source': '数据来源与范围',
-  'boards.preset.meta.sourceBody': '来源：Pipeboard Meta Ads MCP。在 Meta 读数模块加载并选择已授权账户，刷新和总控日期切换会读取每日明细，联动指标卡与趋势图。缺失指标不补零；未返回的账户时区标为待确认。',
+  'boards.preset.meta.sourceBody': '来源：Meta 官方 Ads MCP。在 Meta 读数模块加载并选择已授权账户，刷新和总控日期切换会读取每日明细，联动指标卡与趋势图。缺失指标不补零；未返回的账户时区标为待确认。',
   'boards.widget.clock': '时钟',
   'boards.widget.note': '便签',
   'boards.widget.todo': '待办清单',
@@ -163,6 +166,9 @@ export type BoardsBridgeRequest = (
   | { action: 'board_build_abort' }
   | { action: 'board_refresh'; boardId?: unknown }
   | { action: 'board_meta_accounts' }
+  | { action: 'meta_read_daily_spend'; accountId: string; date: string }
+  | { action: 'meta_list_accounts'; scope: MetaAccountScope }
+  | { action: 'meta_read_report'; query: MetaReportQuery }
   | { action: 'boards_list' }
   | { action: 'board_get'; boardId?: unknown; name?: unknown }
   | { action: 'board_check'; boardId?: unknown; name?: unknown; mode?: unknown; required?: unknown; daily?: unknown; granularity?: unknown; dimensions?: unknown }
@@ -263,6 +269,7 @@ function movedWidgetsOverlap(widgets: BoardWidget[], movedIds: Set<string>): boo
 
 export function parseBoardsBridgeRequest(raw: unknown): BoardsBridgeRequest | null {
   const parsed = parseBoardsBridgeAction(raw)
+  if (parsed?.action === 'meta_read_daily_spend' || parsed?.action === 'meta_list_accounts' || parsed?.action === 'meta_read_report') return parsed
   return parsed && raw && typeof raw === 'object' ? { ...parsed, buildId: (raw as Record<string, unknown>).buildId } : null
 }
 function parseBoardsBridgeAction(raw: unknown): BoardsBridgeRequest | null {
@@ -281,6 +288,22 @@ function parseBoardsBridgeAction(raw: unknown): BoardsBridgeRequest | null {
       return { action: 'board_refresh', boardId: value.boardId }
     case 'board_meta_accounts':
       return { action: 'board_meta_accounts' }
+    case 'meta_read_daily_spend': {
+      if (Object.keys(value).some(key => !['action', 'accountId', 'date'].includes(key))) return null
+      const { accountId, date } = value
+      const canonicalId = normalizeMetaAccountId(accountId)
+      if (!canonicalId || !isBoardDate(date)) return null
+      return { action: value.action, accountId: canonicalId, date }
+    }
+    case 'meta_list_accounts': {
+      if (Object.keys(value).some(key => !['action', 'product', 'search', 'platforms'].includes(key))) return null
+      const scope = parseMetaAccountScope(value)
+      return scope ? { action: value.action, scope } : null
+    }
+    case 'meta_read_report': {
+      const query = parseMetaReportQuery(value)
+      return query ? { action: value.action, query } : null
+    }
     case 'boards_list':
       return { action: 'boards_list' }
     case 'board_get':
@@ -550,6 +573,19 @@ export async function authorizeAndDispatch(
   const access = getAccess(sessionId)
   if (!access) return { ok: false, error: 'no-session' }
   if (signal?.aborted) return { ok: false, error: 'permission-denied' }
+  if (tool.action === 'meta_read_daily_spend' || tool.action === 'meta_list_accounts' || tool.action === 'meta_read_report') {
+    if (access.remoteReadonly) return { ok: false, error: 'permission-denied' }
+    const result = await withCodexMetaReadAccess(async readSignal => {
+      if (tool.action === 'meta_read_daily_spend') return readCodexMetaSpend({ accountId: tool.accountId, date: tool.date }, { signal: readSignal })
+      if (tool.action === 'meta_list_accounts') return readCodexMetaAccounts(tool.scope, tool.scope.product ? listBoards() : [], { signal: readSignal })
+      return readCodexMetaReport(tool.query, tool.query.product ? listBoards() : [], { signal: readSignal })
+    }, signal)
+    const current = getAccess(sessionId)
+    if (signal?.aborted || !current || current.remoteReadonly || current.cwd !== access.cwd) return { ok: false, error: 'permission-denied' }
+    if (!result) return { ok: false, error: 'connection_unavailable' }
+    if (result.status === 'error') return { ok: false, error: result.code }
+    return { ok: result.status === 'ok' || result.status === 'partial' || result.status === 'no_data', ...result }
+  }
   const turnId = getBoardBuildTurnId(sessionId)
   const write = !['boards_list', 'board_get', 'board_check', 'board_meta_accounts', 'board_build_status', 'board_build_preflight', 'board_edit_targets', 'af_query_plan'].includes(tool.action) && !(tool.action === 'board_customize' && tool.preview !== false)
   if ((write || tool.action === 'board_edit_targets') && (access.remoteReadonly || !['full', 'no-bash', 'ask'].includes(access.mode))) return { ok: false, error: 'permission-denied' }
@@ -612,7 +648,13 @@ export async function authorizeAndDispatch(
     if (result.ok === true && typeof tool.buildId === 'string') omp?.finishBoardBuildThinking(sessionId, tool.buildId)
     return result
   }
-  if (tool.action === 'board_meta_accounts') return { ...(await readBoardMetaAccounts()) }
+  if (tool.action === 'board_meta_accounts') {
+    if (access.remoteReadonly) return { ok: false, error: 'permission-denied' }
+    const result = await readBoardMetaAccounts()
+    const current = getAccess(sessionId)
+    if (signal?.aborted || !current || current.remoteReadonly || current.cwd !== access.cwd) return { ok: false, error: 'permission-denied' }
+    return { ...result }
+  }
   const boardRead = tool.action === 'boards_list' || tool.action === 'board_get' || tool.action === 'board_check'
   if (boardRead && tool.buildId === undefined) return dispatch(tool, access.cwd)
   if (boardRead && !state?.buildId) return { ok: false, error: 'board-build-conflict' }
@@ -807,6 +849,7 @@ export function afPullResultDatasetIds(result: Record<string, unknown>): string[
 }
 
 export async function dispatch(tool: BoardsBridgeRequest, workspaceRoot?: string, stillAuthorized?: () => boolean): Promise<Record<string, unknown>> {
+  if (tool.action === 'meta_read_daily_spend' || tool.action === 'meta_list_accounts' || tool.action === 'meta_read_report') return { ok: false, error: 'session-required' }
   if (tool.action === 'board_edit_targets' || tool.action === 'board_build_begin' || tool.action === 'board_build_status' || tool.action === 'board_build_preflight' || tool.action === 'board_build_commit' || tool.action === 'board_build_abort' || tool.action === 'board_refresh' || tool.action === 'board_meta_accounts') return { ok: false, error: 'session-required' }
   if (tool.action === 'boards_list') {
     return {

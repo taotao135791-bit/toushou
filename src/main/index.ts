@@ -5,12 +5,15 @@ import { readdirSync, unlinkSync } from 'node:fs'
 import { getStore, setStore, applyFirstRunDefaults } from './store'
 import { ensureBundledPackages } from './bundledPackages'
 import { initBrowserUseBridge } from './browserUse'
+import { initComputerUseBridge, shutdownComputerUse } from './computerUseBridge'
 import { initializeAppsFlyerToolBridge, ensureAppsFlyerFreshToken } from './appsflyerConnection'
 import { registerIpc, shutdownSessionsForQuit, tiktokAdsConnectionManager } from './ipc'
 import { pruneOrphanedHtmlBoards } from './htmlBoards'
 import { cancelOwnerHtmlBoardAiEdits } from './htmlBoardAi'
 import { syncMachineSkills } from './piSettings'
 import { detectCli, getSession, getSessionBridgeAccess, readSessionInstruction } from './omp'
+import { configureManagedOmpPath } from './omp/OmpCapabilities'
+import { managedOmpPath } from './installer'
 import { initUpdater } from './updater'
 import { initSessionTopicBridge } from './sessionTopicBridge'
 import { installNavigationGuards } from './navigation'
@@ -28,10 +31,13 @@ import { tiktokReportService } from './integrations/tiktok/TikTokRefreshService'
 import { tokenKeepAlive } from './tokenKeepAlive'
 import { installFileLogging } from './lib/logger'
 import { applyWindowTheme, themeBackgroundColor, setThemeSourceMode } from './windowTheme'
+import { registerChatMediaProtocol, registerChatMediaScheme } from './chatMediaPreview'
+import { initAdjustBridge } from './integrations/adjust/adjustBridge'
 
 // File logging must be the first thing main does: it captures the console
 // output of the startup sequence below into userData/logs/main.log.
 installFileLogging()
+registerChatMediaScheme()
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 
@@ -181,6 +187,8 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  configureManagedOmpPath(managedOmpPath(app.getPath('userData')))
+  registerChatMediaProtocol()
   console.info(`[app] starting TouShou ${app.getVersion()} (${process.platform}, electron ${process.versions.electron})`)
   try {
     if (!pruneOrphanedHtmlBoards().ok) console.warn('[boards] HTML cleanup needs retry from the boards page')
@@ -205,6 +213,11 @@ app.whenReady().then(async () => {
     console.warn('[browser-use] bridge unavailable', error)
   }
   try {
+    await initComputerUseBridge()
+  } catch {
+    console.warn('[computer-use] bridge unavailable')
+  }
+  try {
     await initFeishuBridge()
   } catch (error) {
     console.warn('[feishu] tool bridge unavailable', error)
@@ -217,6 +230,11 @@ app.whenReady().then(async () => {
   // Only the local listener is awaited. Slow authorization restoration stays
   // in the background; first-session reads wait for it at the trusted bridge.
   await initializeAppsFlyerToolBridge()
+  try {
+    await initAdjustBridge()
+  } catch {
+    console.warn('[adjust] tool bridge unavailable')
+  }
   try {
     await initTasksBridge()
     await initTiktokBridge()
@@ -297,6 +315,7 @@ app.on('before-quit', (event) => {
     return
   }
   quitDraftFlushReady = false
+  shutdownComputerUse()
   dingTalkConnectionManager.shutdown()
   for (const window of windows) cancelOwnerHtmlBoardAiEdits(window.webContents.id)
   shutdownSessionsForQuit()

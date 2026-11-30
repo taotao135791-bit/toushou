@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import type { spawnCommand } from '../command'
+import { OMP_TARGET_VERSION } from '../../shared/ompRuntime'
 import {
+  configureManagedOmpPath,
+  detectCli,
   executableCandidateNames,
   executableSearchDirs,
   findExecutableInDirs,
@@ -28,10 +31,33 @@ function writeCandidate(dir: string, name: string): string {
 }
 
 afterEach(() => {
+  configureManagedOmpPath(null)
+  vi.unstubAllEnvs()
   while (tempRoots.length > 0) {
     const dir = tempRoots.pop()
     if (dir) rmSync(dir, { recursive: true, force: true })
   }
+})
+
+describe('managed OMP selection', () => {
+  it('agrees with the runtime compatibility gate version', () => {
+    expect(readFileSync(new URL('../../../.omp-compat-version', import.meta.url), 'utf8').trim()).toBe(OMP_TARGET_VERSION)
+  })
+
+  it('falls back to the existing CLI until the managed runtime is installed', () => {
+    const filename = process.platform === 'win32' ? 'omp.exe' : 'omp'
+    const external = tempDir()
+    const existingCli = writeCandidate(external, filename)
+    const managed = tempDir()
+    const managedCli = path.join(managed, filename)
+    vi.stubEnv('PATH', external)
+    configureManagedOmpPath(managedCli)
+    expect(detectCli().path).toBe(existingCli)
+
+    writeCandidate(managed, filename)
+    configureManagedOmpPath(managedCli)
+    expect(detectCli().path).toBe(managedCli)
+  })
 })
 
 describe('executableCandidateNames', () => {

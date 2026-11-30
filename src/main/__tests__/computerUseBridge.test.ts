@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { WebContents } from 'electron'
+
+const mocks = vi.hoisted(() => ({
+  getStatus: vi.fn(),
+  verifyStatus: vi.fn(),
+  accessibility: vi.fn(),
+  screen: vi.fn(),
+  openExternal: vi.fn(),
+  initialize: vi.fn(),
+  driverCall: vi.fn(),
+  session: { cwd: '/fixture' }
+}))
+vi.mock('electron', () => ({
+  shell: { openExternal: mocks.openExternal },
+  systemPreferences: { isTrustedAccessibilityClient: mocks.accessibility, getMediaAccessStatus: mocks.screen }
+}))
+vi.mock('../computerUse/driver', () => ({
+  computerUseBinary: () => '/fixture/driver',
+  getComputerUseStatus: mocks.getStatus,
+  verifyComputerUseStatus: mocks.verifyStatus,
+  ComputerUseDriver: class {
+    initialize = mocks.initialize
+    call = mocks.driverCall
+    close() {}
+  }
+}))
+vi.mock('../omp', () => ({
+  getSession: () => mocks.session,
+  getSessionBridgeAccess: () => ({ cwd: '/fixture', mode: 'full', remoteReadonly: false })
+}))
+
+import { beginComputerUseTurn, computerUseEnv, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
+import { inspectChromePage, isStableChromePage, validateChromeUrl } from '../computerUse/browserTarget'
+
+const windowId = 'a'.repeat(32)
+const snapshotId = 'b'.repeat(32)
+const target = { windowId, snapshotId }
+
+describe('computer use system permissions', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  beforeEach(() => {
+    vi.resetAllMocks()
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+  })
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform)
+  })
+
+  it('requests Accessibility only through explicit setup and returns the verified status', async () => {
+    mocks.getStatus.mockReturnValue({ readiness: 'permission-required' })
+    mocks.accessibility.mockReturnValue(false)
+    mocks.verifyStatus.mockResolvedValue({ readiness: 'screen-permission-required' })
+
+    await expect(setupComputerUsePermission('accessibility')).resolves.toEqual({ readiness: 'screen-permission-required' })
+
+    expect(mocks.accessibility.mock.calls).toEqual([[true]])
+    expect(mocks.openExternal.mock.calls).toEqual([['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']])
+    expect(mocks.verifyStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens Screen Recording settings without requesting Accessibility', async () => {
+    mocks.getStatus.mockReturnValue({ readiness: 'permission-required' })
+    mocks.screen.mockReturnValue('denied')
+    mocks.verifyStatus.mockResolvedValue({ readiness: 'permission-required' })
+
+    await setupComputerUsePermission('screen')
+    expect(mocks.openExternal.mock.calls).toEqual([['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture']])
+    expect(mocks.accessibility).not.toHaveBeenCalled()
+
+    mocks.openExternal.mockClear()
+    mocks.getStatus.mockReturnValue({ readiness: 'ready' })
+    mocks.screen.mockReturnValue('granted')
+    await setupComputerUsePermission('screen')
+    await setupComputerUsePermission('accessibility')
+    expect(mocks.openExternal).not.toHaveBeenCalled()
+    expect(mocks.accessibility).not.toHaveBeenCalled()
+  })
+
+  it('returns silent permission errors in chat and keeps AX reads available without screen access', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-permission-fixture'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+    const request = async (body: object) => (await fetch(endpoint, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    })).json()
+    try {
+      mocks.getStatus.mockReturnValue({ readiness: 'permission-required' })
+      await expect(request({ action: 'list' })).resolves.toMatchObject({
+        ok: false, error: 'accessibility-required', hint: expect.stringContaining('插件 → 电脑控制')
+      })
+      expect(mocks.initialize).not.toHaveBeenCalled()
+
+      mocks.getStatus.mockReturnValue({ readiness: 'screen-permission-required' })
+      mocks.driverCall.mockResolvedValueOnce({
+        structuredContent: { windows: [{ pid: 1_000_000_000, window_id: 80, app_name: 'Fixture', title: 'Fixture window' }] }
+      }).mockResolvedValueOnce({
+        structuredContent: { elements: [{ role: 'AXButton', label: 'Fixture button', element_token: 's00000001:4' }] }
+      })
+      const listed = await request({ action: 'list' })
+      expect(listed.ok).toBe(true)
+      const windowId = listed.windows[0].windowId
+      await expect(request({ action: 'inspect', windowId, screenshot: true })).resolves.toMatchObject({
+        ok: true, snapshotId: expect.any(String),
+        elements: [{ label: 'Fixture button', ref: 1, role: 'AXButton', value: '' }],
+        screenshotUnavailable: expect.stringContaining('插件 → 电脑控制')
+      })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('get_window_state',
+        expect.objectContaining({ include_accessibility_tree: true, include_screenshot: false }), expect.any(AbortSignal))
+      expect(mocks.driverCall).toHaveBeenCalledTimes(2)
+      expect(mocks.openExternal).not.toHaveBeenCalled()
+      expect(mocks.accessibility).not.toHaveBeenCalled()
+      expect(mocks.screen).not.toHaveBeenCalled()
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+})
+
+describe('computer use bridge input', () => {
+  it('accepts window-scoped operations with refs and exact snapshot ids', () => {
+    const click = { action: 'click', ...target, ref: 120 }
+    expect(parseComputerUseRequest(click)).toEqual(click)
+    expect(parseComputerUseRequest({ action: 'inspect', windowId, screenshot: true, path: '/tmp/ignored' }))
+      .toEqual({ action: 'inspect', windowId, screenshot: true })
+    expect(parseComputerUseRequest({ action: 'type', ...target, text: '中文\nText' }))
+      .toEqual({ action: 'type', ...target, text: '中文\nText' })
+  })
+
+  it('rejects raw window ids, arbitrary commands and stale or ambiguous targets', () => {
+    const cases = [
+      { action: 'inspect', windowId: '42', screenshot: true },
+      { action: 'launch', application: 'Terminal' },
+      { action: 'click', windowId, ref: 1 },
+      { action: 'click', ...target, ref: 1, x: 50, y: 80 },
+      { action: 'click', ...target, x: -1, y: 20 },
+      { action: 'key', ...target, key: 'Command+Space' },
+      { action: 'type', ...target, text: 'bad\u0000input' },
+      { action: 'scroll', ...target, direction: 'down', amount: 999 }
+    ]
+    for (const input of cases) expect(parseComputerUseRequest(input)).toBeNull()
+  })
+})
+
+describe('external Chrome read scope', () => {
+  const url = 'https://ads.google.com/aw/overview'
+  const address = { role: 'AXTextField', label: '地址和搜索栏', value: 'ads.google.com/aw/overview', element_index: 3 }
+  const content = {
+    role: 'AXLink', label: '示例账户', url: 'https://ads.google.com/aw/overview?ocid=123', in_web_content: true
+  }
+  const state = {
+    pid: 10,
+    window_id: 14,
+    window_title: 'Google Ads',
+    elements: [
+      address,
+      content,
+      { role: 'AXLink', label: '帮助', url: 'https://support.google.com/google-ads', in_web_content: true },
+      { role: 'AXTextField', label: '搜索', value: 'edited text', in_web_content: true },
+      { role: 'AXButton', label: '浏览器工具栏' }
+    ],
+    observations: [{ role: 'AXStaticText', label: '昨日消耗', value: '$100', in_web_content: true }]
+  }
+  it('uses the public URL from native Chrome and narrows observations to web page content', () => {
+    expect(parseComputerUseRequest({ action: 'open-chrome', url })).toEqual({ action: 'open-chrome', url })
+    expect(inspectChromePage(state)).toEqual({
+      url: new URL(url),
+      addressIndex: 3,
+      controls: [],
+      elements: [
+        { role: 'AXStaticText', label: '昨日消耗', value: '$100' },
+        { role: 'AXLink', label: '示例账户', href: content.url },
+        { role: 'AXLink', label: '帮助' }
+      ]
+    })
+  })
+  it('projects scoped actionable controls and navigation without exposing edited values', () => {
+    const button = { role: 'AXButton', in_web_content: true, actions: ['AXPress'], element_token: 's00000001:3' }
+    const page = inspectChromePage({ ...state,
+      observations: [...state.observations, { role: 'AXStaticText', parent_index: 6, label: 'fixture-edited-value', in_web_content: true }],
+      elements: [address,
+      { ...button, label: 'Save changes', actions: ['AXPress', 'AXShowMenu'] },
+      { ...button, role: 'AXDisclosureTriangle', label: 'Browse metrics', element_token: 's00000001:4' },
+      { ...button, role: 'AXLink', label: 'View chart', element_token: 's00000001:5', url: 'https://ads.google.com/aw/reports' },
+      { ...button, role: 'AXTextField', title: 'Current query: fixture-edited-value', placeholder: 'Search report',
+        label: 'fixture-edited-value', value: 'fixture-edited-value', actions: [], element_index: 6, element_token: 's00000001:6' },
+      { ...button, role: 'AXTextArea', label: 'fixture-edited-value', value: 'fixture-edited-value',
+        actions: [], element_token: 's00000001:7' },
+      { ...button, role: 'AXStaticText', label: 'Not actionable', element_token: 's00000001:8' },
+      { ...button, label: 'Browser chrome', in_web_content: false, element_token: 's00000001:9' },
+      { ...button, label: 'Disabled', enabled: false, element_token: 's00000001:10' },
+      { ...button, label: 'No actions', actions: [], element_token: 's00000001:11' },
+      { ...button, label: 'Invalid token', element_token: 'fake-token' },
+      { ...button, role: 'AXLink', label: 'Protected URL', url: 'https://ads.tiktok.com/', element_token: 's00000001:12' },
+      { ...button, role: 'AXMenuItem', label: 'Remove item', element_token: 's00000001:13' }
+    ] })
+    expect(page).toMatchObject({ controls: [
+      { ref: 1, token: 's00000001:3', role: 'AXButton', label: 'Save changes', canPress: true, canType: false, navigation: false },
+      { ref: 2, token: 's00000001:4', role: 'AXDisclosureTriangle', label: 'Browse metrics', canPress: true, canType: false, navigation: true },
+      { ref: 3, token: 's00000001:5', role: 'AXLink', label: 'View chart', canPress: true, canType: false, navigation: true },
+      { ref: 4, token: 's00000001:6', role: 'AXTextField', label: 'Search report', canPress: false, canType: true, navigation: false },
+      { ref: 5, token: 's00000001:7', role: 'AXTextArea', label: '', canPress: false, canType: true, navigation: false },
+      { ref: 6, token: 's00000001:13', role: 'AXMenuItem', label: 'Remove item', canPress: true, canType: false, navigation: false }
+    ] })
+    expect(JSON.stringify(page)).not.toContain('fixture-edited-value')
+  })
+  it('rejects ambiguous or edited addresses, protected destinations and login content', () => {
+    expect(inspectChromePage({ ...state, elements: [{ ...address, in_web_content: true }, content] }))
+      .toEqual({ error: 'chrome-page-unverified' })
+    expect(inspectChromePage({ ...state, elements: [...state.elements, { ...address, element_index: 5 }] }))
+      .toEqual({ error: 'chrome-page-unverified' })
+    expect(inspectChromePage({ ...state, elements: [...state.elements, { role: 'AXTextField', subrole: 'AXSecureTextField', in_web_content: true }] }))
+      .toEqual({ error: 'chrome-sign-in-page' })
+    expect(inspectChromePage({ ...state, elements: [{ ...address, value: 'adsmanager.facebook.com/adsmanager' }, content] }))
+      .toEqual({ error: 'protected-meta-page' })
+    expect(validateChromeUrl('https://ads.tiktok.com/i18n', 'open')).toEqual({ error: 'protected-tiktok-page' })
+    expect(validateChromeUrl('https://accounts.google.com/ServiceLogin', 'open')).toEqual({ error: 'chrome-sign-in-page' })
+    for (const value of ['https://127.0.0.1/', 'http://example.com/', 'https://user:pass@example.com/', 'chrome://settings/']) {
+      expect(validateChromeUrl(value, 'open')).toEqual({ error: 'invalid-chrome-url' })
+    }
+    const verification = { ...state, since_status: 'no_change' }
+    expect(isStableChromePage(state, verification, 3)).toBe(true)
+    expect(isStableChromePage(state, { ...verification, focused_element: '[3] AXTextField "地址和搜索栏"' }, 3)).toBe(false)
+    expect(isStableChromePage(state, { ...verification, since_status: 'diff' }, 3)).toBe(false)
+  })
+})
+
+it('operates verified Chrome controls during a local turn without an explicit browser keyword', async () => {
+  vi.resetAllMocks()
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+  const sessionId = 'computer-use-native-chrome'
+  await initComputerUseBridge()
+  const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+  beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+  const request = async (body: object) => (await fetch(endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+  })).json()
+  const chrome = { pid: 12995, window_id: 80, app_name: 'Google Chrome' }
+  const observation = { ...chrome, snapshot_id: 's00000001', ui_tree_revision: 1, window_title: 'Fixture' }
+  const tab = { role: 'AXRadioButton', subrole: 'AXTabButton', element_index: 5, element_token: 's00000001:5',
+    parent_index: 0, enabled: true, selected: false, actions: ['AXPress'], label: 'Fixture tab' }
+  const tabState = { ...observation, elements: [{ role: 'AXWindow', element_index: 0, depth: 0 }, tab] }
+  const pageState = {
+    ...observation, elements: [
+      { role: 'AXTextField', label: 'Address and search bar', value: 'example.com/ui', element_index: 3 },
+      { role: 'AXButton', label: 'Expand list', actions: ['AXPress', 'AXShowMenu'], element_token: 's00000001:8', in_web_content: true }
+    ]
+  }
+  const changedTab = { ...tabState, snapshot_id: 's00000002', elements: [tabState.elements[0], { ...tab, element_token: 's00000002:5' }] }
+  const verified = { ...observation, since_status: 'no_change' }
+  try {
+    mocks.getStatus.mockReturnValue({ readiness: 'ready' })
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: { windows: [chrome] } })
+    const listed = await request({ action: 'list', app: 'Chrome' })
+    const windowId = listed.windows[0].windowId
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: tabState })
+    const readTabs = await request({ action: 'chrome-tabs', windowId })
+    expect(readTabs.tabs).toEqual([{ label: 'Fixture tab', ref: 1, selected: false }])
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: changedTab }).mockResolvedValueOnce({ structuredContent: { ok: true } })
+    await expect(request({ action: 'click', windowId, snapshotId: readTabs.snapshotId, ref: 1 })).resolves.toMatchObject({ ok: true })
+    expect(mocks.driverCall).toHaveBeenLastCalledWith('click', expect.objectContaining({ element_token: 's00000002:5' }), expect.any(AbortSignal))
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: pageState }).mockResolvedValueOnce({ structuredContent: verified })
+    const page = await request({ action: 'inspect', windowId })
+    expect(page.controls).toEqual([{ ref: 1, role: 'AXButton', label: 'Expand list', canPress: true, canType: false }])
+    const latestPageState = { ...pageState, snapshot_id: 's00000003', elements: [
+      pageState.elements[0], { ...pageState.elements[1], element_token: 's00000003:8' }
+    ] }
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: pageState })
+      .mockResolvedValueOnce({ structuredContent: { ...verified, snapshot_id: 's00000002' } })
+      .mockResolvedValueOnce({ structuredContent: latestPageState })
+      .mockResolvedValueOnce({ structuredContent: { ok: true } })
+    await expect(request({ action: 'click', windowId, snapshotId: page.snapshotId, ref: 1 })).resolves.toMatchObject({ ok: true })
+    expect(mocks.driverCall).toHaveBeenLastCalledWith('click', expect.objectContaining({ element_token: 's00000003:8' }), expect.any(AbortSignal))
+
+    const protectedPage = { ...pageState, elements: [
+      { ...pageState.elements[0], value: 'ads.google.com/aw/overview' },
+      { ...pageState.elements[1], label: 'Save changes' }
+    ] }
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage }).mockResolvedValueOnce({ structuredContent: verified })
+    const readonly = await request({ action: 'inspect', windowId })
+    expect(readonly).toMatchObject({ ok: true, readonly: true, controls: [] })
+    const callsBeforeWrite = mocks.driverCall.mock.calls.length
+    await expect(request({ action: 'click', windowId, snapshotId: readonly.snapshotId, ref: 1 }))
+      .resolves.toMatchObject({ ok: false, error: 'snapshot-stale' })
+    expect(mocks.driverCall).toHaveBeenCalledTimes(callsBeforeWrite)
+  } finally {
+    revokeComputerUseSession(sessionId)
+    Object.defineProperty(process, 'platform', platform)
+  }
+})

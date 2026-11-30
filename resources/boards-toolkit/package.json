@@ -1,7 +1,7 @@
 {
   "name": "toushou-boards-toolkit",
-  "version": "0.9.0",
-  "description": "投手看板工具：让助手在对话里查看、新建和调整本机看板（绝不触碰广告平台数据）",
+  "version": "0.9.2",
+  "description": "投手看板工具：在对话里管理本机看板，并只读查询广告数据",
   "displayName": "看板工具",
   "author": "投手团队",
   "license": "MIT",

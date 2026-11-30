@@ -227,7 +227,7 @@ export interface TikTokAdsConnectionSnapshot {
   authorizationUrl?: string
 }
 
-/** Meta Ads connection through Pipeboard. Credentials remain in Main. */
+/** Official Meta Ads connection. Credentials remain in Main. */
 export interface MetaAdsConnectionSnapshot {
   definition: ConnectionDefinition
   status: ConnectionStatus
@@ -236,6 +236,9 @@ export interface MetaAdsConnectionSnapshot {
   lastConnectedAt?: number
   tokenExpiresAt?: number
   authorizationUrl?: string
+  source?: 'codex'
+  accountCount?: number
+  setup?: 'install' | 'update' | 'chatgpt' | 'meta' | 'meta_settings'
 }
 
 /** AppsFlyer official OAuth connection. Credentials remain in Main. */

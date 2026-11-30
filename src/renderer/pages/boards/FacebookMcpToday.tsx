@@ -102,6 +102,6 @@ function FacebookMcpResult({ summary, zh }: { summary: MetaReadingSummary; zh: b
     <p className="text-[12px] text-cream-faint">{summary.start} – {summary.end} · {summary.account.currency ?? (zh ? '币种待确认' : 'Currency unverified')}</p>
     {!summary.rows.length && <p className="text-[12px] text-cream-faint">{zh ? '该范围没有返回明细。' : 'No rows returned for this range.'}</p>}
     <div className="grid grid-cols-2 gap-4">{metrics.map(([label, value]) => <div key={label}><p className="text-[12px] text-cream-faint">{label}</p><p className="text-[15px] font-medium tabular-nums text-cream">{value}</p></div>)}</div>
-    <p className="text-[12px] text-cream-faint">Pipeboard Meta Ads MCP · {zh ? '只读 · 读取于' : 'Read only · Read at'} {new Date(summary.readAt).toLocaleString()} · {zh ? '日期按本机日历；账户时区' : 'Dates use this computer’s calendar; account timezone'}: {summary.account.timezone ?? (zh ? '待确认' : 'unverified')}</p>
+    <p className="text-[12px] text-cream-faint">{zh ? 'Meta 官方 Ads MCP' : 'Official Meta Ads MCP'} · {zh ? '只读 · 读取于' : 'Read only · Read at'} {new Date(summary.readAt).toLocaleString()} · {zh ? '日期按本机日历；账户时区' : 'Dates use this computer’s calendar; account timezone'}: {summary.account.timezone ?? (zh ? '待确认' : 'unverified')}</p>
   </article>
 }

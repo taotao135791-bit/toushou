@@ -20,7 +20,9 @@ import {
 } from 'lucide-react'
 import { CliCapabilities, CliInfo, PermissionMode, UpdaterStatus } from '@shared/types'
 import { AUTO_COMPACT_THRESHOLD_MIN, AUTO_COMPACT_THRESHOLD_MAX, normalizeAutoCompactThreshold } from '@shared/compaction'
+import { OMP_TARGET_VERSION } from '@shared/ompRuntime'
 import type { SessionImportResult, SessionImportSource } from '@shared/sessionImport'
+import { installOmpRuntime } from '../lib/installOmpRuntime'
 import { subscribeUpdaterStatus } from '../lib/updaterStatus'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store'
@@ -29,6 +31,7 @@ import { runLanguageTransition, runThemeTransition } from '../lib/themeTransitio
 import CurrentOmpSettings from '../components/CurrentOmpSettings'
 import LegacyPiSettings from '../components/LegacyPiSettings'
 import MemorySection from '../components/MemorySection'
+import OmpInstallProgress from '../components/OmpInstallProgress'
 import JellyToggle from '../components/effects/JellyToggle'
 
 /** RPC protocol versions this GUI can drive (mirrors the main-process handshake). */
@@ -231,6 +234,11 @@ export default function SettingsPage() {
   const [cli, setCli] = useState<CliInfo | null>(null)
   const [caps, setCaps] = useState<CliCapabilities | null>(null)
   const [detecting, setDetecting] = useState(false)
+  const cliProbeGeneration = useRef(0)
+  const ompInstallStatus = useAppStore((s) => s.installStatus)
+  const ompInstalling = ompInstallStatus.type === 'downloading' || ompInstallStatus.type === 'installing'
+  const canUpdateOmp = Boolean(cli?.available && caps?.cliVersion &&
+    (cli.command !== 'omp' || caps.cliVersion !== OMP_TARGET_VERSION))
   const [cleared, setCleared] = useState(false)
   const [version, setVersion] = useState('')
   const [notifications, setNotificationsState] = useState(true)
@@ -262,18 +270,24 @@ export default function SettingsPage() {
   // One forced overview probe with its in-flight window tracked. The probe
   // usually completes within a second or two and repopulates (or replaces) a
   // stale overview; only a probe that settles into failure is an error.
-  const probeOverview = () => {
+  const probeOverview = useCallback(() => {
     setOverviewProbing(true)
-    useAppStore
+    setOverviewError(false)
+    return useAppStore
       .getState()
       .loadRuntimeOverview(true)
       .catch(() => setOverviewError(true))
       .finally(() => setOverviewProbing(false))
-  }
+  }, [])
 
   useEffect(() => {
-    window.electronAPI.detectCli().then(setCli)
-    window.electronAPI.getCapabilities().then(setCaps)
+    const probeGeneration = cliProbeGeneration.current
+    window.electronAPI.detectCli().then((next) => {
+      if (probeGeneration === cliProbeGeneration.current) setCli(next)
+    }).catch(() => {})
+    window.electronAPI.getCapabilities().then((next) => {
+      if (probeGeneration === cliProbeGeneration.current) setCaps(next)
+    }).catch(() => {})
     window.electronAPI.getAppVersion().then(setVersion)
     // Explicit error tracking: a failed overview must NOT fall back to Legacy.
     probeOverview()
@@ -285,11 +299,11 @@ export default function SettingsPage() {
     // re-fetch once after a delay instead of showing 未检测到 forever.
     const capsHealTimer = setTimeout(() => {
       window.electronAPI.getCapabilities().then((next) => {
-        setCaps((prev) => (prev?.cliVersion ? prev : next))
-      })
+        if (probeGeneration === cliProbeGeneration.current) setCaps((prev) => (prev?.cliVersion ? prev : next))
+      }).catch(() => {})
     }, 12_000)
     return () => clearTimeout(capsHealTimer)
-  }, [])
+  }, [probeOverview])
 
   useEffect(() => subscribeUpdaterStatus(setUpdater), [])
 
@@ -300,19 +314,49 @@ export default function SettingsPage() {
     return () => clearTimeout(timer)
   }, [updater.status])
 
+  const refreshCli = useCallback(async (force = false) => {
+    cliProbeGeneration.current += 1
+    const info = await window.electronAPI.detectCli(force)
+    setCli(info)
+    const store = useAppStore.getState()
+    store.setCliAvailable(info.available)
+    const [nextCaps] = await Promise.all([
+      window.electronAPI.getCapabilities(),
+      probeOverview(),
+      store.loadRuntimeModels(),
+      store.loadRuntimeModelCatalog()
+    ])
+    setCaps(nextCaps)
+    return Boolean(info.available && info.command === 'omp' && nextCaps.cliVersion === OMP_TARGET_VERSION)
+  }, [probeOverview])
+
+  useEffect(() => {
+    if (ompInstallStatus.type !== 'success') return
+    let active = true
+    setDetecting(true)
+    void refreshCli().catch(() => false).then((verified) => {
+      if (!active) return
+      setDetecting(false)
+      useAppStore.getState().setInstallStatus(verified
+        ? { type: 'idle' }
+        : { type: 'error', message: t('settings.ompUpdateDetectFailed') })
+    })
+    return () => { active = false }
+  }, [ompInstallStatus.type, refreshCli, t])
+
   const redetect = async () => {
     setDetecting(true)
-    const info = await window.electronAPI.detectCli(true)
-    setCli(info)
-    // detectCli(true) also drops the capabilities cache — re-probe so the
-    // About rows don't show a stale version after a CLI install/upgrade.
-    window.electronAPI.getCapabilities().then(setCaps)
-    useAppStore.getState().setCliAvailable(info.available)
-    // The runtime profile may have changed with the CLI — refresh the top
-    // section too, not just this card.
-    probeOverview()
-    useAppStore.getState().loadRuntimeModels()
-    setDetecting(false)
+    try {
+      await refreshCli(true)
+    } catch {
+      setOverviewError(true)
+    } finally {
+      setDetecting(false)
+    }
+  }
+
+  const updateOmp = () => {
+    void installOmpRuntime(t('setup.downloading'), t('setup.installFailed'))
   }
 
   const [clearConfirming, setClearConfirming] = useState(false)
@@ -683,7 +727,7 @@ export default function SettingsPage() {
               </span>
             </Row>
             <Row label={t('settings.redetect')}>
-              <button onClick={redetect} disabled={detecting} className={buttonCls}>
+              <button onClick={redetect} disabled={detecting || ompInstalling} className={buttonCls}>
                 <RefreshCw size={11} className={detecting ? 'animate-spin' : ''} />
                 {detecting ? t('settings.detecting') : t('settings.redetect')}
               </button>
@@ -818,9 +862,24 @@ export default function SettingsPage() {
               </Note>
             )}
             <Row label="Oh My Pi">
-              <span className="font-mono text-xs text-cream-dim">
-                {caps?.cliVersion ? `v${caps.cliVersion}` : t('settings.ompNotDetected')}
-              </span>
+              <div className="flex min-w-0 flex-col items-end gap-2 text-right">
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {canUpdateOmp && (
+                    <button onClick={updateOmp} disabled={detecting || ompInstalling || ompInstallStatus.type === 'success'} className={buttonCls}>
+                      {ompInstalling || ompInstallStatus.type === 'success'
+                        ? <RefreshCw size={11} className="animate-spin" />
+                        : <Download size={11} />}
+                      {ompInstalling || ompInstallStatus.type === 'success'
+                        ? t('setup.installing')
+                        : t('settings.ompUpdate', { version: OMP_TARGET_VERSION })}
+                    </button>
+                  )}
+                  <span className="whitespace-nowrap font-mono text-xs text-cream-dim">
+                    {caps?.cliVersion ? `v${caps.cliVersion}` : t('settings.ompNotDetected')}
+                  </span>
+                </div>
+                <OmpInstallProgress status={ompInstallStatus} />
+              </div>
             </Row>
             <Row label={t('settings.ompProtocol')}>
               <span className="font-mono text-xs text-cream-dim">

@@ -69,14 +69,14 @@ app.whenReady().then(async () => {
     await waitFor(`document.visibilityState==='visible' && document.hasFocus() && !!window.chatPerfFixture && innerWidth===1024 && innerHeight===700`)
     await frame()
     phase = 'open a picked image before and after an image-only send'
-    const imageButton = `document.querySelector('button[aria-label="View image"]')`
+    const imageButton = `document.querySelector('button[aria-label^="View image"]')`
     const lightboxImage = `document.querySelector('dialog[open] img')`
     const viewImage = async () => {
       await waitFor(imageButton)
       await js(imageButton + '.click()')
       await waitFor(lightboxImage + '?.naturalWidth === 1')
       const src = await js(lightboxImage + '.src')
-      await js(`document.querySelector('dialog[open] button[aria-label="Close"]').click()`)
+      await js(`document.querySelector('dialog[open] button[aria-label^="Close"]').click()`)
       await waitFor('!document.querySelector("dialog[open]")')
       return src
     }
@@ -491,7 +491,7 @@ app.whenReady().then(async () => {
     const field = `document.querySelector('.chat-composer textarea')`
     const addTrigger = `document.querySelector('button[aria-label="Add content"]')`
     const invokeAction = `[...document.querySelectorAll('button')].find(button => button.textContent.trim()==='Use skill / plugin…')`
-    const search = `document.querySelector('input[role="combobox"][aria-label="Filter skills, commands and plugins"]')`
+    const search = `document.querySelector('input[role="combobox"][aria-label="Filter connections, skills, commands and plugins"]')`
     const skillOption = `[...document.querySelectorAll('button[role="option"]')].find(button => button.textContent.trim()==='Synthetic team skill')`
     await js(`window.composerInputEvents=[];window.menuFocusCalls=[];
     const nativeFocus=HTMLElement.prototype.focus;
@@ -566,20 +566,39 @@ app.whenReady().then(async () => {
     const trayTrigger = `document.querySelector('.home-hero .composer-tray button[aria-haspopup="listbox"]')`
     const traySearch = `document.querySelector('input[aria-label="Search skills, connections and plugins"]')`
     const trayOption = label => `[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === ${JSON.stringify(label)})`
+    const firstPickerGroup = `document.querySelector('[role="listbox"] [role="group"]')`
+    const groupName = `${firstPickerGroup}?.getAttribute('aria-label')`
     await click(trayTrigger)
     await waitFor(`${trayTrigger}.getAttribute('aria-expanded')==='true' && !!${traySearch} && document.activeElement===${traySearch}`)
     await waitFor(`!!(${trayOption('DingTalk')}) && !(${trayOption('Report extension')})`)
     await js('window.chatPerfFixture.releasePluginCatalog()')
-    await waitFor(`!!(${trayOption('DingTalk')}) && !!(${trayOption('synthetic-ads')}) && !!(${trayOption('Synthetic team skill')}) && !!(${trayOption('Report extension')})`)
+    await waitFor(`!!(${trayOption('DingTalk')}) && !!(${trayOption('Adjust')}) && !!(${trayOption('Jianying')}) && !!(${trayOption('Socialpeta(广大大)')}) && !!(${trayOption('synthetic-ads')}) && !!(${trayOption('Synthetic team skill')}) && !!(${trayOption('Report extension')})`)
+    const trayLogos = `[...${firstPickerGroup}.querySelectorAll('[role="option"] img')]`
+    await waitFor(`${trayLogos}.length === 5 && ${trayLogos}.every(img => img.complete && img.naturalWidth > 0)`)
+    const trayConnections = await js(`({
+      firstGroup: ${groupName},
+      labels: [...${firstPickerGroup}.querySelectorAll('[role="option"]')].map(el => el.textContent.trim()),
+      distinctLogos: new Set(${trayLogos}.map(img => img.src)).size,
+      hidden: !(${trayOption('Adjust extension')}) && !(${trayOption('disabled-synthetic')}) && !(${trayOption('Feishu')})
+    })`)
     const trayBelow = `${traySearch}.closest('body > div').getBoundingClientRect().top + 1 >= ${trayTrigger}.getBoundingClientRect().bottom`
     await waitFor(trayBelow)
     const opensBelow = await js(trayBelow)
     await waitFor(`document.activeElement===${traySearch}`)
-    await wc.insertText('ding')
-    await waitFor(`!!(${trayOption('DingTalk')}) && !(${trayOption('synthetic-ads')})`)
+    await wc.insertText('adjust')
+    await waitFor(`!!(${trayOption('Adjust')}) && !(${trayOption('synthetic-ads')})`)
     key('Return')
-    await waitFor(`document.querySelector('.home-hero textarea').value.includes('Use the DingTalk connection to')`)
+    await waitFor(`document.querySelector('.home-hero textarea').value.includes('Use the Adjust connection to')`)
     const homeTray = await js(`({opensBelow:${opensBelow},draft:document.querySelector('.home-hero textarea').value})`)
+    phase = 'expired Adjust routes to connection settings without editing the draft'
+    await js('window.chatPerfFixture.expireAdjustConnection()')
+    await click(trayTrigger)
+    await waitFor(`${traySearch} && document.activeElement===${traySearch}`)
+    await wc.insertText('adjust')
+    await waitFor(`!![...document.querySelectorAll('[role="option"]')].find(el => el.textContent.startsWith('Adjust') && el.textContent.includes('Expired'))`)
+    key('Return')
+    await waitFor(`document.querySelector('#chat-perf-route').textContent==='/connections?connection=adjust'`)
+    const expiredAdjust = await js(`({route:document.querySelector('#chat-perf-route').textContent,draft:document.querySelector('.home-hero textarea').value})`)
     phase = 'native undo after typing in the composer'
     await js('window.chatPerfFixture.prepareComposer()')
     await waitFor(`${field}?.value==='Review'`)
@@ -594,23 +613,26 @@ app.whenReady().then(async () => {
     phase = 'native undo after keyboard selection in the invocation picker'
     await openPicker()
     await waitFor(`[...document.querySelectorAll('button[role="option"]')].some(button => button.textContent.trim()==='synthetic-ads')`)
-    key('Down')
-    await waitFor(`document.getElementById(${search}.getAttribute('aria-activedescendant'))?.textContent.trim()==='synthetic-ads'`)
+    const plusGroup = await js(groupName)
+    await wc.insertText('figma')
+    await waitFor(`document.getElementById(${search}.getAttribute('aria-activedescendant'))?.textContent.trim()==='Figma'`)
     key('Return')
-    await waitFor(`${field}.value==='Review @mcp:synthetic-ads '`)
+    await waitFor(`${field}.value==='Review @mcp:figma '`)
     await undo()
     await waitFor(`${field}.value==='Review'`)
     const pickerUndo = await js('window.chatPerfFixture.composerDrafts().first')
     phase = 'native undo after keyboard selection in the mention menu'
     await wc.insertText(' @')
-    await waitFor(`[...document.querySelectorAll('[role="option"]')].some(item => item.textContent.includes('synthetic-ads'))`)
+    await waitFor(`[...document.querySelectorAll('[role="option"]')].some(item => item.textContent.includes('Jianying'))`)
+    const mentionLabels = await js(`[...document.querySelectorAll('[role="option"]')].map(el => el.textContent.trim())`)
     key('Return')
-    await waitFor(`${field}.value==='Review @mcp:synthetic-ads '`)
+    await waitFor(`${field}.value==='Review @mcp:jianying '`)
     await undo()
     await waitFor(`${field}.value==='Review @'`)
     const mentionUndo = await js('window.chatPerfFixture.composerDrafts().first')
     phase = 'switch conversation during the asynchronous skill read'
     await openPicker()
+    await wc.insertText('Synthetic team skill')
     await click(skillOption)
     await waitFor('window.chatPerfFixture.skillRequested()')
     await js('window.chatPerfFixture.switchComposerSession()')
@@ -646,7 +668,7 @@ app.whenReady().then(async () => {
     await js("window.chatPerfFixture.updateEstimatedTurn('idle')")
     await waitFor(`!${runningProgress}`)
     const taskProgress = { headerClean, anchored, neverReversed, paused }
-    console.log('E2E_RESULT ' + JSON.stringify({ idleRecovery, taskProgress, chatMenuWithinViewport, menuHeight: menuPlacement.height, effortInteraction, homeMenusBelow, deepSeekThinking, mediumOnlyThinking, plainThinking, thinkingSelections, background, renamed, status, permission, content, busyError, restoredThinking, activeThinking, interruptedThinking, boardStream: { shortReasoning, longReasoning, collapsedReasoning, processAutoOpened, processManuallyOpened, punctuation, afterPunctuation }, inlineActivity, projectionWork: { noAgent, closedAgent, openAgent, completedElapsed }, defaultRecovery, defaultRecovered, homeTray, pickerAutoFocus, pickerUndo, mentionUndo, composerSwitch }))
+    console.log('E2E_RESULT ' + JSON.stringify({ idleRecovery, taskProgress, chatMenuWithinViewport, menuHeight: menuPlacement.height, effortInteraction, homeMenusBelow, deepSeekThinking, mediumOnlyThinking, plainThinking, thinkingSelections, background, renamed, status, permission, content, busyError, restoredThinking, activeThinking, interruptedThinking, boardStream: { shortReasoning, longReasoning, collapsedReasoning, processAutoOpened, processManuallyOpened, punctuation, afterPunctuation }, inlineActivity, projectionWork: { noAgent, closedAgent, openAgent, completedElapsed }, defaultRecovery, defaultRecovered, homeTray, trayConnections, plusGroup, expiredAdjust, mentionLabels, pickerAutoFocus, pickerUndo, mentionUndo, composerSwitch }))
   } catch (error) { console.log('E2E_RESULT ' + JSON.stringify({ fatal: String(error), phase, dimensions: await dimensions() })); process.exitCode = 1 }
   finally { clearTimeout(deadline); win?.destroy(); app.quit() }
 })

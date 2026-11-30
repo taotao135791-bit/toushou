@@ -1,5 +1,5 @@
 import { spawnCommand } from '../command'
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { CliCapabilities, CliInfo, SessionState, CapabilityState, RpcOutcome } from '../../shared/types'
@@ -25,11 +25,29 @@ import { HandshakeOutcome } from './OmpHandshake'
 // every time so the app picks up a CLI installed after launch.
 let cliInfoCache: CliInfo | null = null
 let capabilitiesCache: CliCapabilities | null = null
+let managedOmpPath: string | null = null
+let cliGeneration = 0
 /** Handshake facts observed before the first getCapabilities() call. */
 let pendingHandshake: HandshakeOutcome | null = null
 
+/** Main supplies the app-owned path, using the same profile as the installer. */
+export function configureManagedOmpPath(filename: string | null): void {
+  managedOmpPath = filename
+  invalidateCliCache()
+}
+
 export function detectCli(): CliInfo {
   if (cliInfoCache) return cliInfoCache
+
+  if (managedOmpPath) {
+    try {
+      if (lstatSync(managedOmpPath).isFile()) {
+        accessSync(managedOmpPath, constants.X_OK)
+        cliInfoCache = { command: 'omp', path: managedOmpPath, available: true }
+        return cliInfoCache
+      }
+    } catch { /* Fall back to the user's CLI until the managed install is ready. */ }
+  }
 
   for (const cmd of ['omp', 'pi']) {
     const candidate = findExecutable(cmd)
@@ -44,9 +62,11 @@ export function detectCli(): CliInfo {
 
 /** Clear the cached CLI info and capabilities (e.g. after a successful install). */
 export function invalidateCliCache(): void {
+  cliGeneration++
   cliInfoCache = null
   capabilitiesCache = null
   pendingHandshake = null
+  lastFailedVersionProbeAt = 0
 }
 
 /**
@@ -129,7 +149,13 @@ export function probeCliVersion(cli: CliInfo, run: typeof spawnCommand = spawnCo
     let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (value: string | null) => { if (settled) return; settled = true; if (timer) clearTimeout(timer); resolve(value) }
     let child: ReturnType<typeof spawnCommand>
-    try { child = run(cli.path ?? cli.command, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }) }
+    try {
+      child = run(cli.path ?? cli.command, ['--version'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, PATH: executableSearchDirs().join(path.delimiter) }
+      })
+    }
     catch { finish(null); return }
     timer = setTimeout(() => { finish(null); child.kill() }, VERSION_PROBE_TIMEOUT_MS)
     const capture = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
@@ -208,6 +234,7 @@ const FAILED_VERSION_REPROBE_MS = 15_000
 let lastFailedVersionProbeAt = 0
 
 export async function getCapabilities(): Promise<CliCapabilities> {
+  const generation = cliGeneration
   const cached = capabilitiesCache
   if (cached) {
     const cli = detectCli()
@@ -217,7 +244,7 @@ export async function getCapabilities(): Promise<CliCapabilities> {
       // later call picks up the healed version. The guard keeps the spread
       // non-null and drops a stale write if the cache was invalidated.
       void probeCliVersion(cli).then((probed) => {
-        if (probed && capabilitiesCache && !capabilitiesCache.cliVersion) {
+        if (probed && generation === cliGeneration && capabilitiesCache && !capabilitiesCache.cliVersion) {
           capabilitiesCache = {
             ...capabilitiesCache,
             cliVersion: probed,
@@ -230,6 +257,7 @@ export async function getCapabilities(): Promise<CliCapabilities> {
   }
   const cli = detectCli()
   const cliVersion = await probeCliVersion(cli)
+  if (generation !== cliGeneration) return getCapabilities()
   if (cli.available && !cliVersion) {
     lastFailedVersionProbeAt = Date.now()
   }

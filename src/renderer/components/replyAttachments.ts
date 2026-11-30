@@ -118,9 +118,20 @@ export function groupReplyAttachments(idPrefix: string) {
 
     visit(tree.children)
     if (!files.size) return
-    tree.children.push({
+    const media: Reference[] = []
+    const cards: Reference[] = []
+    for (const ref of files.values()) {
+      const file = ref.folder ? null : chatAttachment(ref.target)
+      if (file && !file.remote && (file.kind === 'photo' || file.kind === 'video')) media.push(ref)
+      else cards.push(ref)
+    }
+    if (media.length) tree.children.push({
+      type: 'element', tagName: 'reply-media-gallery',
+      properties: { media: JSON.stringify(media.map(({ target, label }) => ({ target, label }))) }, children: []
+    })
+    if (cards.length) tree.children.push({
       type: 'element', tagName: 'reply-attachment-list', properties: {},
-      children: Array.from(files.values(), ref => ({
+      children: cards.map(ref => ({
         type: 'element', tagName: 'li', properties: { id: ref.anchor }, children: [referenceElement(ref.folder ? 'reply-attachment-folder-card' : 'reply-attachment-card', ref.target, ref.label)]
       }))
     })

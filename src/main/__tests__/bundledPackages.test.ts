@@ -63,6 +63,20 @@ describe('managed package preparation', () => {
     await ensureBundledPackages()
     expect(mockLink).not.toHaveBeenCalled()
   })
+  it('allows a cold native runtime to finish the first plugin query after installation', async () => {
+    vi.useFakeTimers()
+    mockList.mockImplementationOnce(async (_dir, options) => {
+      await new Promise(resolve => setTimeout(resolve, 29_000))
+      if ((options?.timeoutMs ?? 0) < 29_000) throw new Error('plugin list timed out')
+      return registry
+    })
+    const preparing = ensureBundledPackages(true)
+    expect(isRuntimePreparing()).toBe(true)
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(await preparing).toEqual({ ok: true, failed: [] })
+    expect(receipts[first.name]?.resourcePath).toBe(bundledResourcePath(first.resourceDir))
+    expect(isRuntimePreparing()).toBe(false)
+  })
   it('restores the correct roots across same-version Beta → actual legacy-stable algorithm → Beta', async () => {
     const stable = appRoot('stable'), stableTarget = path.join(stable, 'resources', first.resourceDir)
     const version = readBundledPackageVersion(first.resourceDir)!

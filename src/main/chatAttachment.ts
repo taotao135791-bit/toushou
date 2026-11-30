@@ -33,6 +33,31 @@ function absoluteAttachmentPath(target: string): string | undefined {
   return path.isAbsolute(target) ? path.resolve(target) : undefined
 }
 
+export async function resolveChatMediaSource(
+  workspace: string, raw: unknown, downloads: AttachmentDownloads,
+  sessionScope: string | undefined, allowPicker: boolean, selectedPath?: string
+): Promise<string | undefined> {
+  const file = chatAttachment(raw)
+  if (!file || file.remote || (file.kind !== 'photo' && file.kind !== 'video')) return
+  const candidate = absoluteAttachmentPath(file.target) ?? path.resolve(workspace, file.target)
+  const copyKey = sessionScope && JSON.stringify([workspace, sessionScope, file.sandbox ? file.target : candidate])
+  let source = copyKey ? await findRememberedCopy(copyKey) : undefined
+  if (!source && !file.sandbox) source = selectedPath ?? await grantedSource(workspace, file.target, candidate, downloads)
+  if (!source && allowPicker) {
+    const result = await dialog.showOpenDialog({
+      title: '选择附件 · ' + file.name,
+      defaultPath: file.sandbox ? file.name : candidate,
+      properties: ['openFile'], filters: [{ name: file.ext.toUpperCase(), extensions: [file.ext] }]
+    })
+    const picked = result.canceled ? undefined : result.filePaths[0]
+    if (!picked || (!file.sandbox && path.relative(path.join(path.dirname(picked), file.name), picked) !== '')) return
+    source = await fs.realpath(picked)
+  }
+  if (!source || path.extname(source).slice(1).toLowerCase() !== file.ext) return
+  const stat = await fs.lstat(source).catch(() => undefined)
+  if (stat?.isFile() && path.relative(source, await fs.realpath(source)) === '') return source
+}
+
 export async function transcriptReferencesAttachment(
   messages: Array<{ role: string; content: string }> | null, target: string, kind: 'file' | 'folder'
 ): Promise<boolean> {

@@ -10,10 +10,19 @@ const LABELS: Record<string, Label> = {
   bash: ['运行命令', 'Run command'], read: ['读取文件', 'Read file'], edit: ['编辑文件', 'Edit file'], write: ['写入文件', 'Write file'],
   grep: ['搜索内容', 'Search content'], glob: ['搜索文件', 'Search files'], find: ['搜索', 'Search'], search: ['搜索', 'Search'], web_search: ['搜索网页', 'Search the web'],
   browser_navigate: ['打开网页', 'Open webpage'], browser_click: ['点击网页', 'Click webpage'], browser_type: ['输入内容', 'Enter text'], browser_scroll: ['滚动网页', 'Scroll webpage'], browser_screenshot: ['查看网页截图', 'View screenshot'], browser_snapshot: ['读取网页', 'Read webpage'], browser_back: ['网页后退', 'Go back'], browser_forward: ['网页前进', 'Go forward'], browser_wait: ['等待网页', 'Wait for webpage'], browser_report: ['读取网页报表', 'Read webpage report'], fb_history: ['读取 Facebook 历史', 'Read Facebook history'], inspect_image: ['查看图片', 'Inspect image'],
+  computer_list_windows: ['查看应用窗口', 'List app windows'],
+  computer_list_chrome_tabs: ['查看 Chrome 标签页', 'List Chrome tabs'],
+  computer_open_chrome: ['在 Chrome 打开网页', 'Open page in Chrome'],
+  computer_inspect_window: ['查看应用界面', 'Inspect app window'],
+  computer_click: ['点击应用控件', 'Click app control'],
+  computer_type: ['向应用输入内容', 'Type in app window'],
+  computer_press_key: ['在应用中按键', 'Press key in app window'],
+  computer_scroll: ['滚动应用窗口', 'Scroll app window'],
   todo: ['更新任务计划', 'Update plan'], todo_write: ['更新任务计划', 'Update plan'], todowrite: ['更新任务计划', 'Update plan'], plan: ['更新任务计划', 'Update plan'], task: ['执行子任务', 'Run subtask'], agent: ['执行子任务', 'Run subtask'], subagent: ['执行子任务', 'Run subtask'], spawn: ['执行子任务', 'Run subtask'],
   toushou_tiktok_status: ['检查 TikTok 连接', 'Check TikTok connection'], touhou_tiktok_status: ['检查 TikTok 连接', 'Check TikTok connection'],
   toushou_tiktok_update: ['更新 TikTok 报表', 'Update TikTok report'], touhou_tiktok_update: ['更新 TikTok 报表', 'Update TikTok report'],
   toushou_appsflyer_apps: ['查看 AppsFlyer 应用', 'View AppsFlyer apps'], toushou_appsflyer_query: ['查询 AppsFlyer 归因', 'Query AppsFlyer attribution'],
+  toushou_adjust_reporting: ['查询 Adjust 归因报表', 'Read Adjust attribution report'],
   toushou_dingtalk_search_messages: ['搜索钉钉消息', 'Search DingTalk messages'],
   toushou_dingtalk_search_documents: ['搜索钉钉文档', 'Search DingTalk documents'],
   toushou_dingtalk_read_document: ['阅读钉钉文档', 'Read DingTalk document'],
@@ -65,13 +74,14 @@ PROXY_TOOLS.add('toushou_dingtalk_append_document')
 PROXY_TOOLS.add('toushou_dingtalk_workspace_catalog')
 PROXY_TOOLS.add('toushou_dingtalk_workspace_read')
 PROXY_TOOLS.add('toushou_dingtalk_workspace_write')
+PROXY_TOOLS.add('toushou_adjust_reporting')
 // OMP 19 mounts extension tools as shell commands. Recognize only a single
 // literal invocation. Pipelines, substitutions and compound commands keep
 // their ordinary command label.
-const mountedDingTalk = /^(toushou_dingtalk_[a-z_]+)(?:[ \t]+(?:'[^'\r\n]*'|"[^"\x60$\\\r\n]*"|[a-zA-Z0-9_.:/=,+-]+))*[ \t]*$/
-export function mountedDingTalkAction(command: unknown): string | null {
+const mountedConnectionTool = /^(toushou_dingtalk_[a-z_]+|toushou_adjust_reporting)(?:[ \t]+(?:'[^'\r\n]*'|"[^"\x60$\\\r\n]*"|[a-zA-Z0-9_.:/=,+-]+))*[ \t]*$/
+export function mountedConnectionAction(command: unknown): string | null {
   if (typeof command !== 'string' || command.length > 80_000 || /[\r\n]/.test(command)) return null
-  const match = mountedDingTalk.exec(command.trimStart())
+  const match = mountedConnectionTool.exec(command.trimStart())
   if (!match || !PROXY_TOOLS.has(match[1]) || /(?:^|[ \t])(?:--help|-h)(?:[ \t]|$)/.test(command)) return null
   return match[1]
 }
@@ -121,7 +131,7 @@ function computeToolPresentation(call: ToolCallRecord, language: Language): Tool
   const name = call.tool.toLowerCase()
   let action = name
   let input = object(parse(call.input))
-  if (name === 'bash') action = mountedDingTalkAction(input?.command) ?? name
+  if (name === 'bash') action = mountedConnectionAction(input?.command) ?? name
   const viewingSchema = name === 'read' && typeof input?.path === 'string' && /^xd:\/\/toushou_[a-z0-9_]{1,112}$/.test(input.path)
   if (name === 'write' && typeof input?.path === 'string' && input.path.startsWith('xd://')) {
     const proxy = /^xd:\/\/(toushou_[a-z0-9_]+)$/.exec(input.path)?.[1]

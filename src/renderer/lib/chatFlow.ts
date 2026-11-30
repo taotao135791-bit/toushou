@@ -60,8 +60,8 @@ export function projectChatTurns(messages: MessageLike[], previousTurns: ChatTur
     let punctuationOnlyAnswer = -1
     for (let i = lastTool + 1; i < turn.entries.length; i++) {
       const message = turn.entries[i].message
-      if (message.role !== 'assistant' || message.toolCall || !message.content.trim()) continue
-      if (hasNarrative(message.content)) answer = i
+      if (message.role !== 'assistant' || message.toolCall || (!message.content.trim() && !message.images?.length)) continue
+      if (message.images?.length || hasNarrative(message.content)) answer = i
       else if (!turn.streaming) punctuationOnlyAnswer = i
     }
     if (answer === -1) answer = punctuationOnlyAnswer
@@ -73,7 +73,7 @@ export function projectChatTurns(messages: MessageLike[], previousTurns: ChatTur
     turn.entries.forEach((entry, i) => {
       const { message } = entry
       if (lastTool >= 0 && message.role === 'assistant' && !message.replyKey && i !== answer &&
-          (message.toolCall || !hasNarrative(message.content))) {
+          (message.toolCall || (!message.images?.length && !hasNarrative(message.content)))) {
         process.push(entry)
       } else {
         // Narration, errors and steering break adjacent tool runs and stay in transcript order.

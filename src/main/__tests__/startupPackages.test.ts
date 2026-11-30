@@ -17,6 +17,7 @@ vi.mock('electron', () => ({
     requestSingleInstanceLock: () => true,
     whenReady: () => ({ then: (callback: () => Promise<void>) => { startup.ready = Promise.resolve().then(callback) } }),
     on: vi.fn(),
+    once: vi.fn(),
     getVersion: () => '0.0.0-test',
     getPath: () => '/synthetic-startup-profile',
     setAppUserModelId: vi.fn()
@@ -29,6 +30,7 @@ vi.mock('electron', () => ({
     loadFile() {}
   },
   shell: { openExternal: vi.fn() },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
   // windowTheme (theme-aware backdrop + native chrome) touches this at startup.
   nativeTheme: { themeSource: 'system' }
 }))
@@ -41,6 +43,7 @@ vi.mock('../ipc', () => ({
 }))
 vi.mock('../browserUse', () => ({ initBrowserUseBridge: async () => { startup.events.push('browser-bridge') } }))
 vi.mock('../appsflyerConnection', () => ({ initializeAppsFlyerToolBridge: startup.afBridge }))
+vi.mock('../integrations/adjust/adjustBridge', () => ({ initAdjustBridge: async () => {} }))
 vi.mock('../integrations/feishu/feishuBridge', () => ({ initFeishuBridge: async () => {} }))
 vi.mock('../tasksBridge', () => ({ initTasksBridge: async () => {} }))
 vi.mock('../tiktokBridge', () => ({ initTiktokBridge: async () => {} }))

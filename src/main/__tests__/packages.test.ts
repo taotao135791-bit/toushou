@@ -60,9 +60,10 @@ function mockCliResult(stdout: string, code = 0, stderr = '') {
       kill: vi.fn()
     })
     queueMicrotask(() => {
+      proc.emit('exit', code)
       if (stdout) stdoutStream.emit('data', Buffer.from(stdout))
       if (stderr) stderrStream.emit('data', Buffer.from(stderr))
-      proc.emit('exit', code)
+      proc.emit('close', code)
     })
     return proc
   })

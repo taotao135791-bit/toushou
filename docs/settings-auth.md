@@ -2,12 +2,17 @@
 
 OMP GUI does not own Oh My Pi configuration — it **exposes** it. This file
 records which interface owns what, verified against
-`@oh-my-pi/pi-coding-agent` **17.2.12** and legacy Pi **0.80.3**. The pure
+Oh My Pi **19.3.0** and legacy Pi **0.80.3**. The pure
 RPC wire protocol lives in `docs/protocol-facts.md`.
+
+First-run setup installs the pinned Oh My Pi binary. Users with another version
+can switch to it from **Settings → About**. The runtime is stored in the app's
+data directory and uses the same OMP profile that Settings and conversations
+already use. Settings refreshes provider and model data after the switch.
 
 ## Sources of truth
 
-| Domain | Current Oh My Pi (17.x) | Legacy Pi (≤ 0.84) |
+| Domain | Current Oh My Pi (19.3.0) | Legacy Pi (≤ 0.84) |
 |---|---|---|
 | Credentials | runtime-owned store; managed via RPC `login` / `omp auth-broker` | `~/.pi/agent/auth.json` |
 | Provider list | `omp auth-broker list --json` registry (pure CLI, no runtime spawn; `authenticated` layered on from RPC `get_login_providers`, falling back to the credential-filtered `omp models --json` when the probe is unusable) | static GUI list + auth.json keys |

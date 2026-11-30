@@ -82,11 +82,11 @@ export function MetaReadingBody({ widget, onConfigChange, managedReading, onMana
       </select>
       {accountId && <button disabled={busy} className="rounded-full border border-line px-3 py-1.5" onClick={() => onConfigChange({ ...widget.config, accountId: '' })}>{zh ? '换账户' : 'Change account'}</button>}
     </div>
-    {error && <p role="alert" className="text-red-500">{error} <a href="#/connections" className="underline">{zh ? '连接设置' : 'Connections'}</a></p>}
+    {error && <p role="alert" className="text-red-500">{error} <a href="#/connections?connection=meta" className="underline">{zh ? '连接设置' : 'Connections'}</a></p>}
     {!busy && stale && <p role="status" className="text-amber-700 dark:text-amber-300">{zh ? '日期已切换，点击刷新获取新日期数据。' : 'Date range changed. Refresh to load data for the new range.'}</p>}
     {partial && <p>{zh ? '账户列表尚有后续分页，仅展示当前返回的账户。' : 'Account list is partial; only returned accounts are selectable.'}</p>}
     {summary && !summary.rows.length && <p>{zh ? '该范围没有返回明细，不将缺失值填成零。' : 'No rows returned for this range.'}</p>}
     <div className="grid grid-cols-2 gap-3">{labels.map((label, index) => <div key={label} className="rounded-xl bg-ink-850 px-2.5 py-2"><div className="text-cream-faint">{label}</div><div className="text-[20px] font-semibold tabular-nums text-cream">{values[index]}</div></div>)}</div>
-    <p className="text-cream-faint">Pipeboard Meta Ads MCP · {zh ? '只读 · 日期范围按本机日历，可能与账户时区的今天不同；账户时区' : 'Read only · Date ranges use this computer’s calendar and may differ from today in the account timezone; account timezone'}: {summary?.account.timezone ?? (zh ? '待确认' : 'unverified')}{summary ? ` · ${zh ? '读取于' : 'Read at'} ${new Date(summary.readAt).toLocaleString()}` : ''}</p>
+    <p className="text-cream-faint">{zh ? 'Meta 官方 Ads MCP' : 'Official Meta Ads MCP'} · {zh ? '只读 · 日期范围按本机日历，可能与账户时区的今天不同；账户时区' : 'Read only · Date ranges use this computer’s calendar and may differ from today in the account timezone; account timezone'}: {summary?.account.timezone ?? (zh ? '待确认' : 'unverified')}{summary ? ` · ${zh ? '读取于' : 'Read at'} ${new Date(summary.readAt).toLocaleString()}` : ''}</p>
   </div>
 }

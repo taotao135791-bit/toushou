@@ -27,8 +27,11 @@ import { getOperationGrantManager } from '../operationGrant'
 import { validateOfficePath } from '../officeFile'
 import { AgentMessage, mapAgentMessages } from '../messageMapping'
 import { reconstructSessionMetadata, reconstructHistoricalAgents } from '../sessionMetadata'
+import { hydrateTranscriptImages } from '../sessionTranscriptFile'
+import type { ChatPromptImageRefs } from '../sessionPromptImageRefs'
 import { isSessionFilePath, isSessionUuid, readSessionUuid } from '../sessionHistory'
 import { isSessionMoving } from '../sessionProjectMove'
+import { beginComputerUseTurn, endComputerUseTurn } from '../computerUseBridge'
 import { planSpawn, removeApprovalConfig, resolvePermissionMode, spawnProcess, writeApprovalConfig } from './OmpProcess'
 import { OmpSession } from './OmpSession'
 import { sessionModelThinking } from './OmpProtocol'
@@ -369,6 +372,7 @@ export function sendMessage(
   // Capture accepted user input in Main before yielding to runtime tool calls.
   // Generation constraints cannot be replaced by model-supplied check options.
   registerBoardBuildTurn(sessionId, entry.session.cwd, text)
+  if (startsTurn) beginComputerUseTurn(sessionId, owner)
   onUserTurn?.(sessionId)
   return true
 }
@@ -467,6 +471,7 @@ export function killSession(sessionId: string): boolean {
 
 export function abortSession(sessionId: string): boolean {
   setMemoryTurnOwner(sessionId)
+  endComputerUseTurn(sessionId)
   const session = sessions.get(sessionId)
   const aborted = session?.abort() ?? false
   if (aborted && !session?.isManuallyCompacting) {
@@ -610,13 +615,14 @@ export async function steer(
   if (session && isProjectDeletionInProgress(session.cwd)) return false
   cancelPendingMemoryMutations(sessionId)
   stopThinkingForCurrentDraft(sessionId)
-  if (session) onUserTurn?.(sessionId)
   const res = await querySession(sessionId, {
     type: 'steer',
     message: mcpTurnPrompt(message, listMcpConnections),
     ...(images?.length ? { images } : {})
   })
-  return Boolean(res && res.success === true)
+  if (!res || res.success !== true) return false
+  if (session) onUserTurn?.(sessionId)
+  return true
 }
 
 /** Queue a follow-up message, delivered after the current turn finishes. */
@@ -729,12 +735,14 @@ export async function liveSessionJournal(sessionId: string): Promise<{ filePath:
 }
 
 /** Full transcript of a session, mapped to GUI chat messages (get_messages). */
-export async function getSessionMessages(sessionId: string): Promise<ChatMessage[] | null> {
+export async function getSessionMessages(sessionId: string, history?: { filePath: string; promptImages?: ChatPromptImageRefs }): Promise<ChatMessage[] | null> {
   const res = await querySession(sessionId, { type: 'get_messages' }, 15_000)
   if (!res || res.success !== true || !res.data) return null
   const raw = (res.data as { messages?: unknown }).messages
   if (!Array.isArray(raw)) return null
-  return mapAgentMessages(raw as AgentMessage[])
+  const messages = raw as AgentMessage[]
+  if (history) await hydrateTranscriptImages(messages, history.filePath, undefined, history.promptImages)
+  return mapAgentMessages(messages)
 }
 
 /** Set the session display name (single line, truncated to 60 chars). */
@@ -814,17 +822,18 @@ export async function resumeSession(
     ...(opts?.origin ? { origin: opts.origin } : {})
   })
   if (session.status === 'error') return null
-  let messages = await getSessionMessages(session.id)
   // Reconstruct per-turn model/thinking from the durable session JSONL and tag
   // each user message. Steer kind is already set by mapAgentMessages from the
   // `steering` flag. Unknown (unrecorded) metadata stays unknown — never guessed.
-  const { turns: metadata, autoThinking } = await reconstructSessionMetadata(filePath)
+  const { turns: metadata, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
+  const history = { filePath, promptImages }
+  let messages = await getSessionMessages(session.id, history)
   session.autoThinking ??= autoThinking
   if (!messages || (messages.length === 0 && metadata.length > 0)) {
     // A cold runtime (or a very large transcript) can miss the get_messages
     // round-trip. Give it one more chance before declaring the transcript
     // unavailable — but never present an empty chat for a file that has turns.
-    messages = await getSessionMessages(session.id)
+    messages = await getSessionMessages(session.id, history)
     if (!messages || (messages.length === 0 && metadata.length > 0)) {
       killSession(session.id)
       throw new ResumeTranscriptError()

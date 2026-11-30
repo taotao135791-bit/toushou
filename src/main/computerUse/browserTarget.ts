@@ -1,0 +1,159 @@
+import { isIP } from 'node:net'
+
+const chromeNames = /^(?:Google Chrome|Chrome|com\.google\.Chrome)(?:\.exe)?$/i
+const addressBarNames = /^(?:Address and search bar|Address bar|地址和搜索栏|地址栏和搜索栏|地址栏|網址列和搜尋列|網址列)$/i
+const privateHosts = /(?:^|\.)(?:local|localhost|internal|intranet|test|invalid|home|onion|lan)$/i
+const signInHosts = /^(?:accounts?|auth|identity|login|signin|sso)\./i
+const signInRoutes = /(?:^|\/)(?:accounts?\/(?:signin|login)|sign[-_]?in|log[-_]?in|logon|oauth2?|sso|password(?:-reset)?|reset-password)(?:\/|$)/i
+const sensitiveParams = /^(?:code|authorization|access_token|refresh_token|id_token|password|client_secret)$/i
+
+type UrlIntent = 'inspect' | 'open'
+type UrlError = 'invalid-chrome-url' | 'protected-meta-page' | 'protected-tiktok-page' | 'chrome-sign-in-page'
+
+export function isGoogleChrome(app: string): boolean {
+  return chromeNames.test(app.trim())
+}
+
+function hostMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith('.' + domain)
+}
+
+export function validateChromeUrl(raw: unknown, intent: UrlIntent): { url: URL } | { error: UrlError } {
+  if (typeof raw !== 'string' || !raw || raw.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(raw)) return { error: 'invalid-chrome-url' }
+  // Chrome can visually elide the HTTPS scheme in the native address field.
+  const value = intent === 'inspect' && !raw.includes('://') && /^[a-z0-9-]+\.[a-z0-9.-]+(?:[/#?]|$)/i.test(raw)
+    ? 'https://' + raw
+    : raw
+  let url: URL
+  let route: string
+  try {
+    url = new URL(value)
+    route = decodeURIComponent(url.pathname)
+  } catch {
+    return { error: 'invalid-chrome-url' }
+  }
+  const host = url.hostname.replace(/\.$/, '')
+  if ((url.protocol !== 'https:' && (intent === 'open' || url.protocol !== 'http:')) || url.username || url.password || url.port ||
+      isIP(host.replace(/^\[|\]$/g, '')) || !host.includes('.') || privateHosts.test(host)) return { error: 'invalid-chrome-url' }
+  if (['facebook.com', 'fb.com', 'meta.com'].some(domain => hostMatches(host, domain))) return { error: 'protected-meta-page' }
+  if (['ads.tiktok.com', 'business.tiktok.com', 'ads.tiktokglobalshop.com'].some(domain => hostMatches(host, domain))) {
+    return { error: 'protected-tiktok-page' }
+  }
+  if (signInHosts.test(host) || signInRoutes.test(route) ||
+      Array.from(url.searchParams.keys()).some(key => sensitiveParams.test(key))) return { error: 'chrome-sign-in-page' }
+  return { url }
+}
+
+type Node = Record<string, unknown>
+const editableRoles = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField'])
+const pressRoles = new Set([
+  'AXButton', 'AXCheckBox', 'AXDisclosureTriangle', 'AXLink', 'AXMenuButton', 'AXMenuItem', 'AXPopUpButton',
+  'AXRadioButton', 'AXTab', 'AXSwitch'
+])
+const menuOpenerRoles = new Set(['AXDisclosureTriangle', 'AXMenuButton', 'AXPopUpButton'])
+
+type ChromeControl = {
+  ref: number
+  token: string
+  role: string
+  label: string
+  canPress: boolean
+  canType: boolean
+  navigation: boolean
+}
+
+function rows(value: unknown): Node[] {
+  return Array.isArray(value)
+    ? value.filter((row): row is Node => !!row && typeof row === 'object' && !Array.isArray(row))
+    : []
+}
+
+function text(raw: unknown, limit: number): string {
+  return typeof raw === 'string' ? raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, limit) : ''
+}
+
+function chromeControls(elements: Node[], origin: string): ChromeControl[] {
+  const controls: ChromeControl[] = []
+  for (const row of elements) {
+    const token = row.element_token
+    if (row.in_web_content !== true || row.enabled === false || row.is_password === true ||
+        typeof token !== 'string' || !/^s[0-9a-f]{8}:[0-9]+$/.test(token) || typeof row.role !== 'string') continue
+    const role = row.role
+    const actions: unknown[] = Array.isArray(row.actions) ? row.actions : []
+    const canPress = pressRoles.has(role) && actions.includes('AXPress')
+    // Tokens prove this was an addressable native AX element. AXValue
+    // settable text fields can be addressable even without a named AX action.
+    const canType = editableRoles.has(role) && row.readonly !== true && row.is_read_only !== true
+    if (!canPress && !canType) continue
+    const fieldValue = canType ? text(row.value, 180) : ''
+    const label = canType
+      ? [row.title, row.description, row.placeholder, row.label]
+        .map(value => text(value, 180))
+        .find(value => value && (!fieldValue || !value.includes(fieldValue))) ?? ''
+      : text(row.label, 180)
+    const href = role === 'AXLink' ? validateChromeUrl(row.url, 'open') : undefined
+    if (href && 'error' in href && typeof row.url === 'string') continue
+    // Chrome can advertise AXShowMenu on an ordinary button because it has
+    // a context menu. Its default press still performs the button's action.
+    const navigation = canPress && ((href !== undefined && 'url' in href && href.url.origin === origin) || menuOpenerRoles.has(role))
+    controls.push({ ref: controls.length + 1, token, role, label, canPress, canType, navigation })
+    if (controls.length === 120) break
+  }
+  return controls
+}
+
+function isEditableContent(row: Node, indexed: Map<number, Node>): boolean {
+  let current: Node | undefined = row
+  // parent_index only points to earlier, indexed AX rows; cap depth as a
+  // defensive guard against malformed or cyclic payloads.
+  for (let depth = 0; current && depth < 24; depth++) {
+    if (editableRoles.has(String(current.role))) return true
+    current = typeof current.parent_index === 'number' ? indexed.get(current.parent_index) : undefined
+  }
+  return false
+}
+
+/** Cua's exact native window observation, without browser UI or editable values going to the model. */
+export function inspectChromePage(state: Node): {
+  url: URL
+  addressIndex: number
+  elements: Array<{ role: string; label: string; value?: string; href?: string }>
+  controls: ChromeControl[]
+} | { error: UrlError | 'chrome-page-unverified' } {
+  const elements = rows(state.elements)
+  const addresses = elements.filter(row => row.role === 'AXTextField' && row.in_web_content !== true &&
+    [row.label, row.title, row.description].some(label => typeof label === 'string' && addressBarNames.test(label.trim())))
+  if (state.degraded === true || addresses.length !== 1 || !Number.isSafeInteger(addresses[0].element_index)) {
+    return { error: 'chrome-page-unverified' }
+  }
+  const result = validateChromeUrl(addresses[0].value, 'inspect')
+  if ('error' in result) return result
+
+  const content = [...rows(state.observations), ...elements].filter(row => row.in_web_content === true)
+  if (content.some(row => row.is_password === true || row.role === 'AXSecureTextField' || row.subrole === 'AXSecureTextField')) {
+    return { error: 'chrome-sign-in-page' }
+  }
+  if (!content.length) return { error: 'chrome-page-unverified' }
+  const indexed = new Map(elements.flatMap(row => typeof row.element_index === 'number' ? [[row.element_index, row] as const] : []))
+  const readable = content.filter(row => !isEditableContent(row, indexed))
+    .map(row => {
+      const label = text(row.label, 180)
+      const value = text(row.value, 240)
+      const link = row.role === 'AXLink' ? validateChromeUrl(row.url, 'open') : undefined
+      const href = link && 'url' in link && link.url.origin === result.url.origin ? link.url.href : undefined
+      return { role: text(row.role, 60), label, ...(value && value !== label && { value }), ...(href && { href }) }
+    })
+    .filter(row => row.label || row.value)
+    .slice(0, 120)
+  return { url: result.url, addressIndex: Number(addresses[0].element_index), elements: readable,
+    controls: chromeControls(elements, result.url.origin) }
+}
+
+export function isStableChromePage(state: Node, verified: Node, addressIndex: number): boolean {
+  // The subsequent unchanged read reports which indexed control is focused.
+  // An active omnibox edit is not evidence of the tab's committed URL.
+  const focusedIndex = typeof verified.focused_element === 'string' ? /^\[(\d+)\] /.exec(verified.focused_element)?.[1] : undefined
+  return verified.since_status === 'no_change' && verified.window_title === state.window_title &&
+    verified.pid === state.pid && verified.window_id === state.window_id &&
+    (focusedIndex === undefined || Number(focusedIndex) !== addressIndex)
+}

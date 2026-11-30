@@ -16,7 +16,7 @@ import { metaReadingDataset } from '../shared/metaReadingDataset'
 
 type MetaBoardInput = { action: 'accounts' } | { action: 'summary'; accountId: string; range: MetaReadingSummary['range']; window: BoardDateWindow }
 type MetaBoardResult = MetaReadingResult<MetaReadingSummary | { accounts: MetaReadingAccount[]; partial: boolean }>
-async function defaultMetaRead(input: MetaBoardInput): Promise<MetaBoardResult> { return (await import('./metaConnection')).readMetaBoard(input) }
+async function defaultMetaRead(input: MetaBoardInput): Promise<MetaBoardResult> { return (await import('./integrations/meta/CodexMetaBoardReader')).readCodexMetaBoard(input) }
 export async function readBoardMetaAccounts(): Promise<MetaReadingResult<{ accounts: MetaReadingAccount[]; partial: boolean }>> {
   const result = await defaultMetaRead({ action: 'accounts' })
   return result.ok && 'accounts' in result.data ? { ok: true, data: result.data } : result.ok ? { ok: false, error: 'meta-accounts-unavailable' } : result

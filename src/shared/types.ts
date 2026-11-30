@@ -347,7 +347,7 @@ export interface ReplyForkTarget {
 }
 
 export type SessionEvent =
-  | { type: 'reply_completed'; sessionId: string; replyKey: string }
+  | { type: 'reply_completed'; sessionId: string; replyKey?: string; images?: Pick<PromptImage, 'data' | 'mimeType'>[] }
   | { type: 'title_changed'; sessionId: string; title: string; source: SessionTitleSource; revision: number }
   | { type: 'connected'; sessionId: string }
   | {
@@ -1005,6 +1005,12 @@ export interface PackageActionResult {
 }
 
 // ---------------------------------------------------------------------------
+export interface ComputerUseStatus {
+  readiness: 'ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+}
+
+export type ComputerUsePermission = 'accessibility' | 'screen'
+
 // Kimi Computer Use bridge — Kimi CU stays a separate, user-installed local
 // runtime. These are deliberately status/configuration records only: raw
 // executable paths, MCP traffic and desktop screenshots never cross preload.
@@ -1835,7 +1841,7 @@ export interface ProjectKnowledgeInfo {
 export type InstallStatus =
   | { type: 'idle' }
   | { type: 'downloading'; progress: number; message: string }
-  | { type: 'installing'; message: string }
+  | { type: 'installing'; message: string; stage?: 'checking' | 'verifying' | 'preparing' }
   | { type: 'success' }
   | { type: 'error'; message: string }
 

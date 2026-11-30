@@ -3,8 +3,7 @@ import { createServer, IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import { app } from 'electron'
-import { BrowserWindow } from 'electron'
+import { app, BrowserWindow, type WebContents } from 'electron'
 import {
   ensureBrowserPanel,
   getActiveBrowserPanel,
@@ -138,6 +137,7 @@ export interface BrowserUseRequest {
   accountId?: string
   limit?: number
   ref?: number
+  includeImage?: boolean
   /** Snapshot provenance token returned by browser_snapshot. Required for DOM refs. */
   snapshotId?: string
   text?: string
@@ -148,7 +148,7 @@ export interface BrowserUseRequest {
 }
 
 export type BrowserUseResult =
-  | { ok: true; url?: string; title?: string; text?: string; elements?: Array<Record<string, unknown>>; imagePath?: string; reading?: FbAdsCampaignReading; verified?: boolean; stored?: boolean | string; readings?: unknown[]; snapshotId?: string; tabId?: number; observedAt?: number; truncated?: boolean }
+  | { ok: true; url?: string; title?: string; text?: string; elements?: Array<Record<string, unknown>>; imagePath?: string; image?: { data: string; mimeType: 'image/jpeg' }; reading?: FbAdsCampaignReading; verified?: boolean; stored?: boolean | string; readings?: unknown[]; snapshotId?: string; tabId?: number; observedAt?: number; truncated?: boolean }
   | { ok: false; error: string; text?: string; url?: string; title?: string }
 
 const ACTION_NAMES = new Set<string>([
@@ -218,7 +218,7 @@ export function parseBrowserUseRequest(raw: unknown): BrowserUseRequest | null {
       return { action: 'scroll', direction, amount }
     }
     case 'screenshot':
-      return { action: 'screenshot' }
+      return { action: 'screenshot', ...(body.includeImage === true && { includeImage: true }) }
     case 'back':
       return { action: 'back' }
     case 'forward':
@@ -518,6 +518,62 @@ function exec<T>(script: string, requireVisible = true): Promise<T> {
   if (!panel) return Promise.reject(new Error('panel-not-open'))
   if (requireVisible && !isBrowserPanelVisible()) return Promise.reject(new Error('panel-hidden'))
   return panel.webContents.executeJavaScript(script, true) as Promise<T>
+}
+
+const BROWSER_CURSOR_WORLD = 1002
+const BROWSER_CURSOR_DURATION_MS = 760
+const browserCursorExpiresAt = new WeakMap<WebContents, number>()
+
+function setBrowserAgentCursor(wc: WebContents, point: { x: number; y: number } | null): Promise<void> {
+  if (wc.isDestroyed()) return Promise.resolve()
+  if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y))) return Promise.resolve()
+  if (point) browserCursorExpiresAt.set(wc, Date.now() + BROWSER_CURSOR_DURATION_MS)
+  else browserCursorExpiresAt.delete(wc)
+
+  // The overlay is confined to this browser view. Use an isolated world and
+  // shadow root so the page's JS and styles don't affect the cursor artwork.
+  const code = `(() => {
+    const key = Symbol.for('toushou.browser-agent-cursor')
+    globalThis[key]?.remove()
+    delete globalThis[key]
+    const point = ${JSON.stringify(point)}
+    if (!point || point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight) return
+
+    const marker = document.createElement('div')
+    marker.setAttribute('aria-hidden', 'true')
+    marker.inert = true
+    marker.style.cssText = 'all:initial!important;position:fixed!important;pointer-events:none!important;z-index:2147483647!important;width:28px!important;height:28px!important'
+    marker.style.setProperty('left', (point.x - 3) + 'px', 'important')
+    marker.style.setProperty('top', (point.y - 3) + 'px', 'important')
+    const shadow = marker.attachShadow({ mode: 'closed' })
+    const namespace = 'http://www.w3.org/2000/svg'
+    const icon = document.createElementNS(namespace, 'svg')
+    icon.setAttribute('viewBox', '0 0 28 28')
+    icon.setAttribute('width', '28')
+    icon.setAttribute('height', '28')
+    icon.style.filter = 'drop-shadow(0 2px 3px #263d7255)'
+    const arrow = document.createElementNS(namespace, 'path')
+    arrow.setAttribute('d', 'M3 3l19 9-8 2-3 8z')
+    arrow.setAttribute('fill', '#4779ef')
+    arrow.setAttribute('stroke', '#fff')
+    arrow.setAttribute('stroke-width', '1.75')
+    arrow.setAttribute('stroke-linejoin', 'round')
+    icon.append(arrow)
+    shadow.append(icon)
+    document.documentElement.append(marker)
+    globalThis[key] = marker
+    icon.animate([{ opacity: 1 }, { opacity: 1, offset: 0.68 }, { opacity: 0 }], {
+      duration: ${BROWSER_CURSOR_DURATION_MS}, fill: 'forwards'
+    })
+    setTimeout(() => {
+      marker.remove()
+      if (globalThis[key] === marker) delete globalThis[key]
+    }, ${BROWSER_CURSOR_DURATION_MS})
+  })()`
+  return wc.executeJavaScriptInIsolatedWorld(BROWSER_CURSOR_WORLD, [{ code }]).then(
+    () => undefined,
+    () => undefined // Decoration is best-effort when the view is navigating or closing.
+  )
 }
 
 function currentPage(requireVisible = true): { url: string; title: string } {
@@ -894,6 +950,7 @@ export async function runAction(
       const panel = getActiveBrowserPanel()
       if (!panel) return { ok: false, error: 'panel-not-open' }
       const wc = panel.webContents
+      void setBrowserAgentCursor(wc, center)
       wc.sendInputEvent({ type: 'mouseMove', x: center.x, y: center.y })
       wc.sendInputEvent({ type: 'mouseDown', x: center.x, y: center.y, button: 'left', clickCount: 1 })
       wc.sendInputEvent({ type: 'mouseUp', x: center.x, y: center.y, button: 'left', clickCount: 1 })
@@ -957,14 +1014,20 @@ export async function runAction(
       const panel = getActiveBrowserPanel()
       if (!panel) return { ok: false, error: 'panel-not-open' }
       if (!isBrowserPanelVisible()) return { ok: false, error: 'panel-hidden' }
+      const wc = panel.webContents
+      if ((browserCursorExpiresAt.get(wc) ?? 0) > Date.now()) {
+        // Tool screenshots describe the page itself. Bound the cleanup wait
+        // so a busy renderer cannot hold the action queue.
+        await Promise.race([setBrowserAgentCursor(wc, null), new Promise<void>((resolve) => setTimeout(resolve, 50))])
+      }
       // Electron can return an empty NativeImage for the first compositor
       // frame after a WebContentsView is shown or reattached. Retry empty
       // captures for ~3s without waiting on page-owned animation callbacks:
       // a page can pause those callbacks and would block the browser queue.
-      let image = await panel.webContents.capturePage()
+      let image = await wc.capturePage()
       for (let attempt = 0; image.isEmpty() && attempt < 11; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 250))
-        image = await panel.webContents.capturePage()
+        image = await wc.capturePage()
       }
       if (image.isEmpty()) return { ok: false, error: 'empty-capture' }
       const dir = path.join(app.getPath('userData'), 'browser-use')
@@ -981,7 +1044,12 @@ export async function runAction(
       } catch {
         // ignore cleanup errors
       }
-      return { ok: true, imagePath: file }
+      if (!req.includeImage) return { ok: true, imagePath: file }
+      const imageSize = image.getSize()
+      const viewportScale = Math.min(1, 1200 / Math.max(imageSize.width, imageSize.height))
+      const preview = (viewportScale < 1 ? image.resize({ width: Math.max(1, Math.round(imageSize.width * viewportScale)) }) : image).toJPEG(75)
+      return { ok: true, imagePath: file, ...(preview && preview.length < 700_000 &&
+        { image: { data: preview.toString('base64'), mimeType: 'image/jpeg' as const } }) }
     }
     case 'back':
     case 'forward': {
@@ -1849,7 +1917,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         latestSnapshotBySession.clear()
       }
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(serializeBoundedJson(result))
+      res.end(result.ok && result.image ? JSON.stringify(result) : serializeBoundedJson(result))
     } catch (err) {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(serializeBoundedJson({ ok: false, error: err instanceof Error ? err.message : 'action-failed' }))

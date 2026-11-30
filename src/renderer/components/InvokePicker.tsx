@@ -2,40 +2,56 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { BookOpen, ChevronRight, Command, Layers, Link2, Wrench } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import BrandIcon from './BrandIcon'
+import type { McpConnectionInfo } from '@shared/connections'
 import { BundledSkillEntry, LaunchableTool, SkillEntry, SlashCommand } from '@shared/types'
 import { formatSkillChatMessage } from '@shared/skills'
-import { isMcpMentionName } from '@shared/mcpMentions'
 import MenuPortal from './MenuPortal'
 import { useT } from '../i18n'
 import { useAppStore } from '../store'
 import { showNotice } from '../lib/notice'
 import { ComposerInvocation } from '../lib/composerInvocation'
+import { displayMcpConnection, listInvokableMcpConnections } from '../lib/mcpConnectionDisplay'
 
 interface InvokeItem {
   id: string
   label: string
   description?: string
   group: 'tool' | 'command' | 'skill' | 'plugin' | 'connection'
-  brand?: ConnectionBrand
-  choice: ComposerInvocation | { kind: 'personalSkill'; id: string }
+  brand?: React.ComponentProps<typeof BrandIcon>['brand']
+  choice: ComposerInvocation | { kind: 'personalSkill'; id: string } | { kind: 'connectionSettings'; detail: string }
 }
 
 interface InvokeLists {
   tools: LaunchableTool[]
   personalSkills: SkillEntry[]
   bundledSkills: BundledSkillEntry[]
-  mcpServers: string[]
+  mcpServers: McpConnectionInfo[]
 }
 
-type ConnectionBrand = 'feishu' | 'dingtalk' | 'facebook' | 'tiktok' | 'appsflyer' | 'figma'
-interface ConnectionOption {
-  brand: ConnectionBrand
-  label: string
-  mcpName?: string
+interface ConnectionState {
+  status: string
+  connected?: boolean
+  lastConnectedAt?: number
+  tokenExpiresAt?: number
+  configured?: boolean
+  canDisconnect?: boolean
 }
+
+const CONNECTIONS = {
+  feishu: { brand: 'feishu', label: 'connections.feishu', read: 'feishuStatus', packageName: 'toushou-feishu-toolkit' },
+  dingtalk: { brand: 'dingtalk', label: 'connections.dingTalk', read: 'dingTalkStatus', packageName: 'toushou-dingtalk-toolkit' },
+  tiktok: { brand: 'tiktok', label: 'TikTok Ads', read: 'tiktokStatus', mcpName: 'tiktok-ads', packageName: 'toushou-tiktok-toolkit' },
+  meta: { brand: 'facebook', label: 'Meta Ads', read: 'metaAdsStatus' },
+  appsflyer: { brand: 'appsflyer', label: 'AppsFlyer', read: 'appsflyerStatus', mcpName: 'appsflyer', packageName: 'toushou-appsflyer-toolkit' },
+  adjust: { brand: 'adjust', label: 'Adjust', read: 'adjustConnectionStatus', packageName: 'toushou-adjust-toolkit' },
+  figma: { brand: 'figma', label: 'Figma', read: 'figmaStatus', mcpName: 'figma' }
+} as const
+type ConnectionId = keyof typeof CONNECTIONS
+const connectionIds = Object.keys(CONNECTIONS) as ConnectionId[]
+const connectionPackages = new Set<string>(Object.values(CONNECTIONS).flatMap(option => 'packageName' in option ? [option.packageName] : []))
 
 const EMPTY_LISTS: InvokeLists = { tools: [], personalSkills: [], bundledSkills: [], mcpServers: [] }
-const GROUPS: InvokeItem['group'][] = ['tool', 'command', 'skill', 'connection', 'plugin']
+const GROUPS: InvokeItem['group'][] = ['connection', 'tool', 'command', 'skill', 'plugin']
 const GROUP_ICONS = { tool: Wrench, command: Command, skill: BookOpen, plugin: Layers, connection: Link2 }
 
 const LIST_TTL_MS = 30_000
@@ -103,8 +119,8 @@ export default function InvokePicker({
   const filterLabel = t(tray ? 'composer.pluginsSearch' : 'composer.invoke.filter')
   const language = useAppStore((s) => s.language)
   const [lists, setLists] = useState<InvokeLists>(EMPTY_LISTS)
-  const [loading, setLoading] = useState(4)
-  const [connections, setConnections] = useState<ConnectionOption[]>([])
+  const [loading, setLoading] = useState(4 + connectionIds.length)
+  const [connections, setConnections] = useState<Partial<Record<ConnectionId, ConnectionState>>>({})
   const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -124,11 +140,7 @@ export default function InvokePicker({
       })
     }
     // Start MCP immediately and resolve it independently of the native package probes.
-    load('mcpServers', async () =>
-      (await window.electronAPI.mcpList?.() ?? [])
-        .filter(({ enabled, name }) => enabled && isMcpMentionName(name))
-        .map(({ name }) => name)
-    )
+    load('mcpServers', listInvokableMcpConnections)
     load('personalSkills', personalCatalog.load)
     load('tools', tray ? pluginsCatalog.load : toolsCatalog.load)
     load('bundledSkills', bundledCatalog.load)
@@ -136,28 +148,17 @@ export default function InvokePicker({
   }, [tray])
 
   useEffect(() => {
-    if (!tray) return
     let cancelled = false
     const api = window.electronAPI
-    const choices: Array<ConnectionOption & { read: () => Promise<{ status: string; connected?: boolean }> }> = [
-      { brand: 'feishu', label: t('connections.feishu'), read: api.feishuStatus },
-      { brand: 'dingtalk', label: t('connections.dingTalk'), read: api.dingTalkStatus },
-      { brand: 'facebook', label: 'Meta Ads', mcpName: 'meta-ads', read: api.metaAdsStatus },
-      { brand: 'tiktok', label: 'TikTok Ads', mcpName: 'tiktok-ads', read: api.tiktokStatus },
-      { brand: 'appsflyer', label: 'AppsFlyer', mcpName: 'appsflyer', read: api.appsflyerStatus },
-      { brand: 'figma', label: 'Figma', mcpName: 'figma', read: api.figmaStatus }
-    ]
-    setConnections([])
-    for (const { read, ...option } of choices) {
-      if (!read) continue
-      void Promise.resolve().then(read).then(state => {
-        if (!cancelled && (state.connected || state.status === 'connected')) {
-          setConnections(current => [...current, option])
-        }
-      }).catch(() => undefined)
+    for (const id of connectionIds) {
+      void Promise.resolve().then<ConnectionState | undefined>(() => api[CONNECTIONS[id].read]?.()).then(state => {
+        if (!cancelled && state) setConnections(current => ({ ...current, [id]: state }))
+      }).catch(() => undefined).finally(() => {
+        if (!cancelled) setLoading(current => current - 1)
+      })
     }
     return () => { cancelled = true }
-  }, [tray, t])
+  }, [])
 
   useLayoutEffect(() => () => { pendingSkill.current = null }, [])
 
@@ -166,6 +167,7 @@ export default function InvokePicker({
     const available = new Set(commands.map(({ name }) => `/${name}`))
     const displayed = new Set<string>()
     for (const tool of lists.tools) {
+      if (!tool.command && connectionPackages.has(tool.packageName)) continue
       if (tool.command) {
         if (liveSession && !available.has(tool.command)) continue
         displayed.add(tool.command)
@@ -193,25 +195,40 @@ export default function InvokePicker({
       rows.push({ id: `bundled:${skill.id}`, label: skill.name, description: skill.description, group: 'skill', choice: { kind: 'skill', text: skill.prompt.trim() } })
     }
     const managed = new Set<string>()
-    for (const { brand, label, mcpName } of connections) {
-      // Managed MCP connections use the same explicit invocation as typing @.
-      // The workspace connectors without an MCP name are invoked by their CLI instructions.
-      if (mcpName && !lists.mcpServers.includes(mcpName)) continue
+    const mcpServersByName = new Map(lists.mcpServers.map(entry => [entry.name, entry]))
+    for (const id of connectionIds) {
+      const option = CONNECTIONS[id]
+      const { brand, label: name } = option
+      const label = name === 'connections.feishu' || name === 'connections.dingTalk' ? t(name) : name
+      const server = 'mcpName' in option ? mcpServersByName.get(option.mcpName) : undefined
+      const independentServer = server && !server.managed && displayMcpConnection(server, t).brand === brand
+      const mcpName = server && (server.managed || independentServer) ? server.name : undefined
+      const state = connections[id]
+      const connected = state?.connected || state?.status === 'connected'
+      const configured = state?.status !== 'disconnected' &&
+        (state?.status === 'expired' || state?.lastConnectedAt || state?.tokenExpiresAt || state?.configured || state?.canDisconnect)
+      if (!connected && !configured && !mcpName) continue
       if (mcpName) managed.add(mcpName)
+      const needsSetup = !independentServer && state && !connected
+      const expired = state?.status === 'expired' || Boolean(state?.tokenExpiresAt && state.tokenExpiresAt <= Date.now())
       rows.push({
-        id: `connection:${brand}`, label, brand, group: 'connection',
-        choice: mcpName ? { kind: 'mcp', name: mcpName } : { kind: 'insert', text: t('composer.useConnection', { name: label }) }
+        id: `connection:${id}`, label, brand, group: 'connection',
+        description: needsSetup ? t(expired ? 'connections.overview.expired' : 'connections.overview.error') : undefined,
+        choice: needsSetup || (id === 'figma' && !mcpName) ? { kind: 'connectionSettings', detail: id }
+          : mcpName ? { kind: 'mcp', name: mcpName }
+          : { kind: 'insert', text: t('composer.useConnection', { name: label }) }
       })
     }
-    for (const name of lists.mcpServers) {
-      if (managed.has(name)) continue
-      rows.push({ id: `mcp:${name}`, label: name, group: 'plugin', choice: { kind: 'mcp', name } })
+    for (const entry of lists.mcpServers) {
+      if (managed.has(entry.name)) continue
+      rows.push({ id: `mcp:${entry.name}`, ...displayMcpConnection(entry, t), group: 'connection', choice: { kind: 'mcp', name: entry.name } })
     }
     const needle = query.trim().toLowerCase()
     const filtered = needle ? rows.filter(({ label, description, choice, brand }) =>
       label.toLowerCase().includes(needle) || brand?.includes(needle) ||
       description?.toLowerCase().includes(needle) ||
-      (choice.kind === 'slash' && choice.command.toLowerCase().includes(needle))
+      (choice.kind === 'slash' && choice.command.toLowerCase().includes(needle)) ||
+      (choice.kind === 'mcp' && choice.name.toLowerCase().includes(needle))
     ) : rows
     return GROUPS.map((group) => ({ group, rows: filtered.filter((item) => item.group === group) }))
       .filter(({ rows }) => rows.length > 0)
@@ -244,6 +261,8 @@ export default function InvokePicker({
         kind: 'skill',
         text: formatSkillChatMessage(result.entry.name, result.content, language)
       })
+    } else if (choice.kind === 'connectionSettings') {
+      navigate(`/connections?connection=${choice.detail}`)
     } else {
       onPickRef.current(choice)
     }

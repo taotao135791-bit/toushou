@@ -5,6 +5,7 @@ import { modelInputs, RuntimeModelInfo } from '../../../shared/types'
 import { modelTokenLimit } from '../../../shared/modelCatalog'
 import { detectCli } from '../OmpCapabilities'
 import { NativeModelThinking, nativeModelThinking, modelThinkingEfforts } from '../modelThinking'
+import { compactModelRows, isCompactModelCatalog } from './OmpCompactModelCatalog'
 
 /**
  * Static model catalog — the preset model names per provider that the
@@ -16,10 +17,11 @@ import { NativeModelThinking, nativeModelThinking, modelThinkingEfforts } from '
  * 1. The installed omp's bundled catalog (`@oh-my-pi/pi-catalog` next to the
  *    CLI) — exactly matches what the local runtime can run. Absent when omp
  *    is a single-file binary without a node_modules tree.
- * 2. A refreshed copy downloaded from the oh-my-pi repo into userData
- *    (`refreshModelCatalog`) — newer than the bundled snapshot.
+ * 2. A refreshed compact copy downloaded from the oh-my-pi repo into userData
+ *    (`refreshModelCatalog`) — newer than the bundled snapshot. Legacy cached
+ *    copies can supply missing IDs after the bundled compact catalog.
  * 3. The snapshot bundled with this app (`resources/pi-catalog/models.json`)
- *    — always present, updated when the app itself is rebuilt.
+ *    — the compact 19.3.0 catalog projected to the metadata TouShou uses.
  */
 
 export const CATALOG_URL =
@@ -37,17 +39,10 @@ export interface CatalogOrigin {
   path: string
 }
 
-interface CatalogEntry {
-  id?: unknown
-  name?: unknown
-  provider?: unknown
-  reasoning?: unknown
-  baseUrl?: unknown
-  api?: unknown
-  input?: unknown
-  contextWindow?: unknown
-  maxTokens?: unknown
-  thinking?: unknown
+interface ParsedCatalog {
+  compact: boolean
+  models: RuntimeModelInfo[]
+  thinking: Map<string, NativeModelThinking>
 }
 
 /** userData copy written by refreshModelCatalog; injectable for tests. */
@@ -104,11 +99,7 @@ export async function listOmpModelCatalog(
 
 /** Highest-priority catalog source available ('none' when empty). */
 export function catalogOrigin(extra: { userDataDir?: string; appPath?: string } = {}): CatalogOrigin['origin'] | 'none' {
-  const layers = catalogLayers(extra)
-  for (const layer of layers) {
-    if (parseCatalogFile(layer.path)) return layer.origin
-  }
-  return 'none'
+  return readCatalogLayers(catalogLayers(extra))[0]?.origin ?? 'none'
 }
 
 /** A newer catalog can add capabilities missing from the installed catalog. */
@@ -125,6 +116,19 @@ export function listOmpModelCapabilities(
   return nativeMetadata(extra).models
 }
 
+function readCatalogLayers(layers: CatalogOrigin[]) {
+  const available = layers.flatMap(layer => {
+    const catalog = parseCatalogFile(layer.path)
+    return catalog ? [{ ...layer, catalog }] : []
+  })
+  const refreshed = available.findIndex(layer => layer.origin === 'refreshed' && !layer.catalog.compact)
+  if (refreshed >= 0 && available.some(layer => layer.origin === 'bundled' && layer.catalog.compact)) {
+    const [legacy] = available.splice(refreshed, 1)
+    available.push(legacy)
+  }
+  return available
+}
+
 function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
   const layers = catalogLayers(extra)
   const source = layers.map(({ path }) => path).join('\0')
@@ -134,8 +138,8 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
   const models = new Map<string, RuntimeModelInfo>()
   // Older discovery entries use false for models they don't recognize. A later
   // layer can supply the concrete capability for the exact provider and ID.
-  for (const { path } of layers) {
-    for (const model of parseCatalogFile(path, thinking) ?? []) {
+  for (const { catalog } of readCatalogLayers(layers)) {
+    for (const model of catalog.models) {
       const preferred = models.get(model.selector)
       if (!preferred) models.set(model.selector, model)
       else if (preferred.api === model.api && preferred.baseUrl === model.baseUrl) {
@@ -144,6 +148,22 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
         preferred.maxTokens ??= model.maxTokens
       }
     }
+    for (const [selector, config] of catalog.thinking) {
+      if (!thinking.has(selector)) thinking.set(selector, config)
+    }
+  }
+  // DeepSeek publishes these limits for the official Flash alias, which were
+  // already supported by TouShou before pinning OMP 19.3.0.
+  const deepseekFlash = models.get('deepseek/deepseek-flash')
+  if (deepseekFlash?.api === 'openai-completions' && deepseekFlash.baseUrl?.replace(/\/+$/, '') === 'https://api.deepseek.com') {
+    deepseekFlash.name = 'DeepSeek-V4.1-Flash'
+    deepseekFlash.input = ['text', 'image']
+    deepseekFlash.contextWindow = 1_048_576
+    deepseekFlash.maxTokens = 393_216
+    const config = nativeModelThinking({ mode: 'effort', efforts: ['low', 'high', 'max'], defaultLevel: 'high' })!
+    deepseekFlash.reasoning = true
+    deepseekFlash.thinking = modelThinkingEfforts(config)
+    thinking.set(deepseekFlash.selector, config)
   }
   const sorted = Array.from(models.values()).sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name))
   const result = { source, thinking, models, sorted }
@@ -152,48 +172,53 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
 }
 
 /** Parse a catalog file; null when missing or not the expected shape. */
-function parseCatalogFile(file: string, modelThinking?: Map<string, NativeModelThinking>): RuntimeModelInfo[] | null {
-  let parsed: Record<string, Record<string, CatalogEntry>>
+function parseCatalogFile(file: string): ParsedCatalog | null {
   try {
-    parsed = JSON.parse(readFileSync(file, 'utf-8'))
+    return parseCatalogData(JSON.parse(readFileSync(file, 'utf-8')))
   } catch {
     return null
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseCatalogData(parsed: unknown): ParsedCatalog | null {
+  if (!record(parsed)) return null
+  const compact = isCompactModelCatalog(parsed)
+  const rows = compact ? compactModelRows(parsed) : Object.entries(parsed).flatMap(([providerId, entries]) => {
+    if (!record(entries)) return []
+    return Object.values(entries).filter(record).map(entry => ({ providerId, entry }))
+  })
+  if (!rows) return null
   const models: RuntimeModelInfo[] = []
-  for (const providerId of Object.keys(parsed)) {
-    const byProvider = parsed[providerId]
-    if (!byProvider || typeof byProvider !== 'object') continue
-    for (const entry of Object.values(byProvider)) {
-      const e = entry as CatalogEntry | undefined
-      if (!e || typeof e.id !== 'string') continue
-      const provider = typeof e.provider === 'string' ? e.provider : providerId
-      // Older, provider-less snapshots used a fully qualified ID here.
-      const id = e.provider === undefined && e.id.startsWith(`${provider}/`) ? e.id.slice(provider.length + 1) : e.id
-      // OMP's models --json format prefixes the entire raw model ID, including
-      // its own namespaces (e.g. openrouter/openrouter/auto).
-      const selector = `${provider}/${id}`
-      if (modelThinking && e.reasoning === true) {
-        const config = nativeModelThinking(e.thinking)
-        if (config && !modelThinking.has(selector)) modelThinking.set(selector, config)
-      }
-      models.push({
-        provider,
-        id,
-        selector,
-        name: typeof e.name === 'string' ? e.name : e.id,
-        input: modelInputs(e.input),
-        contextWindow: modelTokenLimit(e.contextWindow),
-        maxTokens: modelTokenLimit(e.maxTokens),
-        reasoning: e.reasoning === true,
-        thinking: modelThinkingEfforts(e.thinking),
-        baseUrl: typeof e.baseUrl === 'string' ? e.baseUrl : undefined,
-        api: typeof e.api === 'string' ? e.api : undefined
-      })
+  const thinking = new Map<string, NativeModelThinking>()
+  for (const { providerId, entry } of rows) {
+    if (typeof entry.id !== 'string' || !entry.id || (entry.kind !== undefined && entry.kind !== 'chat')) continue
+    const provider = typeof entry.provider === 'string' ? entry.provider : providerId
+    // Older, provider-less snapshots used a fully qualified ID here. Compact
+    // rows have the actual wire ID, including any provider namespaces.
+    const id = !compact && entry.provider === undefined && entry.id.startsWith(`${provider}/`)
+      ? entry.id.slice(provider.length + 1) : entry.id
+    const selector = `${provider}/${id}`
+    if (entry.reasoning === true) {
+      const config = nativeModelThinking(entry.thinking)
+      if (config && !thinking.has(selector)) thinking.set(selector, config)
     }
+    models.push({
+      provider, id, selector,
+      name: typeof entry.name === 'string' ? entry.name : entry.id,
+      input: modelInputs(entry.input),
+      contextWindow: modelTokenLimit(entry.contextWindow),
+      maxTokens: modelTokenLimit(entry.maxTokens),
+      reasoning: entry.reasoning === true,
+      thinking: modelThinkingEfforts(entry.thinking),
+      baseUrl: typeof entry.baseUrl === 'string' ? entry.baseUrl : undefined,
+      api: typeof entry.api === 'string' ? entry.api : undefined
+    })
   }
-  if (models.length === 0) return null
-  return models
+  return models.length ? { compact, models, thinking } : null
 }
 
 /**
@@ -217,21 +242,15 @@ export async function refreshModelCatalog(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
-  // Validate before replacing the known-good copy: provider map with models.
+  // Validate before replacing the known-good copy using the same parser.
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
     return { ok: false, error: 'downloaded file is not JSON' }
   }
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    Array.isArray(parsed) ||
-    Object.keys(parsed).length < 10
-  ) {
-    return { ok: false, error: 'downloaded catalog looks wrong' }
-  }
+  const catalog = parseCatalogData(parsed)
+  if (!catalog) return { ok: false, error: 'downloaded catalog looks wrong' }
   try {
     mkdirSync(dirname(target), { recursive: true })
     const tmp = `${target}.tmp-${process.pid}`
@@ -241,5 +260,5 @@ export async function refreshModelCatalog(
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
   metadataCache = undefined
-  return { ok: true, providers: Object.keys(parsed).length }
+  return { ok: true, providers: new Set(catalog.models.map(model => model.provider)).size }
 }

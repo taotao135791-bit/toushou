@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest'
 
 const require_ = createRequire(import.meta.url)
 
-describe('DingTalk connection in Electron', () => {
-  it('signs in to DingTalk from one button and handles cancellation, organization access, verification and disconnect', { timeout: 60_000 }, () => {
+describe('Connection overview and detail in Electron', () => {
+  it('opens DingTalk and Adjust and exercises their sign-in, verification and disconnect paths', { timeout: 60_000 }, () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'dingtalk-ui-'))
     try {
       const root = path.dirname(require_.resolve('electron/package.json'))
@@ -28,7 +28,7 @@ describe('DingTalk connection in Electron', () => {
       expect(result.status, result.error?.message || result.stderr).toBe(0)
       expect(JSON.parse(readFileSync(path.join(dir, 'result.json'), 'utf8'))).toEqual({
         officialAssetAndPlacement: true, signInScope: true, oneClick: true, cancelled: true, organizationAccess: true,
-        connected: true, check: true, disconnect: true
+        connected: true, check: true, disconnect: true, adjustOverview: true, adjustAuthorization: true, adjustDisconnected: true
       })
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -49,6 +49,10 @@ const installing = { ...idle, state: 'installing', status: 'connecting' }
 const authorizing = { ...installed, state: 'authorizing', status: 'waiting_for_user' }
 const connected = { ...installed, state: 'connected', status: 'connected', configured: true, accountName: '测试账号', organizationName: '测试组织' }
 const accessRequired = { ...installed, state: 'error', status: 'needs_attention', lastError: 'organization-access-required' }
+const adjustIdle = { status: 'disconnected', canDisconnect: false }
+const adjustReady = { status: 'connected', canDisconnect: true, checkedAt: 1700000000000 }
+let adjustStatus = adjustIdle
+window.finishAdjustAuthorization = () => adjustStatus = adjustReady
 const listeners = new Set()
 const publish = (snapshot) => { for (const listener of listeners) listener(snapshot); return snapshot }
 let cliInstalled = false
@@ -101,6 +105,11 @@ window.electronAPI = {
   ttReadingAdvertisers: async () => ({ selected: [], granted: [] }),
   metaAdsStatus: async () => disconnected, onMetaAdsStatus: ignoreEvents,
   appsflyerStatus: async () => disconnected, onAppsFlyerStatus: ignoreEvents,
+  adjustConnectionStatus: async () => adjustStatus,
+  adjustConnectionConnect: async () => adjustStatus = { ...adjustIdle, status: 'waiting_for_user' },
+  adjustConnectionCancel: async () => adjustStatus = adjustIdle,
+  adjustConnectionCheck: async () => adjustStatus,
+  adjustConnectionDisconnect: async () => adjustStatus = adjustIdle,
   figmaStatus: async () => disconnected, onFigmaStatus: ignoreEvents,
   mcpList: async () => [], adsCopyModelsList: async () => ({ mode: 'chat', providers: [] })
 }
@@ -167,7 +176,25 @@ app.whenReady().then(async () => {
     await click('断开连接')
     await wait('card.querySelector("[role=status]").textContent === "未连接" && card.textContent.includes("钉钉账号登录")')
     const disconnect = await js('window.dingFixture.calls.includes("disconnect") && !card.textContent.includes("测试账号")')
-    fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ officialAssetAndPlacement, signInScope, oneClick, cancelled, organizationAccess, connected, check, disconnect }))
+    await js('(document.querySelector("[data-connections-back]").click(), null)')
+    await wait('document.querySelector("[data-connection-row=adjust]")?.textContent.includes("未连接")')
+    const adjustOverview = await js('document.querySelector("[data-connection-row=adjust]").previousElementSibling.dataset.connectionRow === "appsflyer" && ![...document.querySelectorAll("li:not([data-connection-row])")].some(row => row.textContent.includes("Adjust"))')
+    await js('(document.querySelector("#connection-open-adjust").click(), null)')
+    await wait('[...document.querySelectorAll("[data-connection-detail=adjust]:not([hidden]) button")].some(button => !button.disabled && button.textContent === "连接 Adjust")')
+    const clickAdjust = (label) => js('([...document.querySelectorAll("[data-connection-detail=adjust] button")].find(button => button.textContent === ' + JSON.stringify(label) + ').click(), null)')
+    await clickAdjust('连接 Adjust')
+    await wait('document.querySelector("[data-connection-detail=adjust]").textContent.includes("请在浏览器中登录")')
+    await clickAdjust('取消授权')
+    await wait('document.querySelector("[data-connection-detail=adjust] [role=status]").textContent === "未连接"')
+    await clickAdjust('连接 Adjust')
+    await wait('document.querySelector("[data-connection-detail=adjust]").textContent.includes("请在浏览器中登录")')
+    await js('(window.finishAdjustAuthorization(), null)')
+    await wait('document.querySelector("[data-connection-detail=adjust] [role=status]").textContent === "已连接"')
+    const adjustAuthorization = await js('!document.querySelector("[data-connection-detail=adjust] input") && [...document.querySelectorAll("[data-connection-detail=adjust] button")].some(button => button.textContent === "检查连接")')
+    await clickAdjust('断开连接')
+    await wait('document.querySelector("[data-connection-detail=adjust] [role=status]").textContent === "未连接"')
+    const adjustDisconnected = await js('![...document.querySelectorAll("[data-connection-detail=adjust] button")].some(button => button.textContent === "断开连接")')
+    fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ officialAssetAndPlacement, signInScope, oneClick, cancelled, organizationAccess, connected, check, disconnect, adjustOverview, adjustAuthorization, adjustDisconnected }))
   } catch (error) {
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ fatal: String(error) }))
   } finally {

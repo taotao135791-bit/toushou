@@ -37,6 +37,11 @@ export function sanitizeImages(images: unknown): PromptImage[] | undefined {
   return out.length ? out : undefined
 }
 
+export function messageContentImages(content: unknown): Pick<PromptImage, 'data' | 'mimeType'>[] | undefined {
+  if (!Array.isArray(content)) return
+  return sanitizeImages(content.filter(block => block?.type === 'image'))?.map(({ data, mimeType }) => ({ data, mimeType }))
+}
+
 /** A multimodal send must reach the runtime with every selected image. */
 export function validatePromptImages(images: unknown): PromptImage[] | undefined | false {
   if (images === undefined || images === null || (Array.isArray(images) && !images.length)) return undefined

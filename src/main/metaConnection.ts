@@ -82,6 +82,10 @@ function removeOwned(paths: ReturnType<typeof locations>): void {
   // Never remove another owner's changed config; a stale marker is harmless.
   if (!state.entry || state.owned) { try { unlinkSync(paths.marker) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } }
 }
+/** Remove the retired loopback entry only when it is still owned by this app. */
+export function removeLegacyMetaAdsConfig(): void {
+  try { removeOwned(locations()) } catch { /* Unreadable or user-edited entries are left alone. */ }
+}
 function sync(snapshot: MetaAdsConnectionSnapshot): MetaAdsConnectionSnapshot {
   const paths = locations()
   try {

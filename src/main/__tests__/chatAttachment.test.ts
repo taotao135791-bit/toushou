@@ -7,9 +7,31 @@ const openInFinder = vi.hoisted(() => vi.fn((_cmd, _args, _opts, done) => done(n
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(), execFile: openInFinder }))
 vi.mock('electron', () => ({ shell: { openPath: vi.fn(async () => ''), showItemInFolder: vi.fn() }, dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true })), showSaveDialog: vi.fn() } }))
 import { shell, dialog } from 'electron'
-import { handleChatAttachment, openChatAttachmentFolder, transcriptReferencesAttachment, transcriptReferencesFile } from '../chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from '../chatAttachment'
 
 describe('chat attachments', () => {
+  it('generates local media previews only for granted or explicitly selected files', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'ts-chat-media-'))
+    try {
+      const project = path.join(base, 'project')
+      const downloads = path.join(base, 'downloads')
+      await Promise.all([mkdir(project), mkdir(downloads)])
+      const staged = path.join(project, 'staged.mp4')
+      const outside = path.join(base, 'outside.mp4')
+      const delivered = path.join(downloads, 'delivered.mov')
+      await Promise.all([staged, outside, delivered].map(file => writeFile(file, 'synthetic fixture')))
+      const grant = { directory: downloads, isReferenced: async (target: string) => target === delivered }
+      vi.mocked(dialog.showOpenDialog).mockClear()
+      expect(await resolveChatMediaSource(project, 'staged.mp4', grant, 'session', false)).toBe(await realpath(staged))
+      expect(await resolveChatMediaSource(project, delivered, grant, 'session', false)).toBe(await realpath(delivered))
+      expect(await resolveChatMediaSource(project, outside, grant, 'session', false)).toBeUndefined()
+      expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [await realpath(outside)] })
+      expect(await resolveChatMediaSource(project, outside, grant, 'session', true)).toBe(await realpath(outside))
+      expect(await resolveChatMediaSource(project, 'https://example.com/clip.mp4', grant, 'session', true)).toBeUndefined()
+    } finally { await rm(base, { recursive: true, force: true }) }
+  })
+
   it('recognizes local, cloud and web files without accepting launch instructions', () => {
     expect(chatAttachment('sandbox:/mnt/data/%E6%8A%A5%E5%91%8A.mp4')).toMatchObject({ name: '报告.mp4', kind: 'video', sandbox: true })
     expect(chatAttachment('https://example.com/data.csv?v=1')).toMatchObject({ kind: 'xlsx', remote: true })

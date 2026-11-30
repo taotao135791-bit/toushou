@@ -40,4 +40,11 @@ describe('configGet transient-failure retry', () => {
     expect(calls).toBe(2)
     expect(entry).toBeNull()
   })
+
+  it('rejects an empty success response or an entry for a different setting', async () => {
+    const replies = [JSON.stringify({}), JSON.stringify({ key: 'other', value: 'high' })]
+    const run: Run = async () => ({ ok: true, stdout: replies.shift() ?? '', stderr: '' })
+    expect(await configGet(run, 'k')).toBeNull()
+    expect(replies).toEqual([])
+  })
 })

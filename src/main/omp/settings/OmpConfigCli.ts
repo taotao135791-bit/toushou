@@ -33,6 +33,7 @@ export interface CliRunnerOptions {
    * environment and the developer's real credentials never leak in.
    */
   envMode?: EnvMode
+  cwd?: string
   timeoutMs?: number
 }
 
@@ -46,11 +47,12 @@ export function makeExecRunner(
   executable: string,
   options: CliRunnerOptions | number = {}
 ): CliRunner {
-  const { env, envMode = 'inherit', timeoutMs = DEFAULT_TIMEOUT_MS } =
+  const { cwd, env, envMode = 'inherit', timeoutMs = DEFAULT_TIMEOUT_MS } =
     typeof options === 'number' ? { timeoutMs: options } : options
   return (args) =>
     new Promise((resolve) => {
       const child = spawnCommand(executable, args, {
+        cwd,
         env: resolveSubprocessEnv(envMode, env ?? {}),
         stdio: ['ignore', 'pipe', 'pipe']
       })
@@ -112,8 +114,8 @@ export async function configPath(run: CliRunner): Promise<string | null> {
  * `omp config get <key> --json` → entry. Null on failure/unknown key.
  *
  * A failed CLI run (spawn contention, AV lock — observed on loaded CI
- * runners) is transient and gets ONE bounded retry: callers treat null as
- * authoritative "unset", so a flaky read must not masquerade as state.
+ * runners) is transient and gets ONE bounded retry. Null indicates an
+ * unreadable setting, while a valid entry with no value means unset.
  * A genuinely unset key returns an entry without a value and is not retried.
  */
 export async function configGet(run: CliRunner, key: string): Promise<OmpConfigEntry | null> {
@@ -123,8 +125,9 @@ export async function configGet(run: CliRunner, key: string): Promise<OmpConfigE
     const parsed = parseJson(res.stdout)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     const e = parsed as Record<string, unknown>
+    if (e.key !== key) return null
     return {
-      key: typeof e.key === 'string' ? e.key : key,
+      key,
       value: 'value' in e ? e.value : undefined,
       type: typeof e.type === 'string' ? e.type : undefined,
       description: typeof e.description === 'string' ? e.description : undefined
