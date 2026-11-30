@@ -97,10 +97,15 @@ describe('chat attachments', () => {
       const grant = { directory: downloads, isReferenced: async () => true }
       expect(await openChatAttachmentFolder(project, path.join(downloads, 'delivery'), grant)).toBe('unavailable')
       if (process.platform !== 'win32') {
+        // 直开信任模型（用户拍板 DSH/Kimi 原则）：符号链接指向的真实文件
+        // 存在即直接显示，不再因"链接落在授权目录外"而拒绝。
         await symlink(unrelated, path.join(downloads, 'linked.csv'))
-        expect(await handleChatAttachment(project, path.join(downloads, 'linked.csv'), 'reveal', grant)).toBe('cancelled')
+        expect(await handleChatAttachment(project, path.join(downloads, 'linked.csv'), 'reveal', grant)).toBe('ok')
+        expect(shell.showItemInFolder).toHaveBeenLastCalledWith(await realpath(unrelated))
+        expect(shell.showItemInFolder).toHaveBeenCalledTimes(1)
+      } else {
+        expect(shell.showItemInFolder).not.toHaveBeenCalled()
       }
-      expect(shell.showItemInFolder).not.toHaveBeenCalled()
     } finally { await rm(base, { recursive: true, force: true }) }
   })
 
@@ -221,10 +226,13 @@ describe('chat attachments', () => {
       expect(await readFile(dest, 'utf8')).toBe('a,b')
       expect(await handleChatAttachment(dir, dest, 'open')).toBe('ok')
       if (process.platform !== 'win32') {
+        // 同理：工作区内的符号链接指向的真实文件存在即直接打开（信任模型
+        // 覆盖链接路径；扩展名核对仍生效）。
         await symlink(dest, path.join(dir,'link.csv'))
-        expect(await handleChatAttachment(dir, './link.csv', 'open')).toBe('cancelled')
+        expect(await handleChatAttachment(dir, './link.csv', 'open')).toBe('ok')
+        expect(shell.openPath).toHaveBeenLastCalledWith(await realpath(dest))
       }
-      expect(shell.openPath).toHaveBeenCalledTimes(2)
+      expect(shell.openPath).toHaveBeenCalledTimes(process.platform !== 'win32' ? 3 : 2)
     } finally { await rm(root, {recursive:true, force:true}) }
   })
 
