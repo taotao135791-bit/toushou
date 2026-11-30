@@ -100,8 +100,15 @@ function stageComputerUse(platform, arch, destination, cache = path.join(os.home
   try {
     // The daemon uses its own sibling executables and system libraries.
     // Language bindings in the release archives are unnecessary here.
-    const tar = process.platform === 'win32' ? 'tar.exe' : 'tar'
-    execFileSync(tar, ['-xf', archive, '-C', staging, ...asset.files], { stdio: 'inherit', windowsHide: true })
+    // Git Bash resolves `tar.exe` to GNU tar, which reads `C:\...` as a
+    // remote host ('Cannot connect to C:'), so Windows extracts the zip with
+    // Expand-Archive; the entries are validated below either way.
+    if (process.platform === 'win32') {
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${staging}' -Force`], { stdio: 'inherit', windowsHide: true })
+    } else {
+      execFileSync('tar', ['-xf', archive, '-C', staging, ...asset.files], { stdio: 'inherit', windowsHide: true })
+    }
     for (const name of asset.files) {
       const entry = fs.lstatSync(path.join(staging, name))
       if (!entry.isFile() || !entry.size) throw new Error('Invalid Cua Driver archive entry ' + name)
