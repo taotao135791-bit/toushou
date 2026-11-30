@@ -230,7 +230,10 @@ describe('chat attachments', () => {
       vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({canceled:false, filePath:dest})
       expect(await handleChatAttachment(dir, file, 'save')).toBe('ok')
       expect(await readFile(dest, 'utf8')).toBe('a,b')
-      expect(await handleChatAttachment(dir, dest, 'open')).toBe('ok')
+      // 平台分流：Windows 直接打开已保存副本；macOS 未带会话作用域的
+      // 工作区外路径回落到原生选择器（取消即 cancelled）。
+      expect(await handleChatAttachment(dir, dest, 'open', undefined, undefined, 'win32')).toBe('ok')
+      expect(await handleChatAttachment(dir, dest, 'open', undefined, undefined, 'darwin')).toBe('cancelled')
       if (process.platform !== 'win32') {
         await symlink(dest, path.join(dir,'link.csv'))
         // 平台分流：macOS/Linux 维持守卫（选择器取消 → cancelled）；
