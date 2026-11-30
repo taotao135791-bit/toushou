@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { accessSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
 import { MemoryEntry, MemoryScope } from '../shared/memory'
@@ -277,19 +277,38 @@ export function changeMemoryStorage(targetDir: string, migrate: boolean): { ok: 
   }
 }
 
-function copyMemoryData(current: string, target: string): void {
-  // Only the owned memory files belong to a migration. Exclude symlinks and
-  // unrelated files in a previously chosen folder.
-  const filter = (source: string) => {
+/** Only the owned memory files belong to a migration. Exclude symlinks and
+ * unrelated files in a previously chosen folder. */
+function ownedMemoryFile(relative: string): boolean {
+  return /^global\.json(?:\.corrupt)?$/.test(relative) ||
+    /^projects[/\\](?:index|[a-f0-9]{16})\.json(?:\.corrupt)?$/.test(relative)
+}
+
+/**
+ * Copy the owned memory files one by one, exclusively.
+ *
+ * `cpSync` cannot express this: `errorOnExist` contradicts the target directory
+ * created above and fails with ERR_FS_CP_EEXIST on Windows, while `force: false`
+ * silently skips a file that appears during the copy — the migration would then
+ * switch locations while that entry stayed behind. An exclusive per-file copy
+ * keeps the conflict visible on every platform instead of skipping it.
+ * Exported for the migration conflict test.
+ */
+export function copyMemoryData(current: string, target: string): void {
+  const walk = (source: string): void => {
     const relative = path.relative(current, source)
-    if (!relative) return true
     const stat = lstatSync(source)
-    if (relative === 'projects') return stat.isDirectory()
-    if (!stat.isFile()) return false
-    return /^global\.json(?:\.corrupt)?$/.test(relative) ||
-      /^projects[/\\](?:index|[a-f0-9]{16})\.json(?:\.corrupt)?$/.test(relative)
+    if (stat.isDirectory()) {
+      if (relative && relative !== 'projects') return
+      mkdirSync(path.join(target, relative), { recursive: true })
+      for (const name of readdirSync(source)) walk(path.join(source, name))
+      return
+    }
+    if (!stat.isFile() || !ownedMemoryFile(relative)) return
+    copyFileSync(source, path.join(target, relative), constants.COPYFILE_EXCL)
   }
-  cpSync(current, target, { recursive: true, filter, force: false, errorOnExist: true })
+  mkdirSync(target, { recursive: true })
+  walk(current)
 }
 
 export function resetMemoryStorageToDefault(migrate: boolean): { ok: true } | { ok: false; error: 'not-empty' | 'not-writable' } {

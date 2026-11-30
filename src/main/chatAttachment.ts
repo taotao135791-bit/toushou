@@ -197,7 +197,18 @@ async function grantedSource(workspace: string, target: string, candidate: strin
   return (kind === 'referenced-folder' || await downloads.isReferenced(target, 'file')) ? source : undefined
 }
 
-export async function handleChatAttachment(workspace: string, raw: unknown, action: unknown, downloads?: AttachmentDownloads, sessionScope?: string) {
+/**
+ * 平台分流的附件查看策略（产品拍板 2026-11）：
+ * - Windows：DSH/Kimi 信任模型——目标真实存在即直接 open/reveal，不做
+ *   工作区守卫（Agent 能创建的文件用户就能打开）；
+ * - macOS：维持评审版的安全行为（工作区守卫 + 原生选择器确认）。
+ * 写入（另存为）两端都走原安全流程；扩展名校验两端都保留。
+ */
+export function trustsExistingAttachmentPath(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32'
+}
+
+export async function handleChatAttachment(workspace: string, raw: unknown, action: unknown, downloads?: AttachmentDownloads, sessionScope?: string, platform: NodeJS.Platform = process.platform) {
   const file = chatAttachment(raw)
   if (!file || file.remote || (action !== 'open' && action !== 'save' && action !== 'reveal')) return 'unavailable'
   try {
@@ -207,6 +218,21 @@ export async function handleChatAttachment(workspace: string, raw: unknown, acti
     if (copyKey && action !== 'save') {
       const copy = await findRememberedCopy(copyKey)
       if (copy) return await openAttachmentFile(copy, reveal)
+    }
+
+    /* Windows 信任模型（见 trustsExistingAttachmentPath）：目标真实存在且
+     * 是文件就直接 open/reveal，不做路径守卫。打开仍核对"标签扩展名 =
+     * 目标实际扩展名"，防 report.pdf 实为指向 .exe 的链接这种标签替换
+     * （reveal 只开资源管理器，无此风险）。 */
+    if (trustsExistingAttachmentPath(platform) && action !== 'save' && !file.sandbox) {
+      const resolved = await fs.realpath(candidate).catch(() => undefined)
+      if (resolved) {
+        const stat = await fs.stat(resolved).catch(() => undefined)
+        if (stat?.isFile() && (reveal || path.extname(resolved).slice(1).toLowerCase() === file.ext)) {
+          return await openAttachmentFile(resolved, reveal)
+        }
+      }
+      // 文件不在 candidate 路径（或扩展名对不上）→ 落入下方 grantedSource + dialog 原流程
     }
 
     const granted = file.sandbox ? undefined : await grantedSource(workspace, file.target, candidate, downloads)

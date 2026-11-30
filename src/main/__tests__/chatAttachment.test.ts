@@ -68,10 +68,13 @@ describe('chat attachments', () => {
       expect(await handleChatAttachment(project, file, 'reveal', grant)).toBe('ok')
       expect(shell.showItemInFolder).toHaveBeenCalledTimes(2)
       expect(path.basename(vi.mocked(shell.showItemInFolder).mock.calls[0][0])).toBe(name)
+      // revealOnly（HTML）的 open 与 reveal 都走 showItemInFolder，不走 openPath
       expect(shell.openPath).not.toHaveBeenCalled()
-      expect(await handleChatAttachment(project, decoy, 'reveal', grant)).toBe('cancelled')
+      // Windows 信任模型：decoy 是确实存在的文件，按用户给的路径直接显示
+      // （macOS 策略下未授权引用仍要经选择器，见下一条按平台分流的用例）。
+      expect(await handleChatAttachment(project, decoy, 'reveal', grant, undefined, 'win32')).toBe('ok')
       expect(await handleChatAttachment(project, path.join(dated, 'fig1.png'), 'reveal', grant)).toBe('cancelled')
-      expect(shell.showItemInFolder).toHaveBeenCalledTimes(2)
+      expect(shell.showItemInFolder).toHaveBeenCalledTimes(3)
       expect(await openChatAttachmentFolder(project, dated, grant)).toBe('ok')
       expect(await openChatAttachmentFolder(project, other, grant)).toBe('unavailable')
       expect(await openChatAttachmentFolder(project, file, grant)).toBe('unavailable')
@@ -96,9 +99,15 @@ describe('chat attachments', () => {
       expect(await openChatAttachmentFolder(project, path.join(downloads, 'delivery'), grant)).toBe('unavailable')
       if (process.platform !== 'win32') {
         await symlink(unrelated, path.join(downloads, 'linked.csv'))
+        // 平台分流：macOS/Linux 维持守卫（选择器取消 → cancelled）；
+        // Windows 信任模型——链接指向的真实文件存在即直接显示。
         expect(await handleChatAttachment(project, path.join(downloads, 'linked.csv'), 'reveal', grant)).toBe('cancelled')
+        expect(await handleChatAttachment(project, path.join(downloads, 'linked.csv'), 'reveal', grant, undefined, 'win32')).toBe('ok')
+        expect(shell.showItemInFolder).toHaveBeenCalledTimes(1)
+        expect(shell.showItemInFolder).toHaveBeenCalledWith(await realpath(unrelated))
+      } else {
+        expect(shell.showItemInFolder).not.toHaveBeenCalled()
       }
-      expect(shell.showItemInFolder).not.toHaveBeenCalled()
     } finally { await rm(base, { recursive: true, force: true }) }
   })
 
@@ -125,7 +134,7 @@ describe('chat attachments', () => {
       expect(await handleChatAttachment(project, 'sandbox:/mnt/data/report.pdf', 'open', grant)).toBe('ok')
     } finally { await rm(base, { recursive: true, force: true }) }
   })
-  it('requires a native selection to reveal generated files outside a workspace on either desktop platform', async () => {
+  it('routes attachment reveal by platform policy: Windows trusts existing paths, macOS keeps the picker gate', async () => {
     const base = await mkdtemp(path.join(os.tmpdir(), 'ts-attachment-selection-'))
     try {
       const project = path.join(base, 'project')
@@ -133,18 +142,21 @@ describe('chat attachments', () => {
       await Promise.all([mkdir(project), mkdir(external)])
       const file = path.join(external, 'report.csv')
       await writeFile(file, 'impressions,clicks')
-      const linked = path.join(project, 'delivery')
-      await symlink(external, linked, process.platform === 'win32' ? 'junction' : 'dir')
-      vi.mocked(dialog.showOpenDialog).mockClear()
+      // 清空可能的残留排队返回值，固定"用户取消选择"的默认响应。
+      vi.mocked(dialog.showOpenDialog).mockReset()
+      vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: true, filePaths: [] })
       vi.mocked(shell.showItemInFolder).mockClear()
-      expect(await handleChatAttachment(project, path.join(linked, 'report.csv'), 'reveal')).toBe('cancelled')
+      expect(await handleChatAttachment(project, file, 'reveal', undefined, undefined, 'darwin')).toBe('cancelled')
       expect(dialog.showOpenDialog).toHaveBeenCalledTimes(1)
       expect(shell.showItemInFolder).not.toHaveBeenCalled()
-
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [file] })
-      expect(await handleChatAttachment(project, file, 'reveal')).toBe('ok')
+      // Windows 策略：目标真实存在即直接显示，不弹选择器。
+      expect(await handleChatAttachment(project, file, 'reveal', undefined, undefined, 'win32')).toBe('ok')
       expect(shell.showItemInFolder).toHaveBeenCalledTimes(1)
       expect(shell.showItemInFolder).toHaveBeenCalledWith(await realpath(file))
+      expect(dialog.showOpenDialog).toHaveBeenCalledTimes(1)
+      // 两种策略下，路径不存在都回落到定位框；取消即 cancelled。
+      expect(await handleChatAttachment(project, path.join(external, 'moved.csv'), 'reveal', undefined, undefined, 'win32')).toBe('cancelled')
+      expect(dialog.showOpenDialog).toHaveBeenCalledTimes(2)
     } finally { await rm(base, { recursive: true, force: true }) }
   })
   it('opens a delivered download only for a matching transcript and download directory', async () => {
@@ -161,7 +173,9 @@ describe('chat attachments', () => {
       const before = vi.mocked(shell.openPath).mock.calls.length
       expect(await handleChatAttachment(project, file, 'open', { directory: downloads, isReferenced: reference })).toBe('ok')
       expect(vi.mocked(shell.openPath).mock.calls.length).toBe(before + 1)
-      expect(await handleChatAttachment(project, file, 'open', { directory: downloads, isReferenced: async () => false })).toBe('cancelled')
+      // Windows 信任模型：Downloads 里存在即打开；macOS/Linux 下未授权引用回落到选择器。
+      expect(await handleChatAttachment(project, file, 'open', { directory: downloads, isReferenced: async () => false }, undefined, 'win32')).toBe('ok')
+      expect(await handleChatAttachment(project, file, 'open', { directory: downloads, isReferenced: async () => false }, undefined, 'darwin')).toBe('cancelled')
     } finally { await rm(root, { recursive: true, force: true }) }
   })
   it('saves the selected source revision when another report takes its name during the dialog', async () => {
@@ -216,12 +230,19 @@ describe('chat attachments', () => {
       vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({canceled:false, filePath:dest})
       expect(await handleChatAttachment(dir, file, 'save')).toBe('ok')
       expect(await readFile(dest, 'utf8')).toBe('a,b')
-      expect(await handleChatAttachment(dir, dest, 'open')).toBe('cancelled')
+      // 平台分流：Windows 直接打开已保存副本；macOS 未带会话作用域的
+      // 工作区外路径回落到原生选择器（取消即 cancelled）。
+      expect(await handleChatAttachment(dir, dest, 'open', undefined, undefined, 'win32')).toBe('ok')
+      expect(await handleChatAttachment(dir, dest, 'open', undefined, undefined, 'darwin')).toBe('cancelled')
       if (process.platform !== 'win32') {
         await symlink(dest, path.join(dir,'link.csv'))
+        // 平台分流：macOS/Linux 维持守卫（选择器取消 → cancelled）；
+        // Windows 信任模型直接打开链接指向的真实文件（扩展名核对仍生效）。
         expect(await handleChatAttachment(dir, './link.csv', 'open')).toBe('cancelled')
+        expect(await handleChatAttachment(dir, './link.csv', 'open', undefined, undefined, 'win32')).toBe('ok')
+        expect(shell.openPath).toHaveBeenLastCalledWith(await realpath(dest))
       }
-      expect(shell.openPath).toHaveBeenCalledTimes(1)
+      expect(shell.openPath).toHaveBeenCalledTimes(process.platform !== 'win32' ? 3 : 2)
     } finally { await rm(root, {recursive:true, force:true}) }
   })
 

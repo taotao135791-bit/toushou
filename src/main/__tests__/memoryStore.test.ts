@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,7 @@ vi.mock('../store', () => ({
   setStore: (_key: string, value: string) => { settings.memoryStoragePath = value }
 }))
 
-const { buildMemoryPrompt, changeMemoryStorage, deleteMemoryEntry, moveMemoryEntry, projectMemoryKey, readMemoryLayer, resetMemoryStorageToDefault, saveMemoryEntry, updateMemoryText } = await import('../memoryStore')
+const { buildMemoryPrompt, changeMemoryStorage, copyMemoryData, deleteMemoryEntry, moveMemoryEntry, projectMemoryKey, readMemoryLayer, resetMemoryStorageToDefault, saveMemoryEntry, updateMemoryText } = await import('../memoryStore')
 
 const PROJECT_A = 'D:\\工作\\组内协作开发'
 const PROJECT_B = 'D:\\Documents\\投手工作区'
@@ -64,6 +64,25 @@ describe('memory store (global/project layers)', () => {
     expect(reset.ok).toBe(true)
     settings.memoryStoragePath = ''
     expect(readMemoryLayer('global', null).entries.map((e) => e.text)).toContain('要跟着搬走的记忆')
+  })
+
+  it('aborts the copy on a conflicting file instead of silently skipping it', () => {
+    const current = path.join(userData, 'memory')
+    mkdirSync(path.join(current, 'projects'), { recursive: true })
+    writeFileSync(path.join(current, 'global.json'), '{"entries":[]}', 'utf-8')
+    writeFileSync(path.join(current, 'notes.txt'), 'unrelated', 'utf-8')
+    writeFileSync(path.join(current, 'projects', 'not-a-memory-file.json'), '{}', 'utf-8')
+
+    const target = mkdtempSync(path.join(tmpdir(), 'memory-conflict-'))
+    writeFileSync(path.join(target, 'global.json'), 'already-here', 'utf-8')
+
+    // 迁移期间目标处出现同名文件：独占复制报 EEXIST，绝不覆盖也不静默跳过
+    // （Windows 上原先的 cpSync errorOnExist 会崩在目录本身，二者都不能接受）。
+    expect(() => copyMemoryData(current, target)).toThrow(/EEXIST/)
+    expect(readFileSync(path.join(target, 'global.json'), 'utf-8')).toBe('already-here')
+    // 非记忆文件不迁移。
+    expect(readdirSync(target)).not.toContain('notes.txt')
+    expect(existsSync(path.join(target, 'projects', 'not-a-memory-file.json'))).toBe(false)
   })
 
   it('rejects invalid text and dedupes verbatim repeats instead of growing noise', () => {    expect(saveMemoryEntry({ text: '   ', scope: 'global' }).ok).toBe(false)
