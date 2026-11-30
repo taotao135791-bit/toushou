@@ -4,6 +4,6 @@
 | --- | --- | --- |
 | macOS Apple Silicon | [v3.1.2](https://github.com/taotao135791-bit/toushou/releases/tag/v3.1.2) | [DMG](https://github.com/taotao135791-bit/toushou/releases/download/v3.1.2/TouShou-arm64.dmg) · [ZIP](https://github.com/taotao135791-bit/toushou/releases/download/v3.1.2/TouShou-arm64.zip) |
 | macOS Intel | [v3.1.2](https://github.com/taotao135791-bit/toushou/releases/tag/v3.1.2) | [DMG](https://github.com/taotao135791-bit/toushou/releases/download/v3.1.2/TouShou-x64.dmg) · [ZIP](https://github.com/taotao135791-bit/toushou/releases/download/v3.1.2/TouShou-x64.zip) |
-| Windows x64 | [v2.9.8](https://github.com/taotao135791-bit/toushou/releases/tag/v2.9.8) | [安装程序](https://github.com/taotao135791-bit/toushou/releases/download/v2.9.8/TouShou-x64.exe) |
+| Windows x64 | [v3.1.2](https://github.com/taotao135791-bit/toushou/releases/tag/v3.1.2) | [安装程序](https://github.com/taotao135791-bit/toushou/releases/download/v3.1.2/TouShou-x64.exe) |
 
 选择你的平台下载安装。点击版本号可以查看该版本的更新说明和校验文件。
