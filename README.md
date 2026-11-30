@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**macOS v3.1.1** 新增电脑控制，可在插件页提前授权，并在对话中操作桌面应用和已有 Chrome 标签页。本版修复 Oh My Pi 19.3.0 的预设模型目录读取和图片能力标记。Windows 最新正式版为 2.9.8。[发布说明](docs/releases/v3.1.1.md) · [开发者提交指南](docs/commit-and-release.md)
+**macOS v3.1.2** 让电脑控制改由固定身份的「投手电脑控制」组件执行，辅助功能和屏幕录制授权一次后，重装和升级投手都不再失效；插件页补齐两条权限状态、常驻检测和组件修复入口。本版同时接入 Meta Ads 官方授权。Windows 最新正式版为 2.9.8。[发布说明](docs/releases/v3.1.2.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 
