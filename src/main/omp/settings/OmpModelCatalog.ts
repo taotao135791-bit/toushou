@@ -21,7 +21,7 @@ import { compactModelRows, isCompactModelCatalog } from './OmpCompactModelCatalo
  *    (`refreshModelCatalog`) — newer than the bundled snapshot. Legacy cached
  *    copies can supply missing IDs after the bundled compact catalog.
  * 3. The snapshot bundled with this app (`resources/pi-catalog/models.json`)
- *    — always present, updated when the app itself is rebuilt.
+ *    — the compact 19.3.0 catalog projected to the metadata TouShou uses.
  */
 
 export const CATALOG_URL =
