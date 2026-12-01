@@ -162,7 +162,7 @@ export default function registerComputerUse(api: ToolHostApi): void {
   register({
     name: 'computer_inspect_window',
     label: '查看应用窗口',
-    description: '查看选定桌面窗口或 Chrome 当前页。返回 snapshotId、可点击的控件 ref，以及 observations（只读的静态文字/数值，没有 ref，不能当作控件点击）。视觉版面可用 screenshot:true；截图需要屏幕录制权限。每次操作后重新查看。',
+    description: '查看选定桌面窗口或 Chrome 当前页。返回 snapshotId、可点击的控件 ref、observations（只读静态文字/数值，没有 ref），以及当前 origin/title、imageWidth/imageHeight、windowWidth/windowHeight。坐标点击用同次截图内像素或 nx/ny（0~1）；视觉版面用 screenshot:true。ref 操作后重新查看；连续坐标点击/按键/输入可复用同一 snapshot；窗口缩放或调整大小后重新查看。',
     parameters: schema({ windowId: WINDOW_ID, screenshot: { type: 'boolean' } }, ['windowId']),
     approval: 'read',
     loadMode: 'essential'
@@ -183,18 +183,18 @@ export default function registerComputerUse(api: ToolHostApi): void {
   register({
     name: 'computer_click',
     label: '点击窗口控件',
-    description: '点击选定窗口的控件或切换已打开的 Chrome 标签页。优先传当前快照中的 ref；坐标只使用同次返回的窗口截图像素。',
-    parameters: schema({ ...TARGET, ref: REF, x: PIXEL, y: PIXEL }, ['windowId', 'snapshotId']),
+    description: '点击选定窗口的控件或切换已打开的 Chrome 标签页。优先传当前快照中的 ref；坐标使用同次返回的窗口截图像素；窗口缩放或小图标可用 nx/ny（0~1 相对截图）更稳。高危操作必须取得用户明确确认后传 confirmed:true。',
+    parameters: schema({ ...TARGET, ref: REF, x: PIXEL, y: PIXEL, nx: { type: 'number', minimum: 0, maximum: 1 }, ny: { type: 'number', minimum: 0, maximum: 1 }, confirmed: { type: 'boolean' } }, ['windowId', 'snapshotId']),
     approval: 'write'
-  }, ({ windowId, snapshotId, ref, x, y }) => ({ action: 'click', windowId, snapshotId, ref, x, y }))
+  }, ({ windowId, snapshotId, ref, x, y, nx, ny, confirmed }) => ({ action: 'click', windowId, snapshotId, ref, x, y, nx, ny, confirmed }))
 
   register({
     name: 'computer_type',
     label: '在窗口内输入',
-    description: '在指定窗口中输入文本。传 ref 定位编辑控件，省略时使用窗口中当前聚焦的输入控件。',
-    parameters: schema({ ...TARGET, ref: REF, text: { type: 'string', maxLength: 4000 } }, ['windowId', 'snapshotId', 'text']),
+    description: '在指定窗口中输入文本。传 ref 定位编辑控件，省略时使用窗口中当前聚焦的输入控件。预算、出价、名称、URL 等高风险字段必须先取得用户明确确认并传 confirmed:true。',
+    parameters: schema({ ...TARGET, ref: REF, text: { type: 'string', maxLength: 4000 }, confirmed: { type: 'boolean' } }, ['windowId', 'snapshotId', 'text']),
     approval: 'write'
-  }, ({ windowId, snapshotId, ref, text }) => ({ action: 'type', windowId, snapshotId, ref, text }))
+  }, ({ windowId, snapshotId, ref, text, confirmed }) => ({ action: 'type', windowId, snapshotId, ref, text, confirmed }))
 
   register({
     name: 'computer_press_key',

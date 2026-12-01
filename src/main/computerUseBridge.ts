@@ -14,7 +14,7 @@ import {
   installComputerUseHelper,
   verifyComputerUseStatus
 } from './computerUse/driver'
-import { inspectChromePage, isGoogleChrome, isStableChromePage, validateChromeUrl } from './computerUse/browserTarget'
+import { inspectChromePage, isGoogleChrome, isHighRiskAction, isHighRiskField, isStableChromePage, validateChromeUrl } from './computerUse/browserTarget'
 import { parseChromeTabs } from './computerUse/chromeTabs'
 import {
   beginRun as beginLiveRun,
@@ -36,6 +36,8 @@ type Snapshot = {
   windowId: string
   refs: Map<number, string>
   frames: Map<number, Frame>
+  labels: Map<number, string>
+  focusedLabel?: string
   captureId?: string
   width: number
   height: number
@@ -74,9 +76,10 @@ type Request = { action: 'list'; app?: string } |
   ({ windowId: string } & (
     { action: 'inspect'; screenshot: boolean } | { action: 'chrome-tabs' } |
     ({ snapshotId: string } & (
-      { action: 'click'; ref: number } |
-      { action: 'click'; x: number; y: number } |
-      { action: 'type'; ref?: number; text: string } |
+      { action: 'click'; ref: number; confirmed?: boolean } |
+      { action: 'click'; x: number; y: number; confirmed?: boolean } |
+      { action: 'click'; nx: number; ny: number; confirmed?: boolean } |
+      { action: 'type'; ref?: number; text: string; confirmed?: boolean } |
       { action: 'key'; key: string } |
       { action: 'scroll'; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
     ))
@@ -105,7 +108,7 @@ const chromeErrors: Record<string, string> = {
   'protected-tiktok-page': 'TikTok 广告数据请通过已授权的 TikTok Ads 连接读取。',
   'chrome-sign-in-page': '请在 Chrome 中自行登录，打开要查看的页面后再继续。',
   'chrome-page-unverified': '请选择带标题的 Chrome 窗口，点一下网页内容退出地址栏，页面加载后再试。',
-  'chrome-readonly': '该广告页面只支持读取和导航。'
+  'chrome-readonly': '该广告页面允许滚动、翻页、截图和下载/导出；不能输入、保存、发布或修改投放。'
 }
 /** Reads that summary actions never turn into input authority. */
 const WRITE_ACTIONS = new Set(['open-chrome', 'chrome-tabs', 'click', 'type', 'key', 'scroll'])
@@ -118,6 +121,15 @@ function record(value: unknown): Record<string, unknown> {
 }
 function string(value: unknown, max: number): string {
   return typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max) : ''
+}
+/** Chrome exposes some helper windows with zero-width-only titles. */
+function visible(value: string): string {
+  return value.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').trim()
+}
+/** The focused AX row, e.g. `[6] AXTextField "预算"`. */
+function focusedLabel(value: unknown): string {
+  const raw = typeof value === 'string' ? value : ''
+  return /AX(?:TextField|TextArea|ComboBox|SearchField)\s+"([^"]+)"/.exec(raw)?.[1] ?? ''
 }
 function opaque(): string {
   return randomBytes(16).toString('hex')
@@ -144,9 +156,25 @@ function frameOf(row: Record<string, unknown>): Frame | undefined {
 }
 const fail = (error: string, hint?: string) => ({ ok: false as const, error, ...(hint && { hint }) })
 
+/** Stop before a write and surface the reason in the workspace handoff. */
+function requireConfirmation(sessionId: string, turn: Turn, action: string, detail: string) {
+  const reason = `高危操作待确认：${action}${detail ? `「${detail}」` : ''}`
+  const instructions = '这会修改、提交或删除内容。请确认是否允许 Agent 执行；确认后点「继续」，或由你手动完成。'
+  turn.handedOff = { reason, instructions }
+  turn.snapshot = undefined
+  turn.chromeSnapshot = undefined
+  liveHandoff(sessionId, turn.epoch, reason, instructions)
+  handoffs.set(sessionId, { owner: turn.owner, epoch: turn.epoch, reason, instructions })
+  return {
+    ok: false as const, status: 'needs_user' as const, error: 'confirmation-required',
+    hint: `${reason}。请先向用户说明并等待明确确认；用户点「继续」后，再用 confirmed:true 重试。`
+  }
+}
+
 export function parseComputerUseRequest(raw: unknown): Request | null {
   const body = record(raw)
-  const { action, windowId, snapshotId, ref, x, y, text, key, direction, amount } = body
+  const { action, windowId, snapshotId, ref, x, y, nx, ny, text, key, direction, amount } = body
+  const confirmed = body.confirmed === true
   if (action === 'list') {
     if (body.app === undefined) return { action }
     const appName = string(body.app, 100)
@@ -164,12 +192,20 @@ export function parseComputerUseRequest(raw: unknown): Request | null {
   if (!validId(snapshotId)) return null
   const target = { windowId, snapshotId }
   if (action === 'click') {
-    if (validRef(ref) && x === undefined && y === undefined) return { action, ...target, ref }
-    if (ref === undefined && coord(x) && coord(y)) return { action, ...target, x, y }
+    if (validRef(ref) && x === undefined && y === undefined && nx === undefined && ny === undefined) {
+      return { action, ...target, ref, ...(confirmed && { confirmed }) }
+    }
+    if (ref === undefined && x === undefined && y === undefined &&
+        typeof nx === 'number' && typeof ny === 'number' && nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
+      return { action, ...target, nx, ny, ...(confirmed && { confirmed }) }
+    }
+    if (ref === undefined && nx === undefined && ny === undefined && coord(x) && coord(y)) {
+      return { action, ...target, x, y, ...(confirmed && { confirmed }) }
+    }
   }
   if (action === 'type' && (ref === undefined || validRef(ref)) &&
       typeof text === 'string' && text.length > 0 && text.length <= 4000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
-    return { action, ...target, text, ...(ref !== undefined && { ref }) }
+    return { action, ...target, text, ...(ref !== undefined && { ref }), ...(confirmed && { confirmed }) }
   }
   if (action === 'key' && typeof key === 'string' && allowedKeys.has(key)) return { action, ...target, key }
   if (action === 'scroll' && (direction === 'up' || direction === 'down' || direction === 'left' || direction === 'right') &&
@@ -484,15 +520,20 @@ function windowTargets(data: Record<string, unknown>, includeChrome = false): Wi
     const entry = record(raw)
     const { pid, window_id: nativeId } = entry
     const appName = string(entry.app_name, 100)
-    const title = string(entry.title, 140)
+    const title = visible(string(entry.title, 140))
     const chrome = isGoogleChrome(appName)
     if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(nativeId) || Number(pid) < 1 || Number(nativeId) < 1 ||
         pid === process.pid || !appName || (chrome && !includeChrome) ||
         (!chrome && (!title || blockedApps.test(appName.replace(/\.exe$/i, ''))))) continue
-    // A blank Chrome window is a background/utility window; it has no readable
-    // page and would otherwise be chosen before the real tab.
-    if (!title) continue
-    targets.push({ pid: Number(pid), nativeId: Number(nativeId), appName, title, chrome })
+    // Empty/short Chrome windows are background utility windows. A visible main
+    // window can have a zero-width-only title on some pages; keep it as a
+    // generic target instead of losing the only browser window.
+    if (!title) {
+      const bounds = record(entry.bounds)
+      const area = Number(bounds.width) * Number(bounds.height)
+      if (!chrome || !Number.isFinite(area) || area < 250_000) continue
+    }
+    targets.push({ pid: Number(pid), nativeId: Number(nativeId), appName, title: title || 'Chrome 窗口', chrome })
     if (targets.length === 40) break
   }
   return targets
@@ -642,7 +683,7 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     const screenshot = tool.action === 'inspect' && tool.screenshot && screenAvailable
     let observed = await readNativeChrome(driver, target, signal, live, { tabs })
     if (!observed.ok) return observed
-    if (screenshot && observed.page && !isReadOnlyAdsPage(observed.page.url)) {
+    if (screenshot && observed.page) {
       const key = chromePageKey(observed.page.url)
       observed = await readNativeChrome(driver, target, signal, live, { screenshot: true })
       if (!observed.ok) return observed
@@ -662,18 +703,20 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
       return { ok: true, snapshotId: id, tabs: available.map(({ label, selected }, i) => ({ ref: i + 1, label, selected })) }
     }
     const page = observed.page!
-    const readonly = isReadOnlyAdsPage(page.url)
-    const controls = readonly ? page.controls.filter(control => control.navigation) : page.controls
-    const image = screenshot && !readonly ? screenshotContent(observed.result) : undefined
+    const controls = page.controls
+    const image = screenshot ? screenshotContent(observed.result) : undefined
     const { capture_id: captureId, screenshot_width: width, screenshot_height: height } = observed.state
     const capture = image && typeof captureId === 'string' && typeof width === 'number' && typeof height === 'number' ? { id: captureId, width, height } : undefined
     turn.chromeSnapshot = { id, windowId: tool.windowId, pageKey: chromePageKey(page.url), controls: new Map(controls.map(control => [control.ref, control])), capture,
       windowWidth: bases?.width, windowHeight: bases?.height }
-    return { ok: true, snapshotId: id, origin: page.url.origin, elements: page.elements, readonly,
+    return { ok: true, snapshotId: id, origin: page.url.origin, title: string(observed.state.window_title, 140),
+      elements: page.elements,
       controls: controls.map(({ ref, role, label, canPress, canType }) => ({ ref, role, label, canPress, canType })),
-      ...(image && { image: { data: image.data, mimeType: image.mimeType } }),
+      ...(capture && { imageWidth: capture.width, imageHeight: capture.height }),
+      ...(bases && { windowWidth: bases.width, windowHeight: bases.height }),
+      ...(image && { image: { data: image.data, mimeType: image.mimeType, ...(capture && { width: capture.width, height: capture.height }) } }),
       ...(tool.action === 'inspect' && tool.screenshot && !image && {
-        screenshotUnavailable: screenAvailable ? '已返回页面控件。' : '截图需要屏幕录制权限，可在「插件 → 电脑控制」设置。'
+        screenshotUnavailable: screenAvailable ? '已返回页面控件。' : '截图需要 屏幕录制权限，可在「插件 → 电脑控制」设置。'
       }),
       ...(observed.state.truncated === true && { truncated: true }) }
   }
@@ -688,13 +731,28 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   if (!observed.ok) return observed
   const page = observed.page
   if (!tabs && (!page || chromePageKey(page.url) !== snapshot.pageKey)) return fail('snapshot-stale')
-  const readonly = page ? isReadOnlyAdsPage(page.url) : false
+  const adsPage = page ? isReadOnlyAdsPage(page.url) : false
   if (tabs && (tool.action !== 'click' || !('ref' in tool))) return fail('invalid-element')
-  if (readonly && tool.action !== 'click' && tool.action !== 'scroll') return fail('chrome-readonly', chromeErrors['chrome-readonly'])
   const current = ref !== undefined
     ? tabs ? parseChromeTabs(observed.state).map(tabControl)[ref - 1] : page?.controls.find(control => control.ref === ref)
     : undefined
   if (known && (!current || current.label !== known.label || current.role !== known.role)) return fail('snapshot-stale')
+  const actionLabel = current?.label ?? ''
+  const fieldLabel = actionLabel || focusedLabel(observed.state)
+  if (tool.action === 'click') {
+    if ('ref' in tool) {
+      if (isHighRiskAction(actionLabel) && tool.confirmed !== true) return requireConfirmation(sessionId, turn, '点击', actionLabel)
+    } else {
+      if (!snapshot.capture) return fail('invalid-capture', '请先 inspect 并返回截图，再使用坐标点击。')
+      if (adsPage && tool.confirmed !== true) {
+        const point = 'nx' in tool ? `${Math.round(tool.nx * 100)}%, ${Math.round(tool.ny * 100)}%` : `${tool.x}, ${tool.y}`
+        return requireConfirmation(sessionId, turn, '坐标点击广告页面', point)
+      }
+    }
+  }
+  if (tool.action === 'type' && isHighRiskField(fieldLabel) && tool.confirmed !== true) {
+    return requireConfirmation(sessionId, turn, '输入', fieldLabel)
+  }
   const liveSession = sessionId
   const cursorCenter = controlCenter(current)
   const base = windowBase(observed.state) ?? (snapshot.windowWidth && snapshot.windowHeight
@@ -706,32 +764,58 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   let input: object
   if (tool.action === 'click') {
     if ('ref' in tool) {
-      if (!current?.canPress || !current.token.startsWith(`${observed.state.snapshot_id}:`) ||
-          (readonly && !current.navigation)) return fail('invalid-element')
+      if (!current?.canPress || !current.token.startsWith(`${observed.state.snapshot_id}:`)) return fail('invalid-element')
       input = { ...args, element_token: current.token }
     } else {
       const capture = snapshot.capture
-      if (readonly || !capture || tool.x >= capture.width || tool.y >= capture.height) return fail('invalid-capture')
-      input = { ...args, x: tool.x, y: tool.y, capture_id: capture.id }
+      if (!capture) return fail('invalid-capture', '请先 inspect 并返回截图，再使用坐标点击。')
+      const px = 'nx' in tool ? Math.round(tool.nx * capture.width) : tool.x
+      const py = 'ny' in tool ? Math.round(tool.ny * capture.height) : tool.y
+      if (px >= capture.width || py >= capture.height) return fail('invalid-capture', '坐标超出本次截图；请使用截图内像素或 nx/ny（0~1）。')
+      input = { ...args, x: px, y: py, capture_id: capture.id }
     }
   } else if (tool.action === 'type') {
-    if (!current?.canType || !current.token.startsWith(`${observed.state.snapshot_id}:`)) {
-      return fail('invalid-element', '请指定页面输入框的控件编号。')
+    if ('ref' in tool) {
+      if (!current?.canType || !current.token.startsWith(`${observed.state.snapshot_id}:`)) {
+        return fail('invalid-element', '请指定页面输入框的控件编号。')
+      }
+      input = { ...args, text: tool.text, element_token: current.token }
+    } else {
+      input = { ...args, text: tool.text }
     }
-    input = { ...args, text: tool.text, element_token: current.token }
   } else if (tool.action === 'key') {
     input = { ...args, key: tool.key }
   } else {
     input = { ...args, direction: tool.direction, amount: tool.amount }
   }
   if (!live()) return fail('local-turn-required')
-  turn.chromeSnapshot = undefined
+  // Coordinate/keystroke flows keep the window/capture so a click can be
+  // followed by another click, a key or typing without a stale-snapshot loop.
+  // Ref actions invalidate the controls; the next ref requires a fresh inspect.
+  const keepSnapshot = tool.action === 'key' || tool.action === 'scroll' ||
+    (tool.action === 'click' && !('ref' in tool)) || (tool.action === 'type' && !('ref' in tool))
+  turn.chromeSnapshot = keepSnapshot ? { ...snapshot, controls: new Map() } : undefined
   const name = tool.action === 'type' ? 'type_text' : tool.action === 'key' ? 'press_key' : tool.action
   const result = await driver.call(name, input, signal)
   const data = resultData(result)
-  if (!live() || result.isError === true || data.ok === false || data.error) {
+  // A soft unconfirmed click/type may already have been dispatched. Do not
+  // turn it into a hard failure or the agent repeats the action blindly.
+  const menuAction = tool.action === 'click' && !!current && current.role === 'AXPopUpButton'
+  const softUnconfirmed = data.error === 'action-unconfirmed' || (data.ok === false && !data.error) ||
+    /action-unconfirmed/i.test(JSON.stringify(result))
+  if (!live() || (result.isError === true && !softUnconfirmed) || (data.ok === false && !softUnconfirmed) ||
+      (data.error && !softUnconfirmed)) {
     if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'failed', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
     return fail('action-unconfirmed', '请重新查看目标页面后核对。')
+  }
+  if (softUnconfirmed) {
+    if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    const download = menuAction && /(?:下载|导出|CSV|XLSX?|Excel|PDF|Download|Export|Report)/i.test(current?.label ?? '')
+    return { ok: true, status: 'dispatched', outcome: 'outcome_unknown', hint: download
+      ? '下载/导出操作已发送；请检查浏览器下载目录，或重新查看窗口确认。'
+      : menuAction
+        ? '菜单操作已发送；请重新查看当前窗口选择菜单项（如 CSV/Excel）。'
+        : '操作已发送但未确认结果；请查看当前窗口/截图核对，不要重复点击。' }
   }
   if (liveSession) {
     if (cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
@@ -889,17 +973,20 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
     }, screenRecording)
     const refs = new Map<number, string>()
     const frames = new Map<number, Frame>()
+    const labels = new Map<number, string>()
     const elements = (Array.isArray(data.elements) ? data.elements : []).slice(0, 120).map((raw, index) => {
       const row = record(raw)
       const token = row.element_token
       const ref = index + 1
       const frame = frameOf(row)
+      const label = string(row.label, 180)
       if (typeof token === 'string' && /^s[0-9a-f]{8}:[0-9]+$/.test(token) && row.is_password !== true) {
         refs.set(ref, token)
+        labels.set(ref, label)
         if (frame) frames.set(ref, frame)
       }
       return {
-        ...(refs.has(ref) && { ref }), role: string(row.role, 60), label: string(row.label, 180),
+        ...(refs.has(ref) && { ref }), role: string(row.role, 60), label,
         ...(row.is_password !== true && { value: string(row.value, 240) })
       }
     })
@@ -918,18 +1005,19 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
     const snapshotId = opaque()
     const bounds = record(data.window_bounds)
     turn.snapshot = {
-      id: snapshotId, windowId: tool.windowId, refs, frames,
+      id: snapshotId, windowId: tool.windowId, refs, frames, labels, focusedLabel: focusedLabel(data.focused_element),
       captureId, width: captureWidth, height: captureHeight,
       windowWidth: Number(bounds.width) || undefined, windowHeight: Number(bounds.height) || undefined,
       revision: Number.isSafeInteger(data.ui_tree_revision) ? Number(data.ui_tree_revision) : undefined
     }
     return { ok: true, snapshotId, elements, observations,
+      ...(captureWidth > 0 && captureHeight > 0 && { imageWidth: captureWidth, imageHeight: captureHeight }),
       ...(data.degraded === true && { degraded: true }),
       ...(!elements.length && !observations.length && !usableImage && {
         hint: '该窗口没有可读取的控件树或截图。可改用 screenshot:true 查看真实画面，或请用户接手。'
       }),
       ...(data.truncated === true || data.observations_truncated === true ? { truncated: true } : {}),
-      ...(usableImage && { image: { data: usableImage.data, mimeType: usableImage.mimeType } }),
+      ...(usableImage && { image: { data: usableImage.data, mimeType: usableImage.mimeType, width: captureWidth, height: captureHeight } }),
       ...(tool.screenshot && !includeScreenshot && {
         screenshotUnavailable: `截图需要「${computerUseAppName()}」的 macOS 屏幕录制权限。请前往「插件 → 电脑控制」完成授权。`
       }),
@@ -940,11 +1028,27 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   if (!snapshot || snapshot.windowId !== tool.windowId || snapshot.id !== tool.snapshotId) return fail('snapshot-stale')
   const token = 'ref' in tool && tool.ref !== undefined ? snapshot.refs.get(tool.ref) : undefined
   if ('ref' in tool && tool.ref !== undefined && !token) return fail('invalid-element')
-  if ('x' in tool && (!snapshot.captureId || tool.x >= snapshot.width || tool.y >= snapshot.height)) return fail('invalid-capture')
-  const input = { target: { kind: 'window', ...coords }, delivery_mode: 'background', ui_tree_revision: snapshot.revision }
+  const label = 'ref' in tool && tool.ref !== undefined ? snapshot.labels.get(tool.ref) ?? '' : ''
+  const point = 'nx' in tool
+    ? { x: Math.round(tool.nx * snapshot.width), y: Math.round(tool.ny * snapshot.height) }
+    : 'x' in tool ? { x: tool.x, y: tool.y } : undefined
+  if (tool.action === 'click' && 'ref' in tool && isHighRiskAction(label) && tool.confirmed !== true) {
+    return requireConfirmation(sessionId, turn, '点击', label)
+  }
+  if (tool.action === 'type') {
+    const field = label || snapshot.focusedLabel || ''
+    if (isHighRiskField(field) && tool.confirmed !== true) return requireConfirmation(sessionId, turn, '输入', field)
+  }
+  if (tool.action === 'click' && point && (!snapshot.captureId || point.x >= snapshot.width || point.y >= snapshot.height)) {
+    return fail('invalid-capture', '坐标超出本次截图；请使用截图内像素或 nx/ny（0~1）。')
+  }
+  // Ref actions need the revision that issued the token; coordinate, key and
+  // no-ref typing flows deliberately omit it so they can run after a resize.
+  const input = { target: { kind: 'window', ...coords }, delivery_mode: 'background',
+    ...(token && snapshot.revision !== undefined ? { ui_tree_revision: snapshot.revision } : {}) }
   const args = tool.action === 'click'
-    ? { ...input, ...(token ? { element_token: token } : 'x' in tool && { x: tool.x, y: tool.y, capture_id: snapshot.captureId }) }
-    : tool.action === 'type' ? { ...input, text: tool.text, element_token: token }
+    ? { ...input, ...(token ? { element_token: token } : point && { x: point.x, y: point.y, capture_id: snapshot.captureId }) }
+    : tool.action === 'type' ? { ...input, text: tool.text, ...(token && { element_token: token }) }
     : tool.action === 'key' ? { ...input, key: tool.key }
     : { ...input, direction: tool.direction, amount: tool.amount }
   // Cursor: element frames are window points; coordinate clicks are pixels of
@@ -952,8 +1056,8 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   const refFrame = 'ref' in tool && tool.ref !== undefined ? snapshot.frames.get(tool.ref) : undefined
   const cursor = refFrame && snapshot.windowWidth && snapshot.windowHeight
     ? { x: refFrame.x + refFrame.w / 2, y: refFrame.y + refFrame.h / 2, base: { width: snapshot.windowWidth, height: snapshot.windowHeight } }
-    : 'x' in tool && snapshot.width > 0 && snapshot.height > 0
-      ? { x: tool.x, y: tool.y, base: { width: snapshot.width, height: snapshot.height } }
+    : point && snapshot.width > 0 && snapshot.height > 0
+      ? { x: point.x, y: point.y, base: { width: snapshot.width, height: snapshot.height } }
       : undefined
   if (cursor) noteCursor(sessionId, turn.epoch, { action: tool.action, phase: 'locating', x: cursor.x, y: cursor.y, base: cursor.base })
   else noteCursor(sessionId, turn.epoch, { action: tool.action, phase: 'locating' })
@@ -962,11 +1066,16 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   if (!live() || !currentWindows.some(current => current.pid === target.pid && current.nativeId === target.nativeId && current.appName === target.appName)) {
     return fail('window-no-longer-available')
   }
-  turn.snapshot = undefined
+  const keepSnapshot = tool.action === 'key' || tool.action === 'scroll' ||
+    (tool.action === 'click' && !token) || (tool.action === 'type' && !token)
+  turn.snapshot = keepSnapshot ? { ...snapshot, refs: new Map(), frames: new Map(), labels: new Map() } : undefined
   const name = tool.action === 'type' ? 'type_text' : tool.action === 'key' ? 'press_key' : tool.action
   const result = await driver.call(name, args, signal)
   const data = resultData(result)
-  if (!live() || result.isError === true || data.ok === false || data.error) {
+  const softUnconfirmed = data.error === 'action-unconfirmed' || (data.ok === false && !data.error) ||
+    /action-unconfirmed/i.test(JSON.stringify(result))
+  if (!live() || (result.isError === true && !softUnconfirmed) || (data.ok === false && !softUnconfirmed) ||
+      (data.error && !softUnconfirmed)) {
     noteCursor(sessionId, turn.epoch, cursor
       ? { action: name, phase: 'failed', x: cursor.x, y: cursor.y, base: cursor.base }
       : { action: name, phase: 'failed' })
@@ -975,5 +1084,9 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   noteCursor(sessionId, turn.epoch, cursor
     ? { action: name, phase: 'dispatched', x: cursor.x, y: cursor.y, base: cursor.base }
     : { action: name, phase: 'dispatched' })
+  if (softUnconfirmed) {
+    return { ok: true, status: 'dispatched', outcome: 'outcome_unknown',
+      hint: '操作已发送但未确认结果；请查看当前窗口/截图核对，不要重复点击。' }
+  }
   return { ok: true, hint: '操作已发送。请重新查看目标窗口核对结果。' }
 }

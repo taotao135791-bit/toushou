@@ -44,6 +44,9 @@ Main 把三件事分开保存：
 - 桌面 inspect 同时返回 `elements`（可操作 ref）和 `observations`（只读静态文字/数值，无 ref）。静态节点不能被当作按钮。
 - 需要坐标动作时，桌面 inspect 先做一次截图专用 PNG 读取（产生 `capture_id`），再做最后一次控件树读取；合并的“树+图”读取在 0.67.0 上可能没有捕获句柄，不能拿它做坐标点击。
 - 权限状态未知时先做一次实时探测；未证实辅助功能可用就拒绝，不把空控件树当成成功观察。
+- 广告后台（`ads.google.com`、AppsFlyer、Adjust）可以操作：点击、输入、按键、滚动、截图、下载/导出/报表菜单和日期筛选都可执行。保存、发布、删除、移除、创建、修改预算/出价、启用/暂停、充值/支付、提交等高危动作会先 handoff 提醒，用户明确确认并点「继续」后才允许带 `confirmed:true` 重试；广告页的坐标点击无法判断目标，也会先确认。
+- 坐标点击统一到本次截图：inspect 返回 `imageWidth/imageHeight` 与 `windowWidth/windowHeight`；优先用 `ref`，Canvas/小图标用 `nx/ny`（0~1 相对截图）或截图内像素，不使用窗口坐标/AppleScript 坐标/预览面板坐标。窗口缩放或调整大小后旧捕获失效，需要重新 inspect；连续坐标点击、按键、点击后输入可以复用同一 snapshot。
+- `action-unconfirmed` 软失败返回已发送/结果未确认（`dispatched` / `outcome_unknown`），Agent 先查看当前截图核对，不把它当硬失败重复点击。
 - Chrome 页面校验不再要求“整页无变化”：每次查看用两次完整读取核对窗口身份与提交页面路径，再在动作前复读一次确认；动态计数器、页面标题和查询参数变化不会让页面永久无法操作，真实导航与窗口替换仍会被拒绝。窗口列表使用 Chrome 的真实页面标题并跳过无标题空白窗口，避免把后台空白窗口当成目标。部分 Chrome 版本不暴露标签栏，`chrome-tabs-unavailable` 会明确提示改用当前窗口或 `computer_open_chrome`。
 - 桌面截图坐标属于**模型实际收到的那张图**；元素引用与坐标帧都绑定到同一快照/运行。动作前重新核对窗口身份，旧帧一律 `snapshot-stale`。
 - 每步结果至少区分 observed / dispatched / verified / outcome_unknown / needs_user / failed；`ok:true` 仅表示已下发，业务结果必须由后续观察核对。

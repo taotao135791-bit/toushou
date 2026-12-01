@@ -34,7 +34,7 @@ vi.mock('../omp', () => ({
 }))
 
 import { beginComputerUseTurn, computerUseEnv, endComputerUseTurn, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
-import { inspectChromePage, isStableChromePage, validateChromeUrl } from '../computerUse/browserTarget'
+import { inspectChromePage, isHighRiskAction, isHighRiskField, isStableChromePage, validateChromeUrl } from '../computerUse/browserTarget'
 import { noteAgentToolCall } from '../agentToolCalls'
 import { currentRunEpoch, stateForTest } from '../computerUse/live'
 
@@ -160,6 +160,11 @@ describe('computer use bridge input', () => {
   it('accepts window-scoped operations with refs and exact snapshot ids', () => {
     const click = { action: 'click', ...target, ref: 120 }
     expect(parseComputerUseRequest(click)).toEqual(click)
+    const normalized = { action: 'click', ...target, nx: 0.9, ny: 0.5 }
+    expect(parseComputerUseRequest(normalized)).toEqual(normalized)
+    const confirmed = { action: 'click', ...target, ref: 120, confirmed: true }
+    expect(parseComputerUseRequest(confirmed)).toEqual(confirmed)
+    expect(parseComputerUseRequest({ action: 'click', ...target, nx: 1.2, ny: 0.5 })).toBeNull()
     expect(parseComputerUseRequest({ action: 'inspect', windowId, screenshot: true, path: '/tmp/ignored' }))
       .toEqual({ action: 'inspect', windowId, screenshot: true })
     expect(parseComputerUseRequest({ action: 'type', ...target, text: '中文\nText' }))
@@ -254,6 +259,19 @@ describe('external Chrome read scope', () => {
       .toEqual({ error: 'protected-meta-page' })
     expect(validateChromeUrl('https://ads.tiktok.com/i18n', 'open')).toEqual({ error: 'protected-tiktok-page' })
     expect(validateChromeUrl('https://accounts.google.com/ServiceLogin', 'open')).toEqual({ error: 'chrome-sign-in-page' })
+    // Ads pages are operable; only writes stop for explicit confirmation.
+    for (const label of ['保存', '发布', '删除广告系列', '新建报表', '修改预算', '启用广告系列']) {
+      expect(isHighRiskAction(label)).toBe(true)
+    }
+    for (const label of ['下载', '导出 CSV', 'CSV', '过去 7 天', '搜索']) {
+      expect(isHighRiskAction(label)).toBe(false)
+    }
+    for (const label of ['预算', '出价', '广告系列名称', '最终网址']) {
+      expect(isHighRiskField(label)).toBe(true)
+    }
+    for (const label of ['搜索', '筛选广告系列', 'Search']) {
+      expect(isHighRiskField(label)).toBe(false)
+    }
     for (const value of ['https://127.0.0.1/', 'http://example.com/', 'https://user:pass@example.com/', 'chrome://settings/']) {
       expect(validateChromeUrl(value, 'open')).toEqual({ error: 'invalid-chrome-url' })
     }
@@ -453,15 +471,33 @@ it('operates verified Chrome controls during a local turn without an explicit br
 
     const protectedPage = { ...pageState, elements: [
       { ...pageState.elements[0], value: 'ads.google.com/aw/overview' },
-      { ...pageState.elements[1], label: 'Save changes' }
+      { ...pageState.elements[1], label: 'Save changes' },
+      { role: 'AXPopUpButton', label: '下载', actions: ['AXPress'], element_token: 's00000001:9', in_web_content: true }
     ] }
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage }).mockResolvedValueOnce({ structuredContent: protectedPage })
-    const readonly = await request({ action: 'inspect', windowId })
-    expect(readonly).toMatchObject({ ok: true, readonly: true, controls: [] })
-    const callsBeforeWrite = mocks.driverCall.mock.calls.length
-    await expect(request({ action: 'click', windowId, snapshotId: readonly.snapshotId, ref: 1 }))
-      .resolves.toMatchObject({ ok: false, error: 'snapshot-stale' })
-    expect(mocks.driverCall).toHaveBeenCalledTimes(callsBeforeWrite)
+    const openPage = await request({ action: 'inspect', windowId })
+    expect(openPage).toMatchObject({ ok: true })
+    expect(openPage.readonly).toBeUndefined()
+    expect(openPage.controls.map((control: { label: string }) => control.label)).toEqual(expect.arrayContaining(['Save changes', '下载']))
+    const downloadRef = openPage.controls.find((control: { label: string }) => control.label === '下载').ref
+    // A download popup is a menu; soft unconfirmed means dispatched, not failed.
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage })
+      .mockResolvedValueOnce({ structuredContent: protectedPage })
+      .mockResolvedValueOnce({ structuredContent: protectedPage })
+      .mockResolvedValueOnce({ structuredContent: { ok: false, error: 'action-unconfirmed' } })
+    await expect(request({ action: 'click', windowId, snapshotId: openPage.snapshotId, ref: downloadRef }))
+      .resolves.toMatchObject({ ok: true, status: 'dispatched', outcome: 'outcome_unknown' })
+    // Ref actions clear the snapshot; re-inspect, then a campaign write must stop.
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage }).mockResolvedValueOnce({ structuredContent: protectedPage })
+    const again = await request({ action: 'inspect', windowId })
+    const saveRef = again.controls.find((control: { label: string }) => control.label === 'Save changes').ref
+    const beforeWrite = mocks.driverCall.mock.calls.length
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage })
+      .mockResolvedValueOnce({ structuredContent: protectedPage })
+      .mockResolvedValueOnce({ structuredContent: protectedPage })
+    await expect(request({ action: 'click', windowId, snapshotId: again.snapshotId, ref: saveRef }))
+      .resolves.toMatchObject({ ok: false, status: 'needs_user', error: 'confirmation-required' })
+    expect(mocks.driverCall.mock.calls.slice(beforeWrite).some(([name]) => name === 'click')).toBe(false)
   } finally {
     revokeComputerUseSession(sessionId)
     Object.defineProperty(process, 'platform', platform)

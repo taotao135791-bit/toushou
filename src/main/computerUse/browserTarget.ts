@@ -10,6 +10,24 @@ const sensitiveParams = /^(?:code|authorization|access_token|refresh_token|id_to
 type UrlIntent = 'inspect' | 'open'
 type UrlError = 'invalid-chrome-url' | 'protected-meta-page' | 'protected-tiktok-page' | 'chrome-sign-in-page'
 
+// Campaign writes are high risk. Label detection is a guardrail, not the
+// only authorization: the bridge stops and hands off before dispatching these.
+const highRiskAction = /(?:保存|发布|删除|移除|创建|新建|添加|编辑|修改|应用|启用|暂停|充值|支付|提交|确认|投放|出价|预算|Save|Publish|Delete|Remove|Create|Add|Edit|Apply|Enable|Pause|Submit|Pay|Launch|Bid|Budget|Duplicate|Archive)/i
+const highRiskField = /(?:预算|出价|金额|价格|花费|余额|充值|支付|名称|标题|正文|描述|链接|网址|受众|关键词|定位|bid|budget|amount|price|spend|balance|campaign name|ad group name|ad name|headline|description|final url|audience|keyword|targeting)/i
+const safeField = /(?:搜索|查找|筛选|过滤|查询|Search|Find|Filter|Query)/i
+
+/** Labels that must stop for explicit user confirmation before dispatch. */
+export function isHighRiskAction(label: string): boolean {
+  const value = label.trim()
+  return !!value && highRiskAction.test(value)
+}
+
+/** Editable fields whose contents change campaign settings rather than filter a view. */
+export function isHighRiskField(label: string): boolean {
+  const value = label.trim()
+  return !!value && !safeField.test(value) && highRiskField.test(value)
+}
+
 export function isGoogleChrome(app: string): boolean {
   return chromeNames.test(app.trim())
 }
