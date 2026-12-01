@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Blocks, ChevronsLeft, Globe2, Table2, X } from 'lucide-react'
+import { Blocks, ChevronsLeft, Globe2, Monitor, Table2, X } from 'lucide-react'
 import ToolsPanel from './ToolsPanel'
+import ComputerUsePanel from './ComputerUsePanel'
 import { useT } from '../i18n'
 import { WorkspacePanel as WorkspacePanelState, useAppStore } from '../store'
 
@@ -20,6 +21,7 @@ export default function WorkspacePanel({ panel }: WorkspacePanelProps) {
   const t = useT()
   const setWorkspacePanel = useAppStore((state) => state.setWorkspacePanel)
   const officeWorkbookDirty = useAppStore((state) => state.officeWorkbookDirty)
+  const computerUse = useAppStore((state) => (state.currentSessionId ? state.computerUseStates[state.currentSessionId] : undefined))
   const [kind, setKind] = useState<WorkspacePanelState['kind']>(panel.kind)
   const [width, setWidth] = useState(() => {
     const raw = window.localStorage.getItem('toushou.workspace.width')
@@ -43,6 +45,13 @@ export default function WorkspacePanel({ panel }: WorkspacePanelProps) {
   }
   const openBrowser = () => changeKind('browser')
   const openOffice = () => changeKind('office')
+  // While the agent is operating the in-app browser, the "computer" tab must
+  // show that real browser: unmounting it detaches the native view and would
+  // block the agent's own clicks/types.
+  const browserBusy = Boolean(computerUse &&
+    (computerUse.phase === 'observing' || computerUse.phase === 'acting') &&
+    computerUse.target?.kind === 'browser')
+  const openComputer = () => changeKind(browserBusy ? 'browser' : 'computer')
   const openPlugins = () => changeKind('plugins')
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -61,7 +70,8 @@ export default function WorkspacePanel({ panel }: WorkspacePanelProps) {
     if (event.key === 'ArrowRight') setWidth((value) => Math.max(value - 24, 320))
   }
   const workspaceLabel =
-    kind === 'browser' ? 'Browser workspace' : kind === 'office' ? 'Office workspace' : 'Plugin workspace'
+    kind === 'browser' ? 'Browser workspace' : kind === 'office' ? 'Office workspace' :
+      kind === 'computer' ? 'Computer Use workspace' : 'Plugin workspace'
 
   return (
     <aside
@@ -106,6 +116,14 @@ export default function WorkspacePanel({ panel }: WorkspacePanelProps) {
         </button>
         <button
           type="button"
+          onClick={openComputer}
+          className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] ${kind === 'computer' ? 'bg-overlay text-cream' : 'text-cream-faint hover:text-cream'}`}
+        >
+          <Monitor size={12} />
+          {t('workspace.computer')}
+        </button>
+        <button
+          type="button"
           onClick={openPlugins}
           className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] ${kind === 'plugins' ? 'bg-overlay text-cream' : 'text-cream-faint hover:text-cream'}`}
         >
@@ -121,7 +139,7 @@ export default function WorkspacePanel({ panel }: WorkspacePanelProps) {
           <X size={14} />
         </button>
       </div>
-      {kind === 'plugins' ? <ToolsPanel /> : (
+      {kind === 'plugins' ? <ToolsPanel /> : kind === 'computer' ? <ComputerUsePanel /> : (
         <Suspense fallback={<div className="flex min-h-0 flex-1 items-center justify-center text-xs text-cream-faint">{t('panel.loading')}</div>}>
           {kind === 'browser' ? (
             <BrowserPage embedded initialUrl={panel.kind === 'browser' ? panel.url : undefined} onClose={close} />

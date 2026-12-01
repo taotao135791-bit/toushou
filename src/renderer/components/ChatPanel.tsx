@@ -27,6 +27,7 @@ import { captureSessionSnapshot } from '../lib/runtimeSnapshot'
 import MessageList from './MessageList'
 import ExecutionActivity from './ExecutionActivity'
 import Composer from './Composer'
+import ComputerUseRow from './ComputerUseRow'
 import ProjectRecovery from './ProjectRecovery'
 import ExtensionUiDialog from './ExtensionUiDialog'
 import GitChip from './GitChip'
@@ -638,6 +639,7 @@ export default function ChatPanel() {
             </div>
           )}
           {isBusy && currentSessionId && <RunningTurnProgress key={currentSessionId} sessionId={currentSessionId} waiting={Boolean(pendingUi)} stopping={isStopping} compacting={isCompacting} />}
+          <ComputerUseRow sessionId={currentSessionId} />
           <Composer
             onSend={handleSend}
             onStop={handleStop}

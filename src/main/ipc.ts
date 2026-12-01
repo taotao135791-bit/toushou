@@ -130,7 +130,8 @@ import { installOmp } from './installer'
 import { ensureBundledPackages } from './bundledPackages'
 import { beginRuntimePreparation } from './runtimePreparationGate'
 import { readBrowserScreenshotData, revokeBrowserUseSession } from './browserUse'
-import { endComputerUseTurn, installComputerUse, revealComputerUseHelper, revokeComputerUseSession, setupComputerUsePermission } from './computerUseBridge'
+import { computerUseBridgeReady, continueComputerUse, endComputerUseTurn, initComputerUseBridge, installComputerUse, revealComputerUseHelper, revokeComputerUseSession, setupComputerUsePermission } from './computerUseBridge'
+import { setPreviewVisible, peekState as peekComputerUseState } from './computerUse/live'
 import { verifyComputerUseStatus } from './computerUse/driver'
 import { logRendererError, readLogTail } from './lib/logger'
 import {
@@ -1330,7 +1331,7 @@ export function registerIpc() {
     async (_event: IpcMainInvokeEvent, sessionId: string, message: string, images?: unknown) => {
       if (typeof sessionId !== 'string' || !sessionId || typeof message !== 'string') return false
       const validated = validatePromptImages(images)
-      return validated !== false && steer(sessionId, message, validated)
+      return validated !== false && steer(sessionId, message, validated, _event.sender)
     }
   )
 
@@ -1339,7 +1340,7 @@ export function registerIpc() {
     async (_event: IpcMainInvokeEvent, sessionId: string, message: string, images?: unknown) => {
       if (typeof sessionId !== 'string' || !sessionId || typeof message !== 'string') return false
       const validated = validatePromptImages(images)
-      return validated !== false && followUp(sessionId, message, validated)
+      return validated !== false && followUp(sessionId, message, validated, _event.sender)
     }
   )
 
@@ -2781,7 +2782,12 @@ export function registerIpc() {
     return performPackageRowAction(event, packageId, 'toggle', enabled)
   })
 
-  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATUS, () => verifyComputerUseStatus())
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATUS, async () => {
+    // A helper repaired after startup must make the bridge available without
+    // an app restart; init is idempotent and cheap once listening.
+    await initComputerUseBridge().catch(() => undefined)
+    return { ...(await verifyComputerUseStatus()), bridgeReady: computerUseBridgeReady() }
+  })
   ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_SETUP_PERMISSION, (event, permission: unknown) => {
     if (permission !== 'accessibility' && permission !== 'screen') throw new Error('Invalid computer use permission')
     const frame = event.senderFrame
@@ -2800,6 +2806,20 @@ export function registerIpc() {
     if (!frame || !BrowserWindow.fromWebContents(event.sender) || frame !== event.sender.mainFrame ||
         new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
     return revealComputerUseHelper()
+  })
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_CONTINUE, async (event, sessionId: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) {
+      return { ok: false, error: 'invalid-request' }
+    }
+    return continueComputerUse(sessionId, event.sender)
+  })
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATE, (event, sessionId: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) return null
+    return peekComputerUseState(sessionId)
+  })
+  ipcMain.on(IPC_CHANNELS.COMPUTER_USE_PREVIEW_ACTIVE, (event, visible: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return
+    setPreviewVisible(event.sender, visible === true)
   })
 
   // Kimi CU is an optional user-installed desktop runtime. Status is

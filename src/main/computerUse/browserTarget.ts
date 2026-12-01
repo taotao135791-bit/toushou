@@ -60,6 +60,8 @@ type ChromeControl = {
   canPress: boolean
   canType: boolean
   navigation: boolean
+  /** Window-relative AX frame, when the driver reported one (cursor mapping). */
+  frame?: { x: number; y: number; w: number; h: number }
 }
 
 function rows(value: unknown): Node[] {
@@ -70,6 +72,15 @@ function rows(value: unknown): Node[] {
 
 function text(raw: unknown, limit: number): string {
   return typeof raw === 'string' ? raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, limit) : ''
+}
+
+/** Window-relative AX frame, when the driver reported a complete one. */
+function frameFrom(row: Node): { x: number; y: number; w: number; h: number } | undefined {
+  const raw = row.frame
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const frame = raw as Record<string, unknown>
+  if (!['x', 'y', 'w', 'h'].every(key => typeof frame[key] === 'number' && Number.isFinite(frame[key]))) return undefined
+  return { x: Number(frame.x), y: Number(frame.y), w: Number(frame.w), h: Number(frame.h) }
 }
 
 function chromeControls(elements: Node[], origin: string): ChromeControl[] {
@@ -96,7 +107,8 @@ function chromeControls(elements: Node[], origin: string): ChromeControl[] {
     // Chrome can advertise AXShowMenu on an ordinary button because it has
     // a context menu. Its default press still performs the button's action.
     const navigation = canPress && ((href !== undefined && 'url' in href && href.url.origin === origin) || menuOpenerRoles.has(role))
-    controls.push({ ref: controls.length + 1, token, role, label, canPress, canType, navigation })
+    const frame = frameFrom(row)
+    controls.push({ ref: controls.length + 1, token, role, label, canPress, canType, navigation, ...(frame ? { frame } : {}) })
     if (controls.length === 120) break
   }
   return controls
@@ -150,10 +162,14 @@ export function inspectChromePage(state: Node): {
 }
 
 export function isStableChromePage(state: Node, verified: Node, addressIndex: number): boolean {
-  // The subsequent unchanged read reports which indexed control is focused.
-  // An active omnibox edit is not evidence of the tab's committed URL.
+  // An unchanged-whole-page requirement over-rejected live pages: counters,
+  // tickers and lazy content change between reads without the tab being
+  // replaced. Verify the real identity instead — same window, and the
+  // omnibox is not the focused/edited control (an address edit is not
+  // evidence of the tab's committed URL). Navigation and window replacement
+  // are still caught by the fresh re-read + URL comparison in the caller.
   const focusedIndex = typeof verified.focused_element === 'string' ? /^\[(\d+)\] /.exec(verified.focused_element)?.[1] : undefined
-  return verified.since_status === 'no_change' && verified.window_title === state.window_title &&
+  return verified.window_title === state.window_title &&
     verified.pid === state.pid && verified.window_id === state.window_id &&
     (focusedIndex === undefined || Number(focusedIndex) !== addressIndex)
 }

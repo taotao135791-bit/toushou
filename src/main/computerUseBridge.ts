@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -16,24 +16,42 @@ import {
 } from './computerUse/driver'
 import { inspectChromePage, isGoogleChrome, isStableChromePage, validateChromeUrl } from './computerUse/browserTarget'
 import { parseChromeTabs } from './computerUse/chromeTabs'
+import {
+  beginRun as beginLiveRun,
+  bindWindow,
+  endRun as endLiveRun,
+  failPreview,
+  handoff as liveHandoff,
+  noteCursor,
+  setPhase,
+  waitIdle as waitLiveIdle
+} from './computerUse/live'
+import type { LiveCapture } from './computerUse/live'
+import { resetAgentToolCalls, waitAgentToolCall } from './agentToolCalls'
 
 type WindowTarget = { pid: number; nativeId: number; appName: string; title: string; chrome: boolean }
+type Frame = { x: number; y: number; w: number; h: number }
 type Snapshot = {
   id: string
   windowId: string
   refs: Map<number, string>
+  frames: Map<number, Frame>
   captureId?: string
   width: number
   height: number
+  windowWidth?: number
+  windowHeight?: number
   revision?: number
 }
-type ChromeControl = { label: string; role: string; token: string; canPress: boolean; canType: boolean; navigation: boolean }
+type ChromeControl = { label: string; role: string; token: string; canPress: boolean; canType: boolean; navigation: boolean; frame?: Frame }
 type ChromeSnapshot = {
   id: string
   windowId: string
   pageUrl?: string
   controls: Map<number, ChromeControl>
   capture?: { id: string; width: number; height: number }
+  windowWidth?: number
+  windowHeight?: number
 }
 type ChromeRequest = Extract<Request, { windowId: string }>
 type Turn = {
@@ -45,9 +63,14 @@ type Turn = {
   chromeSnapshot?: ChromeSnapshot
   driver?: ComputerUseDriver
   busy: boolean
+  epoch: number
+  handedOff?: { reason?: string; instructions?: string }
 }
+/** Handoff kept after the turn ends so the user's Continue still works. */
+type Handoff = { owner: WebContents; epoch: number; reason?: string; instructions?: string }
 type Request = { action: 'list'; app?: string } |
   { action: 'open-chrome'; url: string } |
+  { action: 'request-user'; reason?: string; instructions?: string } |
   ({ windowId: string } & (
     { action: 'inspect'; screenshot: boolean } | { action: 'chrome-tabs' } |
     ({ snapshotId: string } & (
@@ -61,8 +84,15 @@ type Request = { action: 'list'; app?: string } |
 
 const tokens = new Map<string, string>()
 const turns = new Map<string, Turn>()
+const handoffs = new Map<string, Handoff>()
+/** Monotonic per session; survives turn/handoff cleanup so the renderer's
+ * epoch ordering stays meaningful across every run of a conversation. */
+const runEpochs = new Map<string, number>()
 let port: number | undefined
+let bridgeServer: Server | undefined
 let ready: Promise<void> | undefined
+/** Keep the blocking first-launch helper extraction to one attempt per app run. */
+let autoInstallAttempted = false
 let activeRequest: Turn | undefined
 const MAX_BODY = 32 * 1024
 const MAX_IMAGE = 1_300_000
@@ -77,6 +107,11 @@ const chromeErrors: Record<string, string> = {
   'chrome-page-unverified': '请切换到要查看的 Chrome 标签页，点一下网页内容退出地址栏，页面加载后再试。',
   'chrome-readonly': '该广告页面只支持读取和导航。'
 }
+/** Reads that summary actions never turn into input authority. */
+const WRITE_ACTIONS = new Set(['open-chrome', 'chrome-tabs', 'click', 'type', 'key', 'scroll'])
+const ELIGIBLE_CALL = /^(?:computer_|browser_)/
+/** Preview captures must never abort the driver they share with actions. */
+const PREVIEW_SIGNAL = new AbortController().signal
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -96,6 +131,17 @@ function validRef(value: unknown): value is number {
 function coord(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1500
 }
+function validCallId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && /^[A-Za-z0-9_.:-]+$/.test(value)
+}
+function frameOf(row: Record<string, unknown>): Frame | undefined {
+  const raw = row.frame
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const frame = raw as Record<string, unknown>
+  return ['x', 'y', 'w', 'h'].every(key => typeof frame[key] === 'number' && Number.isFinite(frame[key]))
+    ? { x: Number(frame.x), y: Number(frame.y), w: Number(frame.w), h: Number(frame.h) }
+    : undefined
+}
 const fail = (error: string, hint?: string) => ({ ok: false as const, error, ...(hint && { hint }) })
 
 export function parseComputerUseRequest(raw: unknown): Request | null {
@@ -105,6 +151,11 @@ export function parseComputerUseRequest(raw: unknown): Request | null {
     if (body.app === undefined) return { action }
     const appName = string(body.app, 100)
     return appName ? { action, app: appName } : null
+  }
+  if (action === 'request-user') {
+    const reason = body.reason === undefined ? undefined : string(body.reason, 300)
+    const instructions = body.instructions === undefined ? undefined : string(body.instructions, 600)
+    return { action, ...(reason && { reason }), ...(instructions && { instructions }) }
   }
   if (action === 'open-chrome' && typeof body.url === 'string' && body.url.length <= 2048) return { action, url: body.url }
   if (!validId(windowId)) return null
@@ -128,27 +179,84 @@ export function parseComputerUseRequest(raw: unknown): Request | null {
   return null
 }
 
+/** Start a trusted run for this session. Authority exists even without the
+ * native driver (the in-app browser still needs target/preview/IPC state);
+ * the HTTP tool surface remains gated on `port` inside `computerUseEnv`. */
 export function beginComputerUseTurn(sessionId: string, owner?: WebContents): void {
-  endComputerUseTurn(sessionId)
-  if (!port || !owner || owner.isDestroyed()) return
-  turns.set(sessionId, { owner, windows: new Map(), controller: new AbortController(), busy: false })
+  if (!owner || owner.isDestroyed()) {
+    // No local owner: retire any previous run (and its handoff) cleanly.
+    endComputerUseTurn(sessionId, 'stopped')
+    return
+  }
+  const previous = turns.get(sessionId)
+  const epoch = Math.max(previous?.epoch ?? 0, handoffs.get(sessionId)?.epoch ?? 0, runEpochs.get(sessionId) ?? 0) + 1
+  runEpochs.set(sessionId, epoch)
+  endComputerUseTurn(sessionId, 'stopped', true)
+  handoffs.delete(sessionId)
+  turns.set(sessionId, { owner, windows: new Map(), controller: new AbortController(), busy: false, epoch })
+  resetAgentToolCalls(sessionId)
+  // Synchronous: the epoch and live state must exist before the first tool
+  // event of this run can be recorded.
+  beginLiveRun(sessionId, epoch, owner)
 }
 
-export function endComputerUseTurn(sessionId: string): void {
+export function endComputerUseTurn(sessionId: string, phase: 'completed' | 'stopped' = 'completed', quiet = false): void {
   const turn = turns.get(sessionId)
-  if (!turn) return
+  if (!turn) {
+    resetAgentToolCalls(sessionId)
+    // A handoff survives its turn, so a later user Stop has no turn to end —
+    // it must still clear the handed-off surface and its Continue record.
+    if (phase === 'stopped' && !quiet) {
+      const handoff = handoffs.get(sessionId)
+      handoffs.delete(sessionId)
+      if (handoff) endLiveRun(sessionId, handoff.epoch, 'stopped', '已停止电脑控制。')
+    }
+    return
+  }
+  const handedOff = Boolean(turn.handedOff)
   turns.delete(sessionId)
   turn.controller.abort()
   turn.driver?.close()
+  resetAgentToolCalls(sessionId)
+  if (phase === 'stopped') handoffs.delete(sessionId)
+  // Quiet replacement happens right before a fresh beginRun overwrites the
+  // live state; it must not emit a stop or race the new state's deletion.
+  if (quiet) return
+  if (handedOff && phase === 'completed') {
+    // The agent finished its turn while the user holds control. Input is
+    // already revoked by removing the turn; the handoff state stays visible
+    // (and Continue stays available) until the user resumes or stops.
+    handoffs.set(sessionId, {
+      owner: turn.owner,
+      epoch: turn.epoch,
+      ...(turn.handedOff?.reason && { reason: turn.handedOff.reason }),
+      ...(turn.handedOff?.instructions && { instructions: turn.handedOff.instructions })
+    })
+    return
+  }
+  endLiveRun(sessionId, turn.epoch, phase, phase === 'stopped' ? '已停止电脑控制。' : undefined)
 }
 
 export function revokeComputerUseSession(sessionId: string): void {
-  endComputerUseTurn(sessionId)
+  handoffs.delete(sessionId)
+  endComputerUseTurn(sessionId, 'stopped')
+  runEpochs.delete(sessionId)
   for (const [token, id] of tokens) if (id === sessionId) tokens.delete(token)
 }
 
+/** True while this session holds a Main-owned Computer Use run. */
+export function hasComputerUseTurn(sessionId: string): boolean {
+  return turns.has(sessionId)
+}
+
 export function shutdownComputerUse(): void {
-  for (const id of turns.keys()) endComputerUseTurn(id)
+  handoffs.clear()
+  runEpochs.clear()
+  for (const id of [...turns.keys()]) endComputerUseTurn(id, 'stopped')
+}
+
+export function computerUseBridgeReady(): boolean {
+  return port !== undefined
 }
 
 export function computerUseEnv(sessionId: string): Record<string, string> {
@@ -162,25 +270,124 @@ export function computerUseEnv(sessionId: string): Record<string, string> {
   return { TOUSHOU_COMPUTER_USE: `http://127.0.0.1:${port}/${token}` }
 }
 
+/**
+ * Start (or restart) the loopback bridge. Safe to call after a failed startup:
+ * a repair that installs the helper later must make the bridge and its tools
+ * available without an app restart.
+ */
 export function initComputerUseBridge(): Promise<void> {
+  if (port !== undefined) return Promise.resolve()
   if (ready) return ready
-  // First launch installs the fixed-identity helper so the permission flow is
-  // ready without an explicit download step.
-  if (process.platform === 'darwin' && !computerUseBinary() && computerUseHelperArchive()) installComputerUseHelper()
+  // First launch prepares the fixed-identity helper so app-wide computer use
+  // is available without a manual download step (version+sha pinned by
+  // build/pack-computer-use.cjs). One attempt per app run keeps repeated
+  // status polls from blocking Main on a broken archive; explicit install
+  // and status "check again" still retry.
+  if (process.platform === 'darwin' && !computerUseBinary() && computerUseHelperArchive() && !autoInstallAttempted) {
+    autoInstallAttempted = true
+    installComputerUseHelper()
+  }
   if (!computerUseBinary()) return Promise.resolve()
-  ready = new Promise((resolve, reject) => {
+  ready = new Promise<void>((resolve, reject) => {
     const server = createServer((req, res) => void handle(req, res))
-    const handleError = (error: Error) => { ready = undefined; port = undefined; reject(error) }
+    const handleError = (error: Error) => {
+      ready = undefined
+      port = undefined
+      bridgeServer = undefined
+      reject(error)
+    }
     server.once('error', handleError)
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
-      if (!address || typeof address === 'string') { server.close(); handleError(new Error('computer-use bridge could not bind')); return }
+      if (!address || typeof address === 'string') {
+        server.close()
+        handleError(new Error('computer-use bridge could not bind'))
+        return
+      }
       port = address.port
+      bridgeServer = server
       server.unref()
+      server.on('error', () => {
+        port = undefined
+        bridgeServer = undefined
+        ready = undefined
+      })
       resolve()
     })
   })
   return ready
+}
+
+/** Close the listener (tests / shutdown). */
+export function closeComputerUseBridge(): void {
+  bridgeServer?.close()
+  bridgeServer = undefined
+  port = undefined
+  ready = undefined
+}
+
+export async function setupComputerUsePermission(permission: ComputerUsePermission): Promise<ComputerUseStatus> {
+  if (process.platform === 'darwin') {
+    const status = await verifyComputerUseStatus()
+    if (status.readiness !== 'unsupported-platform' && status.readiness !== 'not-available') {
+      if (permission === 'accessibility' && status.accessibilityGranted !== true) {
+        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
+      }
+      if (permission === 'screen' && status.screenRecordingGranted !== true) {
+        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
+      }
+    }
+  }
+  return { ...(await verifyComputerUseStatus()), bridgeReady: computerUseBridgeReady() }
+}
+
+/** Installs or repairs the helper after an explicit card action, then makes
+ * sure the already-claimed bridge/tool chain is live again. */
+export async function installComputerUse(): Promise<ComputerUseStatus> {
+  const installed = installComputerUseHelper()
+  if (!installed.ok) {
+    return {
+      ...(await verifyComputerUseStatus()),
+      bridgeReady: computerUseBridgeReady(),
+      detail: installed.error ?? '电脑控制组件安装失败。'
+    }
+  }
+  await initComputerUseBridge().catch(() => undefined)
+  return { ...(await verifyComputerUseStatus()), bridgeReady: computerUseBridgeReady() }
+}
+
+export function revealComputerUseHelper(): boolean {
+  const app = computerUseHelperApp()
+  if (process.platform !== 'darwin' || !existsSync(app)) return false
+  shell.showItemInFolder(app)
+  return true
+}
+
+/**
+ * Resume a handed-off run in the same conversation. The user's explicit
+ * gesture is the new authorization: a fresh run epoch is minted by the normal
+ * sendMessage path, and the old authority is revoked first.
+ */
+export async function continueComputerUse(
+  sessionId: string,
+  sender?: WebContents
+): Promise<{ ok: boolean; error?: string }> {
+  const turn = turns.get(sessionId)
+  const handoff = handoffs.get(sessionId)
+  if (!turn?.handedOff && !handoff) return { ok: false, error: 'not-handed-off' }
+  const runtime = await import('./omp')
+  const snapshot = runtime.getSessionRuntimeSnapshot(sessionId)
+  if (!snapshot) return { ok: false, error: 'session-gone' }
+  if (snapshot.state !== 'idle' || snapshot.pendingWork) return { ok: false, error: 'busy' }
+  const owner = turn?.owner ?? handoff?.owner ?? sender
+  if (!owner || owner.isDestroyed()) return { ok: false, error: 'owner-gone' }
+  handoffs.delete(sessionId)
+  endComputerUseTurn(sessionId, 'stopped')
+  // Lazy: keeps this module importable without the Electron app store.
+  const { getStore } = await import('./store')
+  const language = getStore('language')
+  const accepted = runtime.sendMessage(sessionId, language === 'en' ? 'Continue' : '继续', undefined, undefined, owner)
+  return accepted ? { ok: true } : { ok: false, error: 'send-failed' }
 }
 
 function send(res: ServerResponse, status: number, value: unknown): void {
@@ -208,18 +415,50 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       if (size > MAX_BODY) { res.setHeader('connection', 'close'); return send(res, 413, fail('request-too-large')) }
       chunks.push(chunk)
     }
+    let payload: Record<string, unknown>
     let tool: Request | null
-    try { tool = parseComputerUseRequest(JSON.parse(Buffer.concat(chunks).toString('utf8'))) }
-    catch { return send(res, 400, fail('bad-request')) }
+    try {
+      payload = record(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      tool = parseComputerUseRequest(payload)
+    } catch { return send(res, 400, fail('bad-request')) }
     if (!tool) return send(res, 400, fail('bad-request'))
+    // Bind the HTTP action to the runtime tool call that actually started in
+    // THIS run. A missing/unknown id is refused — never guess ownership.
+    const callId = payload.toolCallId
+    if (!validCallId(callId)) {
+      return send(res, 403, fail('call-unbound', '本次电脑操作缺少可信调用身份。请重新发起操作。'))
+    }
+    const binding = await waitAgentToolCall(sessionId, callId, 3_000)
+    const liveTurn = turns.get(sessionId)
+    if (!binding || !liveTurn || liveTurn !== turn || !ELIGIBLE_CALL.test(binding.tool)) {
+      return send(res, 403, fail('call-unbound', '本次电脑操作未通过运行身份核对。请重新发起操作。'))
+    }
+    if (binding.epoch !== turn.epoch) {
+      return send(res, 403, fail('run-ended', '旧的电脑操作已失效。请重新查看目标后再操作。'))
+    }
+    // A preview capture shares the turn's driver; let it finish first. If it
+    // wedges past the bound, discard that driver so the action starts a fresh
+    // one instead of failing behind a UI-only capture.
+    const idle = await waitLiveIdle(sessionId, 3_000)
+    if (!idle) {
+      turn.driver?.close()
+      turn.driver = undefined
+    }
     req.setTimeout(0)
     const signal = AbortSignal.any([closed.signal, turn.controller.signal, AbortSignal.timeout(40_000)])
-    send(res, 200, await run(sessionId, turn, tool, signal))
+    const acting = WRITE_ACTIONS.has(tool.action) || tool.action === 'request-user'
+    if (acting) setPhase(sessionId, turn.epoch, 'acting')
+    try {
+      send(res, 200, await run(sessionId, turn, tool, signal))
+    } finally {
+      if (acting && !turn.handedOff) setPhase(sessionId, turn.epoch, 'observing')
+    }
   } catch {
     turn.driver?.close()
     turn.driver = undefined
     turn.snapshot = undefined
     turn.chromeSnapshot = undefined
+    failPreview(sessionId, turn.epoch, '电脑控制组件连接中断，预览已暂停。')
     send(res, 200, fail('driver-unavailable', '本次电脑控制未收到确认结果。请重新查看目标窗口后再决定下一步。'))
   } finally {
     turn.busy = false
@@ -260,50 +499,50 @@ function computerUseAppName(): string {
   return '投手电脑控制'
 }
 
-/** Called only by the explicit setup action on the Computer Use plugin card. */
-export async function setupComputerUsePermission(permission: ComputerUsePermission): Promise<ComputerUseStatus> {
-  if (process.platform === 'darwin') {
-    const status = await verifyComputerUseStatus()
-    if (status.readiness !== 'unsupported-platform' && status.readiness !== 'not-available') {
-      if (permission === 'accessibility' && status.accessibilityGranted !== true) {
-        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
-      }
-      if (permission === 'screen' && status.screenRecordingGranted !== true) {
-        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
-      }
-    }
-  }
-  return await verifyComputerUseStatus()
-}
-
-/** Installs or repairs the helper after an explicit card action. */
-export async function installComputerUse(): Promise<ComputerUseStatus> {
-  const installed = installComputerUseHelper()
-  if (!installed.ok) {
-    return { ...(await verifyComputerUseStatus()), detail: installed.error ?? '电脑控制组件安装失败。' }
-  }
-  return await verifyComputerUseStatus()
-}
-
-/** Reveals the helper so the user can drag it into the Accessibility list. */
-export function revealComputerUseHelper(): boolean {
-  const app = computerUseHelperApp()
-  if (process.platform !== 'darwin' || !existsSync(app)) return false
-  shell.showItemInFolder(app)
-  return true
-}
-
 function screenshotContent(result: Record<string, unknown>) {
   return Array.isArray(result.content) ? result.content.map(record).find(item => item.type === 'image' &&
     (item.mimeType === 'image/png' || item.mimeType === 'image/jpeg') && typeof item.data === 'string' &&
     item.data.length <= MAX_IMAGE && /^[A-Za-z0-9+/]+={0,2}$/.test(item.data)) : undefined
 }
 
+/** Display-only preview read: never advances tokens or consumes capture ids. */
+function bindNativePreview(turn: Turn, sessionId: string, target: WindowTarget, screenAvailable: boolean): void {
+  const capture = async (): Promise<LiveCapture> => {
+    if (turn.busy) return { skip: true }
+    if (!screenAvailable) {
+      return { unavailable: '预览需要「投手电脑控制」的屏幕录制权限，请在「插件 → 电脑控制」授权后重试。' }
+    }
+    const driver = turn.driver
+    if (!driver || turns.get(sessionId) !== turn || turn.handedOff) return { skip: true }
+    try {
+      const result = await driver.call('get_window_state', {
+        pid: target.pid,
+        window_id: target.nativeId,
+        include_accessibility_tree: false,
+        include_screenshot: true,
+        display_only: true,
+        screenshot_format: 'jpeg',
+        screenshot_quality: 55,
+        max_dimension: 900
+      }, PREVIEW_SIGNAL)
+      if (result.isError === true) return { unavailable: '暂时无法读取目标窗口画面。' }
+      const data = resultData(result)
+      const image = screenshotContent(result)
+      const width = Number(data.screenshot_width) || 0
+      const height = Number(data.screenshot_height) || 0
+      if (!image || width <= 0 || height <= 0 || typeof image.data !== 'string') return { unavailable: '目标窗口未返回可用的预览画面。' }
+      return { frame: { data: image.data, width, height } }
+    } catch {
+      return { unavailable: '暂时无法读取目标窗口画面。' }
+    }
+  }
+  bindWindow(sessionId, turn.epoch, { kind: 'window', appName: target.appName, title: target.title }, capture)
+}
+
 async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget, signal: AbortSignal,
   live: () => unknown, { tabs = false, screenshot = false, freshControls = false } = {}) {
   const args = { pid: target.pid, window_id: target.nativeId, include_accessibility_tree: true, include_screenshot: false,
-    max_elements: 320, max_depth: tabs ? 6 : 22, tree_format: 'elements',
-    ...(screenshot && { include_screenshot: true, max_image_dimension: 1200 }) }
+    max_elements: 320, max_depth: tabs ? 6 : 22, tree_format: 'elements' }
   const result = await driver.call('get_window_state', args, signal)
   const state = resultData(result)
   if (!live()) return fail('local-turn-required')
@@ -313,13 +552,25 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
   if (tabs) return { ok: true as const, state, result, page: undefined }
   const page = inspectChromePage(state)
   if ('error' in page) return fail(page.error, chromeErrors[page.error])
-  const verification = await driver.call('get_window_state', { ...args, include_screenshot: false, since: state.snapshot_id }, signal)
+  // Stable identity is proven by a SECOND FULL read, not an unchanged-page
+  // differential: live counters change constantly, but the committed URL,
+  // address control and window identity must still agree. This also keeps the
+  // returned observation truthful if a real navigation happened mid-read.
+  const verification = await driver.call('get_window_state', args, signal)
+  const verified = resultData(verification)
   if (!live()) return fail('local-turn-required')
-  if (verification.isError === true || !isStableChromePage(state, resultData(verification), page.addressIndex)) {
+  if (verification.isError === true || !isStableChromePage(state, verified, page.addressIndex)) {
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
+  const verifiedPage = inspectChromePage(verified)
+  if ('error' in verifiedPage || verifiedPage.url.href !== page.url.href ||
+      verifiedPage.addressIndex !== page.addressIndex) {
+    return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
+  }
+  let finalState = state
+  let finalResult = result
+  let finalPage = page
   if (freshControls) {
-    // Cua advances its token registry even for an unchanged differential read.
     // Dispatch only with tokens issued by the final full observation.
     const latestResult = await driver.call('get_window_state', args, signal)
     const latest = resultData(latestResult)
@@ -329,9 +580,30 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
     const latestPage = inspectChromePage(latest)
     if ('error' in latestPage) return fail(latestPage.error, chromeErrors[latestPage.error])
     if (latestPage.url.href !== page.url.href || latestPage.addressIndex !== page.addressIndex) return fail('snapshot-stale')
-    return { ok: true as const, state: latest, result: latestResult, page: latestPage }
+    finalState = latest
+    finalResult = latestResult
+    finalPage = latestPage
   }
-  return { ok: true as const, state, result, page }
+  if (screenshot) {
+    // A screenshot-only PNG read mints the capture_id; the combined read can
+    // come back without one, which breaks capture-bound coordinate clicks.
+    const shot = await driver.call('get_window_state', {
+      pid: target.pid, window_id: target.nativeId, include_accessibility_tree: false,
+      include_screenshot: true, screenshot_format: 'png', max_image_dimension: 1200
+    }, signal)
+    if (!live()) return fail('local-turn-required')
+    if (shot.isError !== true) {
+      const shotData = resultData(shot)
+      finalState = {
+        ...finalState,
+        capture_id: typeof shotData.capture_id === 'string' ? shotData.capture_id : finalState.capture_id,
+        screenshot_width: Number(shotData.screenshot_width) || finalState.screenshot_width,
+        screenshot_height: Number(shotData.screenshot_height) || finalState.screenshot_height
+      }
+    }
+    finalResult = shot
+  }
+  return { ok: true as const, state: finalState, result: finalResult, page: finalPage }
 }
 
 function isReadOnlyAdsPage(url: URL): boolean {
@@ -342,8 +614,19 @@ function tabControl(tab: ReturnType<typeof parseChromeTabs>[number]): ChromeCont
   return { ...tab, role: 'tab', canPress: true, canType: false, navigation: true }
 }
 
+function controlCenter(control: ChromeControl | undefined): { x: number; y: number } | undefined {
+  return control?.frame ? { x: control.frame.x + control.frame.w / 2, y: control.frame.y + control.frame.h / 2 } : undefined
+}
+
+function windowBase(state: Record<string, unknown>): { width: number; height: number } | undefined {
+  const bounds = record(state.window_bounds)
+  const width = Number(bounds.width)
+  const height = Number(bounds.height)
+  return width > 0 && height > 0 ? { width, height } : undefined
+}
+
 async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, turn: Turn, tool: ChromeRequest,
-  screenAvailable: boolean, signal: AbortSignal, live: () => unknown) {
+  sessionId: string, screenAvailable: boolean, signal: AbortSignal, live: () => unknown) {
   if (tool.action === 'inspect' || tool.action === 'chrome-tabs') {
     turn.chromeSnapshot = undefined
     const tabs = tool.action === 'chrome-tabs'
@@ -356,11 +639,17 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
       if (!observed.ok) return observed
       if (observed.page?.url.href !== url) return fail('snapshot-stale')
     }
+    bindNativePreview(turn, sessionId, {
+      ...target,
+      title: string(observed.state.window_title, 140) || target.title
+    }, screenAvailable)
     const id = opaque()
+    const bases = windowBase(observed.state)
     if (tabs) {
       const available = parseChromeTabs(observed.state)
       if (!available.length) return fail('chrome-tabs-unavailable', '未能读取标签栏。请确认 Chrome 窗口已打开，或切换到目标标签页后重试。')
-      turn.chromeSnapshot = { id, windowId: tool.windowId, controls: new Map(available.map((tab, i) => [i + 1, tabControl(tab)])) }
+      turn.chromeSnapshot = { id, windowId: tool.windowId, controls: new Map(available.map((tab, i) => [i + 1, tabControl(tab)])),
+        windowWidth: bases?.width, windowHeight: bases?.height }
       return { ok: true, snapshotId: id, tabs: available.map(({ label, selected }, i) => ({ ref: i + 1, label, selected })) }
     }
     const page = observed.page!
@@ -369,7 +658,8 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     const image = screenshot && !readonly ? screenshotContent(observed.result) : undefined
     const { capture_id: captureId, screenshot_width: width, screenshot_height: height } = observed.state
     const capture = image && typeof captureId === 'string' && typeof width === 'number' && typeof height === 'number' ? { id: captureId, width, height } : undefined
-    turn.chromeSnapshot = { id, windowId: tool.windowId, pageUrl: page.url.href, controls: new Map(controls.map(control => [control.ref, control])), capture }
+    turn.chromeSnapshot = { id, windowId: tool.windowId, pageUrl: page.url.href, controls: new Map(controls.map(control => [control.ref, control])), capture,
+      windowWidth: bases?.width, windowHeight: bases?.height }
     return { ok: true, snapshotId: id, origin: page.url.origin, elements: page.elements, readonly,
       controls: controls.map(({ ref, role, label, canPress, canType }) => ({ ref, role, label, canPress, canType })),
       ...(image && { image: { data: image.data, mimeType: image.mimeType } }),
@@ -396,6 +686,13 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     ? tabs ? parseChromeTabs(observed.state).map(tabControl)[ref - 1] : page?.controls.find(control => control.ref === ref)
     : undefined
   if (known && (!current || current.label !== known.label || current.role !== known.role)) return fail('snapshot-stale')
+  const liveSession = sessionId
+  const cursorCenter = controlCenter(current)
+  const base = windowBase(observed.state) ?? (snapshot.windowWidth && snapshot.windowHeight
+    ? { width: snapshot.windowWidth, height: snapshot.windowHeight } : undefined)
+  if (cursorCenter && liveSession) {
+    noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'locating', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+  }
   const args = { target: { kind: 'window', pid: target.pid, window_id: target.nativeId }, delivery_mode: 'background', ui_tree_revision: observed.state.ui_tree_revision }
   let input: object
   if (tool.action === 'click') {
@@ -423,7 +720,14 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   const name = tool.action === 'type' ? 'type_text' : tool.action === 'key' ? 'press_key' : tool.action
   const result = await driver.call(name, input, signal)
   const data = resultData(result)
-  if (!live() || result.isError === true || data.ok === false || data.error) return fail('action-unconfirmed', '请重新查看目标页面后核对。')
+  if (!live() || result.isError === true || data.ok === false || data.error) {
+    if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'failed', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    return fail('action-unconfirmed', '请重新查看目标页面后核对。')
+  }
+  if (liveSession) {
+    if (cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    else noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched' })
+  }
   return { ok: true, hint: '操作已发送。请重新查看标签页或页面，确认操作结果。' }
 }
 
@@ -438,6 +742,26 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
       startingAccess?.mode === access.mode && startingAccess.cwd === access.cwd ? access : null
   }
   if (!live()) return fail('local-turn-required')
+  if (tool.action === 'request-user') {
+    turn.handedOff = { ...(tool.reason && { reason: tool.reason }), ...(tool.instructions && { instructions: tool.instructions }) }
+    turn.snapshot = undefined
+    turn.chromeSnapshot = undefined
+    liveHandoff(sessionId, turn.epoch, tool.reason ?? '需要在目标应用中手动完成操作', tool.instructions)
+    handoffs.set(sessionId, {
+      owner: turn.owner,
+      epoch: turn.epoch,
+      ...(tool.reason && { reason: tool.reason }),
+      ...(tool.instructions && { instructions: tool.instructions })
+    })
+    return {
+      ok: true,
+      status: 'needs_user',
+      hint: '已暂停自动输入。请在目标应用中完成所需操作（例如登录），然后点「继续」，我会先重新查看当前页面再接着做。'
+    }
+  }
+  if (turn.handedOff && WRITE_ACTIONS.has(tool.action)) {
+    return fail('handed-off', '电脑控制已交给用户处理。请等待用户点「继续」后再操作。')
+  }
   const write = tool.action !== 'list' && tool.action !== 'inspect' && tool.action !== 'chrome-tabs'
   if (write && startingAccess?.mode === 'readonly') return fail('readonly-session')
   const chromeList = tool.action === 'list' && !!tool.app && isGoogleChrome(tool.app)
@@ -462,9 +786,19 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   if (tool.action === 'chrome-tabs' && !target?.chrome) return fail('not-a-chrome-window')
   const binary = computerUseBinary()
   if (!binary) return fail('driver-unavailable')
-  const permissions = getComputerUseStatus()
+  // Permission truth before any driver work. A cached unknown/failed probe is
+  // NOT permission to proceed: an empty AX tree would otherwise look like a
+  // successful observation. Probe live once, then refuse with a precise code.
+  let permissions = getComputerUseStatus()
+  if (permissions.accessibilityGranted === undefined) {
+    permissions = await verifyComputerUseStatus()
+    if (!live()) return fail('local-turn-required')
+  }
   if (permissions.accessibilityGranted === false) {
     return fail('accessibility-required', `「${computerUseAppName()}」需要 macOS 辅助功能权限。请前往「插件 → 电脑控制」完成授权。`)
+  }
+  if (permissions.accessibilityGranted !== true) {
+    return fail('permission-unknown', permissions.detail ?? `暂时无法确认「${computerUseAppName()}」的系统权限。请在「插件 → 电脑控制」重新检测。`)
   }
   const screenRecording = permissions.screenRecordingGranted !== false
   if (!live()) return fail('local-turn-required')
@@ -491,7 +825,7 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
       return { windowId, appName: window.appName, title: window.title }
     }), ...(!windows.length && { hint: '未找到目标窗口。请确认应用已打开，或使用明确的应用名重新查找。' }) }
   }
-  if (target?.chrome) return runNativeChrome(driver, target, turn, tool, screenRecording, signal, live)
+  if (target?.chrome) return runNativeChrome(driver, target, turn, tool, sessionId, screenRecording, signal, live)
   if (!target) return fail('window-not-listed')
   if (tool.action === 'chrome-tabs') return fail('not-a-chrome-window')
   // OMP supplies the existing tool approval UI. Main owns the exact window
@@ -503,36 +837,94 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   if (tool.action === 'inspect') {
     const includeScreenshot = tool.screenshot && screenRecording
     turn.snapshot = undefined
+    // A screenshot-only PNG read is what mints a capture_id. A combined
+    // tree+shot read can come back degraded with no capture handle (verified
+    // on 0.67.0), which made every coordinate click fail as invalid-capture.
+    let imageContent: ReturnType<typeof screenshotContent>
+    let captureId: string | undefined
+    let captureWidth = 0
+    let captureHeight = 0
+    let screenshotFailure: string | undefined
+    if (includeScreenshot) {
+      const shotResult = await driver.call('get_window_state', {
+        ...coords, include_accessibility_tree: false, include_screenshot: true,
+        screenshot_format: 'png', max_image_dimension: 1200
+      }, signal)
+      if (!live()) return fail('local-turn-required')
+      if (shotResult.isError === true) {
+        screenshotFailure = '本次窗口截图失败，已返回控件信息。'
+      } else {
+        const shotData = resultData(shotResult)
+        imageContent = screenshotContent(shotResult)
+        captureId = typeof shotData.capture_id === 'string' ? shotData.capture_id : undefined
+        captureWidth = Number(shotData.screenshot_width) || 0
+        captureHeight = Number(shotData.screenshot_height) || 0
+        if (!imageContent) screenshotFailure = '本次窗口截图未返回可用图像，已返回控件信息。'
+        else if (!captureId || captureWidth <= 0 || captureHeight <= 0) {
+          screenshotFailure = '截图已返回，但后端未提供可点击的捕获坐标；坐标点击不可用。'
+        }
+      }
+    }
+    // Tree read LAST: refs/tokens and ui_tree_revision must describe the final
+    // observation; a preceding pixel capture stays usable per the driver
+    // contract when the window size did not change.
     const result = await driver.call('get_window_state', {
-      ...coords, include_accessibility_tree: true, include_screenshot: includeScreenshot,
-      max_elements: 120, max_depth: 18, tree_format: 'elements', max_image_dimension: 1200
+      ...coords, include_accessibility_tree: true, include_screenshot: false,
+      max_elements: 120, max_depth: 18, tree_format: 'elements'
     }, signal)
     if (!live() || result.isError === true) return fail('window-inspection-failed', '请重新列出窗口，确认目标仍然打开。')
     const data = resultData(result)
+    bindNativePreview(turn, sessionId, {
+      ...target,
+      title: string(data.window_title, 140) || target.title
+    }, screenRecording)
     const refs = new Map<number, string>()
+    const frames = new Map<number, Frame>()
     const elements = (Array.isArray(data.elements) ? data.elements : []).slice(0, 120).map((raw, index) => {
       const row = record(raw)
       const token = row.element_token
       const ref = index + 1
-      if (typeof token === 'string' && /^s[0-9a-f]{8}:[0-9]+$/.test(token) && row.is_password !== true) refs.set(ref, token)
+      const frame = frameOf(row)
+      if (typeof token === 'string' && /^s[0-9a-f]{8}:[0-9]+$/.test(token) && row.is_password !== true) {
+        refs.set(ref, token)
+        if (frame) frames.set(ref, frame)
+      }
       return {
         ...(refs.has(ref) && { ref }), role: string(row.role, 60), label: string(row.label, 180),
         ...(row.is_password !== true && { value: string(row.value, 240) })
       }
     })
-    const imageContent = includeScreenshot ? screenshotContent(result) : undefined
+    // Static display-only rows (readable text, numbers) are observations, not
+    // buttons: they never get a ref, but dropping them hides what the page says.
+    const observations = (Array.isArray(data.observations) ? data.observations : []).slice(0, 120).map(raw => {
+      const row = record(raw)
+      const role = string(row.role, 60)
+      const label = string(row.label, 180)
+      const value = string(row.value, 240)
+      if (row.is_password === true || role === 'AXSecureTextField' || row.subrole === 'AXSecureTextField') return null
+      if (!label && !value) return null
+      return { role, label, ...(value && value !== label && { value }) }
+    }).filter((row): row is { role: string; label: string; value?: string } => row !== null)
+    const usableImage = includeScreenshot ? imageContent : undefined
     const snapshotId = opaque()
+    const bounds = record(data.window_bounds)
     turn.snapshot = {
-      id: snapshotId, windowId: tool.windowId, refs,
-      captureId: imageContent && typeof data.capture_id === 'string' ? data.capture_id : undefined,
-      width: Number(data.screenshot_width) || 0, height: Number(data.screenshot_height) || 0,
+      id: snapshotId, windowId: tool.windowId, refs, frames,
+      captureId, width: captureWidth, height: captureHeight,
+      windowWidth: Number(bounds.width) || undefined, windowHeight: Number(bounds.height) || undefined,
       revision: Number.isSafeInteger(data.ui_tree_revision) ? Number(data.ui_tree_revision) : undefined
     }
-    return { ok: true, snapshotId, elements, ...(data.truncated === true && { truncated: true }),
-      ...(imageContent && { image: { data: imageContent.data, mimeType: imageContent.mimeType } }),
+    return { ok: true, snapshotId, elements, observations,
+      ...(data.degraded === true && { degraded: true }),
+      ...(!elements.length && !observations.length && !usableImage && {
+        hint: '该窗口没有可读取的控件树或截图。可改用 screenshot:true 查看真实画面，或请用户接手。'
+      }),
+      ...(data.truncated === true || data.observations_truncated === true ? { truncated: true } : {}),
+      ...(usableImage && { image: { data: usableImage.data, mimeType: usableImage.mimeType } }),
       ...(tool.screenshot && !includeScreenshot && {
         screenshotUnavailable: `截图需要「${computerUseAppName()}」的 macOS 屏幕录制权限。请前往「插件 → 电脑控制」完成授权。`
-      }) }
+      }),
+      ...(includeScreenshot && screenshotFailure && { screenshotUnavailable: screenshotFailure }) }
   }
 
   const snapshot = turn.snapshot
@@ -546,6 +938,16 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
     : tool.action === 'type' ? { ...input, text: tool.text, element_token: token }
     : tool.action === 'key' ? { ...input, key: tool.key }
     : { ...input, direction: tool.direction, amount: tool.amount }
+  // Cursor: element frames are window points; coordinate clicks are pixels of
+  // the capture the model saw. Both are mapped onto the preview frame by live.
+  const refFrame = 'ref' in tool && tool.ref !== undefined ? snapshot.frames.get(tool.ref) : undefined
+  const cursor = refFrame && snapshot.windowWidth && snapshot.windowHeight
+    ? { x: refFrame.x + refFrame.w / 2, y: refFrame.y + refFrame.h / 2, base: { width: snapshot.windowWidth, height: snapshot.windowHeight } }
+    : 'x' in tool && snapshot.width > 0 && snapshot.height > 0
+      ? { x: tool.x, y: tool.y, base: { width: snapshot.width, height: snapshot.height } }
+      : undefined
+  if (cursor) noteCursor(sessionId, turn.epoch, { action: tool.action, phase: 'locating', x: cursor.x, y: cursor.y, base: cursor.base })
+  else noteCursor(sessionId, turn.epoch, { action: tool.action, phase: 'locating' })
   // Re-check the window identity shortly before dispatch. Never replay an input with unknown completion.
   const currentWindows = windowTargets(resultData(await driver.call('list_windows', { pid: target.pid }, signal)))
   if (!live() || !currentWindows.some(current => current.pid === target.pid && current.nativeId === target.nativeId && current.appName === target.appName)) {
@@ -556,7 +958,13 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   const result = await driver.call(name, args, signal)
   const data = resultData(result)
   if (!live() || result.isError === true || data.ok === false || data.error) {
+    noteCursor(sessionId, turn.epoch, cursor
+      ? { action: name, phase: 'failed', x: cursor.x, y: cursor.y, base: cursor.base }
+      : { action: name, phase: 'failed' })
     return fail('action-unconfirmed', '当前窗口可能不支持后台操作。请重新查看窗口确认状态，再决定是否重试。')
   }
+  noteCursor(sessionId, turn.epoch, cursor
+    ? { action: name, phase: 'dispatched', x: cursor.x, y: cursor.y, base: cursor.base }
+    : { action: name, phase: 'dispatched' })
   return { ok: true, hint: '操作已发送。请重新查看目标窗口核对结果。' }
 }

@@ -106,8 +106,9 @@ async function request(body: Record<string, unknown>, signal?: AbortSignal): Pro
   }
 }
 
-async function call(body: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  return serializeResult(await request(body, signal))
+async function call(body: Record<string, unknown>, signal?: AbortSignal, toolCallId?: string): Promise<string> {
+  // The bridge binds every action to the runtime tool call that started it.
+  return serializeResult(await request({ ...body, ...(toolCallId ? { toolCallId } : {}) }, signal))
 }
 
 type ToolContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: 'image/jpeg' }
@@ -119,7 +120,7 @@ interface ToolDef {
   description: string
   parameters: unknown
   approval?: 'read' | 'write' | 'exec'
-  execute: (params: Record<string, unknown>, signal?: AbortSignal) => Promise<string>
+  execute: (params: Record<string, unknown>, signal?: AbortSignal, toolCallId?: string) => Promise<string>
 }
 
 interface ToolHostApi {
@@ -146,8 +147,8 @@ function tool(def: ToolDef): Parameters<ToolHostApi['registerTool']>[0] {
     description: def.description,
     parameters: def.parameters,
     approval: def.approval,
-    execute: async (_toolCallId, params, signal) => ({
-      content: [{ type: 'text', text: await def.execute(params ?? {}, signal) }]
+    execute: async (toolCallId, params, signal) => ({
+      content: [{ type: 'text', text: await def.execute(params ?? {}, signal, toolCallId) }]
     })
   }
 }
@@ -178,12 +179,12 @@ export default function browserUseTools(api: ToolHostApi): void {
         required: ['url']
       },
       approval: 'read',
-      execute: (p) =>
+      execute: (p, signal, id) =>
         call({
           action: 'navigate',
           url: str(p, 'url'),
           ...(p.takeover === true ? { takeover: true } : {})
-        })
+        }, signal, id)
     })
   )
 
@@ -195,7 +196,7 @@ export default function browserUseTools(api: ToolHostApi): void {
         '读取当前页面的源码快照（优先使用这个，不要急着截图）：返回页面正文文本、可交互元素列表，以及 snapshotId/tabId/observedAt。每个元素带 ref；click/type 必须使用同一快照的 snapshotId，页面变化后先重新 snapshot。',
       parameters: { type: 'object', properties: {} },
       approval: 'read',
-      execute: () => call({ action: 'snapshot' })
+      execute: (_p, signal, id) => call({ action: 'snapshot' }, signal, id)
     })
   )
 
@@ -209,7 +210,8 @@ export default function browserUseTools(api: ToolHostApi): void {
         '用真实鼠标事件点击快照中某个 ref 编号的元素（链接/按钮等）。点击后返回新页面的 URL 与标题。',
       parameters: { type: 'object', properties: { ref: { type: 'number' }, snapshotId: { type: 'string' } }, required: ['ref', 'snapshotId'] },
       approval: 'write',
-      execute: (p) => call({ action: 'click', ref: num(p, 'ref', 0), snapshotId: str(p, 'snapshotId') })
+      execute: (p, signal, id) =>
+        call({ action: 'click', ref: num(p, 'ref', 0), snapshotId: str(p, 'snapshotId') }, signal, id)
     })
   )
 
@@ -230,8 +232,8 @@ export default function browserUseTools(api: ToolHostApi): void {
         required: ['ref', 'text', 'snapshotId']
       },
       approval: 'write',
-      execute: (p) =>
-        call({ action: 'type', ref: num(p, 'ref', 0), text: str(p, 'text'), submit: p.submit === true, snapshotId: str(p, 'snapshotId') })
+      execute: (p, signal, id) =>
+        call({ action: 'type', ref: num(p, 'ref', 0), text: str(p, 'text'), submit: p.submit === true, snapshotId: str(p, 'snapshotId') }, signal, id)
     })
   )
 
@@ -250,12 +252,12 @@ export default function browserUseTools(api: ToolHostApi): void {
         required: ['direction']
       },
       approval: 'read',
-      execute: (p) =>
+      execute: (p, signal, id) =>
         call({
           action: 'scroll',
           direction: str(p, 'direction') === 'up' ? 'up' : 'down',
           amount: num(p, 'amount', 600)
-        })
+        }, signal, id)
     })
   )
 
@@ -266,9 +268,11 @@ export default function browserUseTools(api: ToolHostApi): void {
     parameters: { type: 'object', properties: {} },
     approval: 'read',
     execute: async (_id, _params, signal, _update, ctx) => {
+      const toolCallId = _id
       const inputs = ctx?.model?.input
+      const visionKnown = Array.isArray(inputs) && inputs.length > 0
       const includeImage = Array.isArray(inputs) && inputs.includes('image')
-      const result = await request({ action: 'screenshot', ...(includeImage ? { includeImage: true } : {}) }, signal)
+      const result = await request({ action: 'screenshot', ...(includeImage ? { includeImage: true } : {}), ...(toolCallId ? { toolCallId } : {}) }, signal)
       const content: ToolContent[] = [{ type: 'text', text: serializeResult(result) }]
       const visual = result.image
       if (includeImage && result.ok && visual?.mimeType === 'image/jpeg' &&
@@ -277,7 +281,11 @@ export default function browserUseTools(api: ToolHostApi): void {
       } else if (result.ok) {
         content.push({
           type: 'text',
-          text: includeImage ? '截图已保存，但图片未能返回给当前模型。' : '当前模型不支持图片输入。可读取页面结构，或换用支持视觉的模型查看截图。'
+          text: includeImage
+            ? '截图已保存，但图片未能返回给当前模型。'
+            : visionKnown
+              ? '当前模型不支持图片输入。可读取页面结构，或换用支持视觉的模型查看截图。'
+              : '当前模型是否支持图片输入未知。可读取页面结构，或换用支持视觉的模型查看截图。'
         })
       }
       return { content }
@@ -291,7 +299,7 @@ export default function browserUseTools(api: ToolHostApi): void {
       description: '浏览器后退一步。',
       parameters: { type: 'object', properties: {} },
       approval: 'read',
-      execute: () => call({ action: 'back' })
+      execute: (_p, signal, id) => call({ action: 'back' }, signal, id)
     })
   )
 
@@ -302,7 +310,7 @@ export default function browserUseTools(api: ToolHostApi): void {
       description: '浏览器前进一步。',
       parameters: { type: 'object', properties: {} },
       approval: 'read',
-      execute: () => call({ action: 'forward' })
+      execute: (_p, signal, id) => call({ action: 'forward' }, signal, id)
     })
   )
 
@@ -313,7 +321,7 @@ export default function browserUseTools(api: ToolHostApi): void {
       description: '等待指定毫秒（最多 5000）让页面完成动态加载，然后返回当前 URL。',
       parameters: { type: 'object', properties: { ms: { type: 'number' } } },
       approval: 'read',
-      execute: (p) => call({ action: 'wait', ms: num(p, 'ms', 1000) })
+      execute: (p, signal, id) => call({ action: 'wait', ms: num(p, 'ms', 1000) }, signal, id)
     })
   )
 }

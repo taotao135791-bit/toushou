@@ -50,6 +50,18 @@ compaction · provider auth.
 > The GUI must not reimplement OMP runtime capabilities. When a capability is
 > missing upstream, the UI degrades honestly instead of faking it.
 
+## Computer Use host boundary
+
+Computer Use is a Main-owned capability of the same OMP agent — not a second
+agent runtime. Extensions reach it through a loopback bridge (`computer_*`) or
+the in-app browser bridge (`browser_*`); Main owns the run epoch, target
+binding, element/coordinate validity, stop/handoff authority and the
+user-facing preview. Every tool request must match a runtime `toolCallId`
+started in the current run; a stopped, handed-off or replaced run accepts no
+automatic input. Preview frames are display-only and never become model input
+by themselves. Contract, verified limits and the acceptance matrix live in
+[computer-use.md](computer-use.md).
+
 ## Rendering pipeline
 
 ```

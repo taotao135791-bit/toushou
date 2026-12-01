@@ -33,12 +33,25 @@ vi.mock('../omp', () => ({
   getSessionBridgeAccess: () => ({ cwd: '/fixture', mode: 'full', remoteReadonly: false })
 }))
 
-import { beginComputerUseTurn, computerUseEnv, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
+import { beginComputerUseTurn, computerUseEnv, endComputerUseTurn, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
 import { inspectChromePage, isStableChromePage, validateChromeUrl } from '../computerUse/browserTarget'
+import { noteAgentToolCall } from '../agentToolCalls'
+import { currentRunEpoch, stateForTest } from '../computerUse/live'
 
 const windowId = 'a'.repeat(32)
 const snapshotId = 'b'.repeat(32)
 const target = { windowId, snapshotId }
+
+/** Mint a runtime-started call and attach its id to the bridge request. */
+async function boundRequest(endpoint: string, sessionId: string, body: Record<string, unknown>) {
+  const callId = 'call-' + Math.random().toString(36).slice(2)
+  noteAgentToolCall(sessionId, callId, `computer_${String(body.action ?? 'list')}`, currentRunEpoch(sessionId) ?? 0)
+  return (await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...body, toolCallId: callId })
+  })).json()
+}
 
 describe('computer use system permissions', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -90,9 +103,7 @@ describe('computer use system permissions', () => {
     const sessionId = 'computer-use-permission-fixture'
     const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
     beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
-    const request = async (body: object) => (await fetch(endpoint, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
-    })).json()
+    const request = (body: object) => boundRequest(endpoint, sessionId, body as Record<string, unknown>)
     try {
       mocks.getStatus.mockReturnValue({ readiness: 'permission-required', accessibilityGranted: false })
       await expect(request({ action: 'list' })).resolves.toMatchObject({
@@ -230,7 +241,146 @@ describe('external Chrome read scope', () => {
     const verification = { ...state, since_status: 'no_change' }
     expect(isStableChromePage(state, verification, 3)).toBe(true)
     expect(isStableChromePage(state, { ...verification, focused_element: '[3] AXTextField "地址和搜索栏"' }, 3)).toBe(false)
-    expect(isStableChromePage(state, { ...verification, since_status: 'diff' }, 3)).toBe(false)
+    // Live pages change counters between reads; that alone is not a replaced tab.
+    expect(isStableChromePage(state, { ...verification, since_status: 'diff' }, 3)).toBe(true)
+    expect(isStableChromePage(state, { ...verification, window_id: 15 }, 3)).toBe(false)
+  })
+})
+
+describe('computer use run binding and handoff', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  beforeEach(() => {
+    vi.resetAllMocks()
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    mocks.getStatus.mockReturnValue({ readiness: 'ready', accessibilityGranted: true, screenRecordingGranted: true })
+  })
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform)
+  })
+
+  it('mints a strictly increasing epoch across two ended runs', () => {
+    const owner = { isDestroyed: () => false } as WebContents
+    beginComputerUseTurn('epoch-fixture', owner)
+    expect(currentRunEpoch('epoch-fixture')).toBe(1)
+    endComputerUseTurn('epoch-fixture')
+    beginComputerUseTurn('epoch-fixture', owner)
+    expect(currentRunEpoch('epoch-fixture')).toBe(2)
+    revokeComputerUseSession('epoch-fixture')
+  })
+
+  it('refuses actions that are not bound to a runtime tool call in the current run', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-binding-fixture'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+    try {
+      const unbound = await fetch(endpoint, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'list' })
+      })
+      expect(unbound.status).toBe(403)
+      expect(await unbound.json()).toMatchObject({ ok: false, error: 'call-unbound' })
+
+      // A call recorded in an older run cannot borrow the new run's authority.
+      beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+      noteAgentToolCall(sessionId, 'stale-call', 'computer_click', 0)
+      const stale = await fetch(endpoint, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'list', toolCallId: 'stale-call' })
+      })
+      expect(stale.status).toBe(403)
+      expect(await stale.json()).toMatchObject({ ok: false, error: 'run-ended' })
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('hands control to the user and refuses automatic input until resumed', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-handoff-fixture'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+    const request = (body: object) => boundRequest(endpoint, sessionId, body as Record<string, unknown>)
+    try {
+      await expect(request({ action: 'request-user', reason: '需要用户登录' })).resolves.toMatchObject({
+        ok: true, status: 'needs_user'
+      })
+      const blocked = await request({ action: 'click', ...target, ref: 1 })
+      expect(blocked).toMatchObject({ ok: false, error: 'handed-off' })
+      expect(mocks.driverCall).not.toHaveBeenCalled()
+
+      // The handoff survives the agent's terminal idle, and a later user Stop
+      // (no turn left) still clears the handed-off surface.
+      endComputerUseTurn(sessionId)
+      expect(stateForTest(sessionId)?.phase).toBe('handed_off')
+      endComputerUseTurn(sessionId, 'stopped')
+      expect(stateForTest(sessionId)?.phase).toBe('stopped')
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('returns a capture-bound screenshot and uses its capture id for coordinate clicks', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-capture-fixture'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+    const request = (body: object) => boundRequest(endpoint, sessionId, body as Record<string, unknown>)
+    const fixtureWindow = { pid: 4321, window_id: 21, app_name: 'Fixture', title: 'Fixture window' }
+    try {
+      mocks.driverCall.mockResolvedValueOnce({ structuredContent: { windows: [fixtureWindow] } })
+      // Inspect now takes the screenshot-only PNG read first (mints capture_id)
+      // and the accessibility tree read last (final refs/revision).
+      mocks.driverCall
+        .mockResolvedValueOnce({ structuredContent: { capture_id: 'capture-1', screenshot_width: 400, screenshot_height: 300 },
+          content: [{ type: 'image', mimeType: 'image/png', data: 'cG5n' }] })
+        .mockResolvedValueOnce({ structuredContent: { elements: [], observations: [], window_bounds: { width: 400, height: 300 }, ui_tree_revision: 7 } })
+      const listed = await request({ action: 'list' })
+      const inspected = await request({ action: 'inspect', windowId: listed.windows[0].windowId, screenshot: true })
+      expect(inspected).toMatchObject({ ok: true, image: { data: 'cG5n', mimeType: 'image/png' }, snapshotId: expect.any(String) })
+
+      mocks.driverCall
+        .mockResolvedValueOnce({ structuredContent: { windows: [fixtureWindow] } })
+        .mockResolvedValueOnce({ structuredContent: { ok: true } })
+      const clicked = await request({ action: 'click', windowId: listed.windows[0].windowId, snapshotId: inspected.snapshotId, x: 10, y: 20 })
+      expect(clicked).toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+        expect.objectContaining({ x: 10, y: 20, capture_id: 'capture-1' }), expect.any(AbortSignal))
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('returns static observations separately from actionable element refs', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-observations-fixture'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+    const request = (body: object) => boundRequest(endpoint, sessionId, body as Record<string, unknown>)
+    try {
+      mocks.driverCall
+        .mockResolvedValueOnce({ structuredContent: { windows: [{ pid: 4321, window_id: 21, app_name: 'Fixture', title: 'Fixture window' }] } })
+        .mockResolvedValueOnce({ structuredContent: {
+          elements: [{ role: 'AXButton', label: 'Save', element_token: 's00000001:3' }],
+          observations: [
+            { role: 'AXStaticText', label: '昨日消耗', value: '$100' },
+            { role: 'AXStaticText', label: '仅标签' },
+            { role: 'AXTextField', subrole: 'AXSecureTextField', label: 'secret', value: 'secret' }
+          ],
+          observations_truncated: true
+        } })
+      const listed = await request({ action: 'list' })
+      const inspected = await request({ action: 'inspect', windowId: listed.windows[0].windowId })
+      expect(inspected).toMatchObject({
+        ok: true,
+        elements: [{ ref: 1, role: 'AXButton', label: 'Save', value: '' }],
+        observations: [{ role: 'AXStaticText', label: '昨日消耗', value: '$100' }, { role: 'AXStaticText', label: '仅标签' }],
+        truncated: true
+      })
+      expect(JSON.stringify(inspected)).not.toContain('secret')
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
   })
 })
 
@@ -242,9 +392,7 @@ it('operates verified Chrome controls during a local turn without an explicit br
   await initComputerUseBridge()
   const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
   beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
-  const request = async (body: object) => (await fetch(endpoint, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
-  })).json()
+  const request = (body: object) => boundRequest(endpoint, sessionId, body as Record<string, unknown>)
   const chrome = { pid: 12995, window_id: 80, app_name: 'Google Chrome' }
   const observation = { ...chrome, snapshot_id: 's00000001', ui_tree_revision: 1, window_title: 'Fixture' }
   const tab = { role: 'AXRadioButton', subrole: 'AXTabButton', element_index: 5, element_token: 's00000001:5',
@@ -257,7 +405,7 @@ it('operates verified Chrome controls during a local turn without an explicit br
     ]
   }
   const changedTab = { ...tabState, snapshot_id: 's00000002', elements: [tabState.elements[0], { ...tab, element_token: 's00000002:5' }] }
-  const verified = { ...observation, since_status: 'no_change' }
+  const verified = { ...pageState }
   try {
     mocks.getStatus.mockReturnValue({ readiness: 'ready', accessibilityGranted: true, screenRecordingGranted: true })
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: { windows: [chrome] } })
@@ -286,7 +434,7 @@ it('operates verified Chrome controls during a local turn without an explicit br
       { ...pageState.elements[0], value: 'ads.google.com/aw/overview' },
       { ...pageState.elements[1], label: 'Save changes' }
     ] }
-    mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage }).mockResolvedValueOnce({ structuredContent: verified })
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage }).mockResolvedValueOnce({ structuredContent: protectedPage })
     const readonly = await request({ action: 'inspect', windowId })
     expect(readonly).toMatchObject({ ok: true, readonly: true, controls: [] })
     const callsBeforeWrite = mocks.driverCall.mock.calls.length

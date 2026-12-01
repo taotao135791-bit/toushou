@@ -67,6 +67,14 @@ export const IPC_CHANNELS = {
   COMPUTER_USE_SETUP_PERMISSION: 'computer-use:setup-permission',
   COMPUTER_USE_INSTALL: 'computer-use:install',
   COMPUTER_USE_REVEAL: 'computer-use:reveal',
+  /** Main → owning renderer: live Computer Use target/preview/cursor state. */
+  COMPUTER_USE_EVENT: 'computer-use:event',
+  /** Re-read the current state after a renderer reload/re-subscribe. */
+  COMPUTER_USE_STATE: 'computer-use:state',
+  /** Resume a handed-off run in the same conversation (user gesture only). */
+  COMPUTER_USE_CONTINUE: 'computer-use:continue',
+  /** Renderer tells Main whether the preview surface is visible (throttle hint). */
+  COMPUTER_USE_PREVIEW_ACTIVE: 'computer-use:preview-active',
   KIMI_CU_STATUS: 'kimi-cu:status',
   /** Explicitly add/remove OMP GUI's managed Kimi CU MCP registration. */
   KIMI_CU_SET_ENABLED: 'kimi-cu:set-enabled',

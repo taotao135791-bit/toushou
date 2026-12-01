@@ -20,5 +20,10 @@ exports.default = async function afterPack(context) {
 
   // Ensure a valid bundle even when electron-builder has no signing identity.
   // With a configured identity, electron-builder signs after this hook.
+  // Project folders copied from Finder/iCloud/Desktop can carry resource-fork
+  // or FinderInfo xattrs; codesign refuses those ("resource fork, Finder
+  // information, or similar detritus not allowed"), so strip them first. This
+  // is a no-op in clean CI workspaces.
+  execFileSync('xattr', ['-cr', appPath], { stdio: 'inherit' })
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' })
 }

@@ -140,6 +140,7 @@ import {
   PackageLocalSourceGrant,
   ComputerUsePermission,
   ComputerUseStatus,
+  ComputerUseState,
   KimiComputerUseStatus,
   KimiComputerUseMutationResult,
   ManagedPluginDraft,
@@ -251,6 +252,14 @@ export interface ElectronAPI {
   installComputerUse: () => Promise<ComputerUseStatus>
   /** Reveal the helper in Finder so it can be added in System Settings. */
   revealComputerUseHelper: () => Promise<boolean>
+  /** Live Computer Use target/preview/cursor state for the owning renderer. */
+  onComputerUseEvent: (callback: (state: ComputerUseState) => void) => () => void
+  /** Re-read the current state after a renderer reload/re-subscribe. */
+  getComputerUseState: (sessionId: string) => Promise<ComputerUseState | null>
+  /** Resume a handed-off run in the same conversation (user gesture). */
+  continueComputerUse: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
+  /** Tell Main whether the preview surface is on screen (throttle hint). */
+  setComputerUsePreviewActive: (active: boolean) => void
   getKimiComputerUseStatus: () => Promise<KimiComputerUseStatus>
   /** Explicitly add/remove OMP GUI's managed Kimi CU MCP bridge registration. */
   setKimiComputerUseEnabled: (enabled: boolean) => Promise<KimiComputerUseMutationResult>
@@ -850,6 +859,17 @@ const api: ElectronAPI = {
   setupComputerUsePermission: (permission) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_SETUP_PERMISSION, permission),
   installComputerUse: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_INSTALL),
   revealComputerUseHelper: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_REVEAL),
+  onComputerUseEvent: (callback: (state: ComputerUseState) => void) => {
+    const handler = (_event: IpcRendererEvent, state: ComputerUseState) => callback(state)
+    ipcRenderer.on(IPC_CHANNELS.COMPUTER_USE_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.COMPUTER_USE_EVENT, handler)
+    }
+  },
+  getComputerUseState: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_STATE, sessionId),
+  continueComputerUse: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_CONTINUE, sessionId),
+  setComputerUsePreviewActive: (active: boolean) =>
+    ipcRenderer.send(IPC_CHANNELS.COMPUTER_USE_PREVIEW_ACTIVE, active),
   getKimiComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_STATUS),
   setKimiComputerUseEnabled: (enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_SET_ENABLED, enabled),

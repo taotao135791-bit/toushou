@@ -229,6 +229,13 @@ function App() {
 
     const unsubscribe = window.electronAPI.onSessionEvent(onEvent)
 
+    // Computer Use live surface (verified target, throttled preview frames,
+    // agent cursor). Main pushes only to this window; the store drops stale
+    // runs/frames by epoch and sequence.
+    const unsubscribeComputerUse = window.electronAPI.onComputerUseEvent(
+      (state) => useAppStore.getState().applyComputerUseEvent(state)
+    )
+
     // Sessions created outside the GUI (Feishu chat routes) announce
     // themselves so the sidebar gets a clickable live row immediately.
     const unsubscribeExternal = window.electronAPI.onExternalSession(
@@ -309,6 +316,7 @@ function App() {
       flushDeltas()
       unsubscribeTasks()
       unsubscribe()
+      unsubscribeComputerUse()
       unsubscribeExternal()
       unsubscribeNotify()
       unsubscribeNotifyOpenHistory()

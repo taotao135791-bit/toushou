@@ -43,6 +43,8 @@ import { appendFbReading, listFbReadings } from './fbReadings'
 import { listFbReadingAccounts } from './fbReadingAccounts'
 import { saveFbAccountBalance } from './fbBalances'
 import { serializeBoundedJson } from '../shared/boundedJson'
+import { currentRunEpoch, inputAllowed, noteCursor, bindBrowser, updateBrowserTarget } from './computerUse/live'
+import { waitAgentToolCall } from './agentToolCalls'
 
 /**
  * Browser-use bridge: lets runtime extension tools drive the in-app browser
@@ -584,6 +586,33 @@ function currentPage(requireVisible = true): { url: string; title: string } {
   return { url: panel.webContents.getURL(), title: panel.webContents.getTitle() }
 }
 
+/** CSS-pixel viewport of the bound view (cursor mapping base). */
+function viewportBase(panel: { getBounds(): { width: number; height: number } }): { width: number; height: number } | undefined {
+  try {
+    const bounds = panel.getBounds()
+    return bounds.width > 0 && bounds.height > 0 ? { width: bounds.width, height: bounds.height } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Bind/refresh the user-visible preview target after a real browser action.
+ * Runs only for a tracked Main-owned run; passive frames are captured at ~1fps
+ * by the live coordinator and never fed back to the model.
+ */
+function syncBrowserPreview(sessionId: string, result: BrowserUseResult): void {
+  if (!result.ok) return
+  const epoch = currentRunEpoch(sessionId)
+  if (epoch === null) return
+  const panel = getActiveBrowserPanel()
+  if (!panel || panel.webContents.isDestroyed()) return
+  const url = result.url ?? panel.webContents.getURL()
+  const title = result.title ?? panel.webContents.getTitle()
+  bindBrowser(sessionId, epoch, { webContents: panel.webContents, title })
+  updateBrowserTarget(sessionId, epoch, title, url)
+}
+
 /** currentPage for paths that must survive a missing/destroyed panel. */
 function safeCurrentPage(): { url: string; title: string } | null {
   try {
@@ -681,9 +710,16 @@ export async function runAction(
   // parseBrowserUseRequest, so bridge callers cannot supply it.
   readControl?: BoardReadControl
 ): Promise<BrowserUseResult> {
+  // Main owns automatic-input authority for this session. A stopped or
+  // handed-off run keeps its page/login state but accepts no further tool
+  // input; passive history reads are exempt.
+  if (sessionId && req.action !== 'history' && !inputAllowed(sessionId)) {
+    return { ok: false, error: 'input-revoked', text: 'Computer use is paused for this run. Ask the user to press Continue first.' }
+  }
   if ((req.action === 'click' || req.action === 'type') && req.snapshotId) {
     const latest = sessionId ? latestSnapshotBySession.get(sessionId) : undefined
-    if (latest !== req.snapshotId) {
+    const epoch = sessionId ? currentRunEpoch(sessionId) : null
+    if (!latest || latest.id !== req.snapshotId || (latest.epoch !== null && latest.epoch !== epoch)) {
       return { ok: false, error: 'stale-snapshot', text: 'Take a fresh browser_snapshot before using this ref.' }
     }
   }
@@ -765,7 +801,7 @@ export async function runAction(
         elements: (snap.elements ?? []).slice(0, MAX_ELEMENTS),
         snapshotId: (() => {
           const id = randomUUID()
-          if (sessionId) latestSnapshotBySession.set(sessionId, id)
+          if (sessionId) latestSnapshotBySession.set(sessionId, { id, epoch: currentRunEpoch(sessionId) })
           return id
         })(),
         tabId: getActiveBrowserPanel()?.webContents.id,
@@ -947,13 +983,24 @@ export async function runAction(
       })()`)
       if (!center) return { ok: false, error: 'ref-not-found' }
       if (!isBrowserPanelVisible()) return { ok: false, error: 'panel-hidden' }
+      // Re-check authority immediately before synthesizing input: a stop or
+      // handoff that landed while this action was queued must win.
+      if (sessionId && !inputAllowed(sessionId)) return { ok: false, error: 'input-revoked' }
       const panel = getActiveBrowserPanel()
       if (!panel) return { ok: false, error: 'panel-not-open' }
       const wc = panel.webContents
+      const epoch = sessionId ? currentRunEpoch(sessionId) : null
+      const base = viewportBase(panel)
+      if (epoch !== null && sessionId) {
+        noteCursor(sessionId, epoch, { action: 'click', phase: 'locating', x: center.x, y: center.y, ...(base && { base }) })
+      }
       void setBrowserAgentCursor(wc, center)
       wc.sendInputEvent({ type: 'mouseMove', x: center.x, y: center.y })
       wc.sendInputEvent({ type: 'mouseDown', x: center.x, y: center.y, button: 'left', clickCount: 1 })
       wc.sendInputEvent({ type: 'mouseUp', x: center.x, y: center.y, button: 'left', clickCount: 1 })
+      if (epoch !== null && sessionId) {
+        noteCursor(sessionId, epoch, { action: 'click', phase: 'dispatched', x: center.x, y: center.y, ...(base && { base }) })
+      }
       await new Promise((r) => setTimeout(r, 250))
       await waitForLoad(8_000)
       const page = currentPage()
@@ -961,19 +1008,21 @@ export async function runAction(
       return { ok: true, url: page.url, title: page.title }
     }
     case 'type': {
-      const focus = await exec<boolean>(`(() => {
+      const focus = await exec<{ x: number; y: number } | null>(`(() => {
         const el = document.querySelector('[data-ts-ref="${req.ref}"]')
-        if (!el) return false
+        if (!el) return null
         el.scrollIntoView({ block: 'center' })
         if (typeof el.focus === 'function') el.focus()
         if (typeof el.select === 'function') { try { el.select() } catch {} }
-        return true
+        const r = el.getBoundingClientRect()
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
       })()`)
       if (!focus) return { ok: false, error: 'ref-not-found' }
       const panel = getActiveBrowserPanel()
       if (!panel) return { ok: false, error: 'panel-not-open' }
       const wc = panel.webContents
       if (!isBrowserPanelVisible()) return { ok: false, error: 'panel-hidden' }
+      if (sessionId && !inputAllowed(sessionId)) return { ok: false, error: 'input-revoked' }
       const before = wc.getURL()
       // insertText is the reliable programmatic typing primitive (char input
       // events alone often do not commit text into the focused editor).
@@ -998,16 +1047,30 @@ export async function runAction(
           await fallbackSubmitWait
         }
       }
+      if (sessionId) {
+        latestSnapshotBySession.delete(sessionId)
+        const epoch = currentRunEpoch(sessionId)
+        if (epoch !== null) {
+          const base = viewportBase(panel)
+          noteCursor(sessionId, epoch, { action: 'type', phase: 'dispatched', x: focus.x, y: focus.y, ...(base && { base }) })
+        }
+      }
       const page = currentPage()
-      if (sessionId) latestSnapshotBySession.delete(sessionId)
       return { ok: true, url: page.url, title: page.title }
     }
     case 'scroll': {
+      if (sessionId && !inputAllowed(sessionId)) return { ok: false, error: 'input-revoked' }
       const amount = typeof req.amount === 'number' ? req.amount : 4000
       await exec(SCROLL_SCRIPT(req.direction === 'up' ? -amount : amount))
       await new Promise((r) => setTimeout(r, 150))
       const page = currentPage()
-      if (sessionId) latestSnapshotBySession.delete(sessionId)
+      if (sessionId) {
+        latestSnapshotBySession.delete(sessionId)
+        const epoch = currentRunEpoch(sessionId)
+        // Scrolling has no single point to point at; the UI shows the action
+        // name with an explicit “position unavailable” indicator instead.
+        if (epoch !== null) noteCursor(sessionId, epoch, { action: 'scroll', phase: 'dispatched' })
+      }
       return { ok: true, url: page.url, title: page.title }
     }
     case 'screenshot': {
@@ -1073,8 +1136,13 @@ let bridgeReady: Promise<void> | null = null
 const sessionTokens = new Map<string, string>()
 /** Session id that currently owns the panel (last navigate). */
 let panelOwner: string | null = null
-/** The latest DOM snapshot token per runtime session. Mutating the page expires it. */
-const latestSnapshotBySession = new Map<string, string>()
+/**
+ * The latest DOM snapshot token per runtime session, bound to the Computer
+ * Use run epoch that took it. Mutating the page expires it; a new run (for
+ * example after handoff/Continue) also expires it, so a resumed agent must
+ * observe again instead of reusing refs from before the user's manual work.
+ */
+const latestSnapshotBySession = new Map<string, { id: string; epoch: number | null }>()
 /** Browser actions must be serialized so ownership cannot change mid-action. */
 let browserActionQueue = Promise.resolve()
 
@@ -1878,6 +1946,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.end(serializeBoundedJson({ ok: false, error: 'bad-action' }))
     return
   }
+  // Bind the action to the runtime tool call started in THIS run. Sessions
+  // without a tracked local Computer Use run keep their legacy behavior.
+  const runEpoch = currentRunEpoch(sessionId)
+  if (runEpoch !== null) {
+    const rawId = (parsed as Record<string, unknown>).toolCallId
+    const toolCallId = typeof rawId === 'string' && rawId.length > 0 && rawId.length <= 128 && /^[A-Za-z0-9_.:-]+$/.test(rawId)
+      ? rawId : null
+    if (!toolCallId) {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(serializeBoundedJson({ ok: false, error: 'call-unbound' }))
+      return
+    }
+    const binding = await waitAgentToolCall(sessionId, toolCallId, 3_000)
+    if (!binding || currentRunEpoch(sessionId) !== runEpoch || binding.epoch !== runEpoch) {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(serializeBoundedJson({ ok: false, error: binding ? 'run-ended' : 'call-unbound' }))
+      return
+    }
+  }
   await withBrowserActionLock(async () => {
     if (isSuspendedFacebookBrowserRequest(request.action, request.url, safeCurrentPage()?.url)) {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -1916,6 +2003,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         panelOwner = sessionId
         latestSnapshotBySession.clear()
       }
+      if (request.action !== 'history') syncBrowserPreview(sessionId, result)
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(result.ok && result.image ? JSON.stringify(result) : serializeBoundedJson(result))
     } catch (err) {

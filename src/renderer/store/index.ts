@@ -1,7 +1,7 @@
 import { sessionThinkingOptionsFor, supportedSessionThinking } from '../lib/thinking'
 import { modelSelectorOf } from '../lib/runtimeSnapshot'
 import { create } from 'zustand'
-import { CheckpointInfo, ExternalSessionDescriptor, FileGrant, HistorySessionRow, ScheduledTask, OfficeEditCell, Session, SessionEvent, SessionRuntimeState, SessionStats, PackageDescriptor, InstallStatus, Language, ModelConfig, PermissionMode, PiModel, PromptImage, RuntimeOverview, RuntimeModelInfo, LoginState, LoginAnswer, SessionThinkingSelection, SESSION_THINKING_LEVELS, RecentChatPreferences, HistoricalAgentRecord, WorkspaceGrant, RecentWorkspaceDescriptor } from '@shared/types'
+import { CheckpointInfo, ComputerUseState, ExternalSessionDescriptor, FileGrant, HistorySessionRow, ScheduledTask, OfficeEditCell, Session, SessionEvent, SessionRuntimeState, SessionStats, PackageDescriptor, InstallStatus, Language, ModelConfig, PermissionMode, PiModel, PromptImage, RuntimeOverview, RuntimeModelInfo, LoginState, LoginAnswer, SessionThinkingSelection, SESSION_THINKING_LEVELS, RecentChatPreferences, HistoricalAgentRecord, WorkspaceGrant, RecentWorkspaceDescriptor } from '@shared/types'
 import { applyToolResult, ToolCallRecord } from '../lib/toolCalls'
 import { captureSessionSnapshot } from '../lib/runtimeSnapshot'
 import { emptyProjection, foldExecutionEvent, ExecutionProjection, applyAgentRoster, foldUserSteer, applyHistoricalAgents } from '../lib/execution'
@@ -177,6 +177,7 @@ interface QueuedDispatch { id: string; phase: 'checkpoint' | 'sending'; runtimeS
 export type WorkspacePanel =
   | { kind: 'browser'; url?: string }
   | { kind: 'office'; grant?: FileGrant; name?: string }
+  | { kind: 'computer' }
   | { kind: 'plugins' }
 
 /** A pending interactive extension dialog, keyed by session. */
@@ -231,6 +232,10 @@ interface AppState {
   uiRequests: Record<string, UiRequest[]>
   packages: PackageDescriptor[]
   workspacePanel: WorkspacePanel | null
+  /** sessionId -> latest Main-pushed Computer Use target/preview/cursor state. */
+  computerUseStates: Record<string, ComputerUseState>
+  /** sessionId -> run epoch whose preview the UI already auto-opened once. */
+  computerUseAutoOpened: Record<string, number>
   activeRightTab: 'files' | 'preview' | 'changes' | 'tools'
   /**
    * Office-edit proposal applied in chat, waiting for the Office panel's
@@ -410,6 +415,8 @@ interface AppState {
   resolveUiRequest: (sessionId: string, requestId: string) => void
   setPackages: (packages: PackageDescriptor[]) => void
   setWorkspacePanel: (panel: WorkspacePanel | null) => void
+  /** Fold one Main-pushed Computer Use state; stale/older runs are dropped. */
+  applyComputerUseEvent: (state: ComputerUseState) => void
   setActiveRightTab: (tab: 'files' | 'preview' | 'changes' | 'tools') => void
   /** Stage (or clear) a chat-applied office-edit proposal for the Office panel. */
   setOfficeEditHandoff: (handoff: OfficeEditHandoff | null) => void
@@ -633,6 +640,8 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
   // Home stays the full conversation column. 投放 opens the board;
   // the browser panel opens only when a Facebook reading needs it.
   workspacePanel: null,
+  computerUseStates: {},
+  computerUseAutoOpened: {},
   activeRightTab: 'files',
   officeEditHandoff: null,
   officeWorkbookOpen: false,
@@ -1140,6 +1149,29 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
   }),
   setPackages: (packages) => set({ packages }),
   setWorkspacePanel: (workspacePanel) => set({ workspacePanel }),
+
+  applyComputerUseEvent: (state) => set((current) => {
+    const previous = current.computerUseStates[state.sessionId]
+    // Late or reordered pushes must never overwrite a newer run/frame.
+    if (previous && (state.runEpoch < previous.runEpoch ||
+        (state.runEpoch === previous.runEpoch && state.seq <= previous.seq))) return current
+    const active = state.phase === 'observing' || state.phase === 'acting'
+    // Show the live surface once per run, and always for a handoff, without
+    // hijacking an already-open browser/office workspace.
+    const seen = current.computerUseAutoOpened[state.sessionId] ?? -1
+    const shouldOpen = Boolean(state.target) && (active || state.phase === 'handed_off') && seen < state.runEpoch
+    return {
+      computerUseStates: { ...current.computerUseStates, [state.sessionId]: state },
+      ...(shouldOpen && {
+        computerUseAutoOpened: { ...current.computerUseAutoOpened, [state.sessionId]: state.runEpoch },
+        // Browser work is shown in the real browser workspace (the preview
+        // pane would detach that view and block the agent's own actions).
+        workspacePanel: current.workspacePanel ?? (state.target?.kind === 'browser'
+          ? { kind: 'browser' as const }
+          : { kind: 'computer' as const })
+      })
+    }
+  }),
   setActiveRightTab: (activeRightTab) => set({ activeRightTab }),
   setOfficeEditHandoff: (officeEditHandoff) => set({ officeEditHandoff }),
   setOfficeWorkbookOpen: (officeWorkbookOpen) => set({ officeWorkbookOpen }),

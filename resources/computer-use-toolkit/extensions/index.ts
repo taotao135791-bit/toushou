@@ -65,9 +65,11 @@ async function request(
   endpoint: URL,
   body: Parameters,
   signal?: AbortSignal,
+  toolCallId?: string,
   context?: ToolContext
 ): Promise<ToolResult> {
   const inputs = context?.model?.input
+  const visionKnown = Array.isArray(inputs) && inputs.length > 0
   const hasVision = Array.isArray(inputs) && inputs.includes('image')
   const requestedScreenshot = body.screenshot === true
   const screenshot = requestedScreenshot && hasVision
@@ -83,7 +85,9 @@ async function request(
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       redirect: 'error',
-      body: JSON.stringify(body),
+      // Main binds this action to the runtime tool call it actually started;
+      // an unbound/foreign action is refused before any input is dispatched.
+      body: JSON.stringify({ ...body, ...(toolCallId ? { toolCallId } : {}) }),
       signal: controller.signal
     })
     const output: unknown = await response.json()
@@ -94,7 +98,9 @@ async function request(
     const result = textResult({
       ...state,
       ...(state.ok && requestedScreenshot && !hasVision
-        ? { screenshotUnavailable: '当前模型不支持图片输入，已返回窗口控件信息。' }
+        ? { screenshotUnavailable: visionKnown
+            ? '当前模型不支持图片输入，已返回窗口控件信息。'
+            : '当前模型是否支持图片输入未知，已返回窗口控件信息。' }
         : {})
     })
     const visual = state.ok && response.ok && screenshot ? imageResult(image) : undefined
@@ -121,8 +127,8 @@ export default function registerComputerUse(api: ToolHostApi): void {
   ): void => {
     api.registerTool({
       ...tool,
-      execute: (_id, params, signal, _onUpdate, context) =>
-        request(endpoint, body(params ?? {}), signal, context)
+      execute: (id, params, signal, _onUpdate, context) =>
+        request(endpoint, body(params ?? {}), signal, id, context)
     })
   }
 
@@ -156,11 +162,23 @@ export default function registerComputerUse(api: ToolHostApi): void {
   register({
     name: 'computer_inspect_window',
     label: '查看应用窗口',
-    description: '查看选定桌面窗口或 Chrome 当前页的控件和状态。返回操作所需的 snapshotId 和控件 ref，视觉版面可用 screenshot:true。每次操作后重新查看。',
+    description: '查看选定桌面窗口或 Chrome 当前页。返回 snapshotId、可点击的控件 ref，以及 observations（只读的静态文字/数值，没有 ref，不能当作控件点击）。视觉版面可用 screenshot:true；截图需要屏幕录制权限。每次操作后重新查看。',
     parameters: schema({ windowId: WINDOW_ID, screenshot: { type: 'boolean' } }, ['windowId']),
     approval: 'read',
     loadMode: 'essential'
   }, ({ windowId, screenshot }) => ({ action: 'inspect', windowId, screenshot: screenshot === true }))
+
+  register({
+    name: 'computer_request_user',
+    label: '请用户接手电脑操作',
+    description: '遇到必须由用户本人完成的步骤（登录、密码、验证码、支付确认等）时调用。调用后自动输入立即停止、预览暂停，本轮可正常结束；用户在应用内点「继续」后，会从实际页面状态开始新的观察。',
+    parameters: schema({
+      reason: { type: 'string', minLength: 1, maxLength: 300, description: '需要用户完成什么，一句话' },
+      instructions: { type: 'string', maxLength: 600, description: '可选：具体步骤提示' }
+    }, ['reason']),
+    approval: 'read',
+    loadMode: 'essential'
+  }, ({ reason, instructions }) => ({ action: 'request-user', reason, instructions }))
 
   register({
     name: 'computer_click',

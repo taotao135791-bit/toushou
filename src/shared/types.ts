@@ -1017,9 +1017,78 @@ export interface ComputerUseStatus {
   screenRecordingGranted?: boolean
   /** False when the fixed-identity helper app has not been installed yet. */
   helperInstalled?: boolean
+  /**
+   * True when the last readiness probe could not run (spawn/permission probe
+   * failure). The grant flags stay undefined in that case — a probe failure is
+   * not evidence that the user denied a permission.
+   */
+  permissionProbeFailed?: boolean
+  /** Main-side loopback bridge is listening; tools can be offered to new sessions. */
+  bridgeReady?: boolean
 }
 
 export type ComputerUsePermission = 'accessibility' | 'screen'
+
+/**
+ * Live Computer Use surface pushed from Main to the owning renderer while a
+ * local turn holds computer input. Frames are bounded JPEG previews collected
+ * for the user's eyes only — they are never fed back to the model.
+ */
+export type ComputerUsePhase = 'observing' | 'acting' | 'handed_off' | 'stopped' | 'completed' | 'failed'
+
+/** The app/window/tab the agent is actually bound to (verified in Main). */
+export interface ComputerUseTarget {
+  kind: 'browser' | 'window'
+  /** Product name for external apps; the in-app browser is labeled by the renderer. */
+  appName: string
+  /** Window title or page title, bounded and control-character free. */
+  title: string
+  /** Browser-only: hostname of the bound page; never the full URL. */
+  site?: string
+}
+
+export type ComputerUseCursorPhase = 'locating' | 'dispatched' | 'failed' | 'unavailable'
+
+/** Agent action indicator, positioned in the LATEST preview frame's pixels. */
+export interface ComputerUseCursor {
+  phase: ComputerUseCursorPhase
+  action: string
+  /** Present only when Main could prove a position on the current frame. */
+  x?: number
+  y?: number
+  /** True when the position is unavailable; the UI shows the action name instead. */
+  positionUnavailable?: boolean
+  at: number
+}
+
+export interface ComputerUsePreview {
+  /** Base64 JPEG bytes (no data: prefix). Absent until a frame exists. */
+  data?: string
+  width?: number
+  height?: number
+  capturedAt?: number
+  /** Monotonic frame ordering inside one run. */
+  seq?: number
+  /** False once the run ended, was handed off, or capture failed. */
+  live: boolean
+  /** Precise user-facing reason when no live frame is available. */
+  unavailable?: string
+}
+
+export interface ComputerUseState {
+  sessionId: string
+  /** Increments on every new trusted run; late events from older runs are dropped. */
+  runEpoch: number
+  /** Monotonic emission counter within one run. */
+  seq: number
+  phase: ComputerUsePhase
+  target: ComputerUseTarget | null
+  detail?: string
+  preview: ComputerUsePreview
+  cursor?: ComputerUseCursor
+  /** Present while the user holds control of the target. */
+  handoff?: { reason: string; instructions?: string; canContinue: boolean }
+}
 
 // Kimi Computer Use bridge — Kimi CU stays a separate, user-installed local
 // runtime. These are deliberately status/configuration records only: raw

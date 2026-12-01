@@ -951,7 +951,10 @@ function ComputerUseCard({ readiness, status, pending, onAction }: {
   const t = useT()
   const desktopReady = readiness === 'ready' || readiness === 'screen-permission-required'
   const outdated = Boolean(status?.version && status.latestVersion && status.version !== status.latestVersion)
-  const canInstall = readiness === 'not-available' || outdated
+  // A damaged helper at the same version ("driver-unavailable") needs the
+  // same repair entry as a missing/outdated one — a status check alone can
+  // never fix a broken install.
+  const canInstall = readiness === 'not-available' || outdated || readiness === 'driver-unavailable'
   const canCheck = readiness === 'driver-unavailable' || readiness === 'status-unavailable'
   const canOpenSettings = readiness !== 'not-available' && readiness !== 'unsupported-platform' &&
     readiness !== 'status-unavailable'
@@ -1008,9 +1011,18 @@ function ComputerUseCard({ readiness, status, pending, onAction }: {
       </div>
 
       {status?.detail && <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{status.detail}</p>}
+      {status?.permissionProbeFailed && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.probeFailedHint')}</p>
+      )}
+      {desktopReady && status?.bridgeReady === false && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.bridgeHint')}</p>
+      )}
       {outdated && <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.outdated')}</p>}
       {status?.accessibilityGranted === false && (
         <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.permissionHint')}</p>
+      )}
+      {status?.accessibilityGranted === false && status?.permissionProbeFailed !== true && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.staleGrantHint')}</p>
       )}
       {status?.screenRecordingGranted === false && status.accessibilityGranted === true && (
         <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.screenPermissionHint')}</p>

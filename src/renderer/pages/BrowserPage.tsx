@@ -38,6 +38,11 @@ export default function BrowserPage({ embedded = false, active = true, initialUr
   })
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Same-source agent indicator: Main-pushed state, never inferred from text.
+  const computerUse = useAppStore((s) => (s.currentSessionId ? s.computerUseStates[s.currentSessionId] : undefined))
+  const agentActive = Boolean(computerUse &&
+    (computerUse.phase === 'observing' || computerUse.phase === 'acting') &&
+    computerUse.target?.kind === 'browser')
 
   useEffect(
     () => () => {
@@ -200,6 +205,16 @@ export default function BrowserPage({ embedded = false, active = true, initialUr
         >
           <MessageSquareText size={15} />
         </button>
+        {agentActive && (
+          <span
+            role="status"
+            title={computerUse?.target?.title}
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-accent/40 bg-accent/10 px-2 py-1 text-[11px] text-accent"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" aria-hidden="true" />
+            {t('computerUse.target.controlling', { app: t('computerUse.target.browser') })}
+          </span>
+        )}
         <button
           className={iconButton}
           disabled={!panelState.url}

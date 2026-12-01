@@ -31,7 +31,9 @@ import { hydrateTranscriptImages } from '../sessionTranscriptFile'
 import type { ChatPromptImageRefs } from '../sessionPromptImageRefs'
 import { isSessionFilePath, isSessionUuid, readSessionUuid } from '../sessionHistory'
 import { isSessionMoving } from '../sessionProjectMove'
-import { beginComputerUseTurn, endComputerUseTurn } from '../computerUseBridge'
+import { beginComputerUseTurn, endComputerUseTurn, hasComputerUseTurn } from '../computerUseBridge'
+import { currentRunEpoch } from '../computerUse/live'
+import { noteAgentToolCall } from '../agentToolCalls'
 import { planSpawn, removeApprovalConfig, resolvePermissionMode, spawnProcess, writeApprovalConfig } from './OmpProcess'
 import { OmpSession } from './OmpSession'
 import { sessionModelThinking } from './OmpProtocol'
@@ -72,6 +74,8 @@ export { drainLines } from './OmpTransport'
 
 const sessions = new Map<string, OmpSession>()
 const projectChildren = new ProjectChildTracker()
+/** Renderer that started the current conversation turn (Computer Use owner). */
+const computerUseOwners = new Map<string, WebContents>()
 let onUserTurn: ((sessionId: string) => void) | undefined
 let onSessionGone: ((sessionId: string) => void) | undefined
 export function setSessionGoneHook(hook: (sessionId: string) => void): void { onSessionGone = hook }
@@ -309,15 +313,29 @@ export function createSession(
       label: cli.command,
       onEvent: event => {
         if (event.type === 'thinking_level_changed') session.autoThinking = event.level === 'auto'
+        // Record runtime-started tool calls for the bridges' call binding. The
+        // epoch is the trusted run the call started in; a late request from an
+        // older run can never borrow a newer run's authority.
+        if (event.type === 'tool_call' && event.id) {
+          noteAgentToolCall(id, event.id, event.tool, currentRunEpoch(id) ?? 0)
+        }
+        // A queued follow-up starts as its own model turn after the previous
+        // terminal idle. Grant computer input only at that real start — never
+        // when the message was merely accepted into the queue.
+        if (event.type === 'status' && event.status === 'working') {
+          const owner = computerUseOwners.get(id)
+          if (owner && !owner.isDestroyed() && !hasComputerUseTurn(id)) beginComputerUseTurn(id, owner)
+        }
         if (event.type === 'status' && event.status === 'idle' && event.isTerminal !== false) {
           if (event.isTerminal === true) cancelBoardEditTargets(id)
           setMemoryTurnOwner(id)
           stopThinkingForCurrentDraft(id)
         }
         if (event.type === 'error' && event.recoverable !== true) setMemoryTurnOwner(id)
+        if (event.type === 'closed') computerUseOwners.delete(id)
         onEvent(event)
       },
-      onGone: () => { retireProjectChild(); sessions.delete(id); sessionBridgePermissions.remove(id); boardThinking.close(id); revokeBoardBuildSession(id); setMemoryTurnOwner(id); onSessionGone?.(id) },
+      onGone: () => { retireProjectChild(); sessions.delete(id); sessionBridgePermissions.remove(id); boardThinking.close(id); revokeBoardBuildSession(id); setMemoryTurnOwner(id); computerUseOwners.delete(id); onSessionGone?.(id) },
       onHandshake: (outcome) => {
         noteHandshake(outcome)
         // Current Oh My Pi: enable subagent progress subscription + roster
@@ -366,6 +384,7 @@ export function sendMessage(
   if (!entry || isProjectDeletionInProgress(entry.session.cwd)) return false
   // Put the restore on the RPC stream before the next prompt.
   boardThinking.finish(sessionId)
+  if (owner && !owner.isDestroyed()) computerUseOwners.set(sessionId, owner)
   const startsTurn = entry.runtimeState === 'idle' && !entry.hasPendingWork
   if (!entry.sendPrompt(mcpTurnPrompt(text, listMcpConnections), images, streamingBehavior)) return false
   setMemoryTurnOwner(sessionId, owner, startsTurn)
@@ -471,7 +490,7 @@ export function killSession(sessionId: string): boolean {
 
 export function abortSession(sessionId: string): boolean {
   setMemoryTurnOwner(sessionId)
-  endComputerUseTurn(sessionId)
+  endComputerUseTurn(sessionId, 'stopped')
   const session = sessions.get(sessionId)
   const aborted = session?.abort() ?? false
   if (aborted && !session?.isManuallyCompacting) {
@@ -479,6 +498,12 @@ export function abortSession(sessionId: string): boolean {
     boardThinking.finish(sessionId)
   }
   return aborted
+}
+
+/** Runtime state for Main-owned decisions (continue-after-handoff, etc.). */
+export function getSessionRuntimeSnapshot(sessionId: string): { state: OmpSession['runtimeState']; pendingWork: boolean } | null {
+  const entry = sessions.get(sessionId)
+  return entry ? { state: entry.runtimeState, pendingWork: entry.hasPendingWork } : null
 }
 
 export function startBoardBuildThinking(sessionId: string, buildId: string): void {
@@ -609,10 +634,12 @@ export async function compactSession(sessionId: string): Promise<boolean> {
 export async function steer(
   sessionId: string,
   message: string,
-  images?: PromptImage[]
+  images?: PromptImage[],
+  owner?: WebContents
 ): Promise<boolean> {
   const session = getSession(sessionId)
   if (session && isProjectDeletionInProgress(session.cwd)) return false
+  if (owner && !owner.isDestroyed()) computerUseOwners.set(sessionId, owner)
   cancelPendingMemoryMutations(sessionId)
   stopThinkingForCurrentDraft(sessionId)
   const res = await querySession(sessionId, {
@@ -629,10 +656,12 @@ export async function steer(
 export async function followUp(
   sessionId: string,
   message: string,
-  images?: PromptImage[]
+  images?: PromptImage[],
+  owner?: WebContents
 ): Promise<boolean> {
   const session = getSession(sessionId)
   if (session && isProjectDeletionInProgress(session.cwd)) return false
+  if (owner && !owner.isDestroyed()) computerUseOwners.set(sessionId, owner)
   cancelPendingMemoryMutations(sessionId)
   stopThinkingForCurrentDraft(sessionId)
   if (session) onUserTurn?.(sessionId)

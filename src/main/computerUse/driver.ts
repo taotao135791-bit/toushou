@@ -24,10 +24,13 @@ type ProbeResult =
   | { ok: false; error: string }
 type PermissionProbe = {
   binary: string
-  accessibility: boolean
-  screenRecording: boolean
+  /** False when the probe itself could not run (spawn/query failure). */
+  ok: boolean
+  accessibility?: boolean
+  screenRecording?: boolean
   version?: string
-  detail?: string
+  /** Preserved failure cause; a probe failure is never reported as a denial. */
+  error?: string
   expiresAt: number
 }
 let statusProbe: PermissionProbe | undefined
@@ -131,7 +134,16 @@ export function getComputerUseStatus(): ComputerUseStatus {
   }
   const base = { helperInstalled: true, version, latestVersion }
   if (!statusProbe || statusProbe.binary !== binary || Date.now() >= statusProbe.expiresAt) {
-    return { ...base, readiness: 'driver-unavailable', detail: statusProbe?.detail ?? '正在检测电脑控制组件。' }
+    return { ...base, readiness: 'driver-unavailable', detail: statusProbe?.error ?? '正在检测电脑控制组件。' }
+  }
+  if (!statusProbe.ok) {
+    // Unknown ≠ denied: keep the grant flags undefined and preserve the error.
+    return {
+      ...base,
+      readiness: 'driver-unavailable',
+      permissionProbeFailed: true,
+      detail: statusProbe.error ?? '电脑控制组件未能返回权限状态。'
+    }
   }
   const permissions = {
     ...base,
@@ -154,16 +166,18 @@ export async function verifyComputerUseStatus(): Promise<ComputerUseStatus> {
   if (!result.ok) {
     statusProbe = {
       binary,
-      accessibility: false,
-      screenRecording: false,
-      detail: result.error,
+      ok: false,
+      error: result.error,
+      // Keep a short cache so repeated status renders do not re-spawn the
+      // helper, but always retain the real failure cause for the next query.
       expiresAt: Date.now() + FAILED_CACHE_MS
     }
-    return { ...getComputerUseStatus(), readiness: 'driver-unavailable', detail: result.error }
+    return getComputerUseStatus()
   }
   const ready = result.accessibility && result.screenRecording
   statusProbe = {
     binary,
+    ok: true,
     accessibility: result.accessibility,
     screenRecording: result.screenRecording,
     version: result.version,
@@ -295,7 +309,12 @@ export class ComputerUseDriver {
     try {
       const version = await this.initialize(signal)
       if (process.platform === 'darwin') {
-        const reply = await this.request('tools/call', { name: 'check_permissions', arguments: { prompt: false } }, signal)
+        const reply = await this.request('tools/call', {
+          name: 'check_permissions',
+          // Never raise the Tahoe direct-capture consent from an ordinary
+          // status check; only an explicit setup flow may prompt.
+          arguments: { prompt: false, probe_direct_capture: false }
+        }, signal)
         const permissions = reply.structuredContent as {
           accessibility?: boolean
           screen_recording?: boolean
