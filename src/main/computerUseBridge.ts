@@ -47,7 +47,7 @@ type ChromeControl = { label: string; role: string; token: string; canPress: boo
 type ChromeSnapshot = {
   id: string
   windowId: string
-  pageUrl?: string
+  pageKey?: string
   controls: Map<number, ChromeControl>
   capture?: { id: string; width: number; height: number }
   windowWidth?: number
@@ -104,7 +104,7 @@ const chromeErrors: Record<string, string> = {
   'protected-meta-page': 'Meta 广告数据请通过已授权的 Meta Ads 连接读取。',
   'protected-tiktok-page': 'TikTok 广告数据请通过已授权的 TikTok Ads 连接读取。',
   'chrome-sign-in-page': '请在 Chrome 中自行登录，打开要查看的页面后再继续。',
-  'chrome-page-unverified': '请切换到要查看的 Chrome 标签页，点一下网页内容退出地址栏，页面加载后再试。',
+  'chrome-page-unverified': '请选择带标题的 Chrome 窗口，点一下网页内容退出地址栏，页面加载后再试。',
   'chrome-readonly': '该广告页面只支持读取和导航。'
 }
 /** Reads that summary actions never turn into input authority. */
@@ -487,8 +487,12 @@ function windowTargets(data: Record<string, unknown>, includeChrome = false): Wi
     const title = string(entry.title, 140)
     const chrome = isGoogleChrome(appName)
     if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(nativeId) || Number(pid) < 1 || Number(nativeId) < 1 ||
-        pid === process.pid || !appName || (chrome ? !includeChrome : !title || blockedApps.test(appName.replace(/\.exe$/i, '')))) continue
-    targets.push({ pid: Number(pid), nativeId: Number(nativeId), appName, title: chrome ? 'Chrome 标签页' : title, chrome })
+        pid === process.pid || !appName || (chrome && !includeChrome) ||
+        (!chrome && (!title || blockedApps.test(appName.replace(/\.exe$/i, ''))))) continue
+    // A blank Chrome window is a background/utility window; it has no readable
+    // page and would otherwise be chosen before the real tab.
+    if (!title) continue
+    targets.push({ pid: Number(pid), nativeId: Number(nativeId), appName, title, chrome })
     if (targets.length === 40) break
   }
   return targets
@@ -542,7 +546,7 @@ function bindNativePreview(turn: Turn, sessionId: string, target: WindowTarget, 
 async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget, signal: AbortSignal,
   live: () => unknown, { tabs = false, screenshot = false, freshControls = false } = {}) {
   const args = { pid: target.pid, window_id: target.nativeId, include_accessibility_tree: true, include_screenshot: false,
-    max_elements: 320, max_depth: tabs ? 6 : 22, tree_format: 'elements' }
+    max_elements: tabs ? 400 : 320, max_depth: tabs ? 6 : 22, tree_format: 'elements', ...(tabs && { timeout_ms: 15_000 }) }
   const result = await driver.call('get_window_state', args, signal)
   const state = resultData(result)
   if (!live()) return fail('local-turn-required')
@@ -563,7 +567,7 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
   const verifiedPage = inspectChromePage(verified)
-  if ('error' in verifiedPage || verifiedPage.url.href !== page.url.href ||
+  if ('error' in verifiedPage || chromePageKey(verifiedPage.url) !== chromePageKey(page.url) ||
       verifiedPage.addressIndex !== page.addressIndex) {
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
@@ -576,10 +580,10 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
     const latest = resultData(latestResult)
     if (!live()) return fail('local-turn-required')
     if (latestResult.isError === true || typeof latest.snapshot_id !== 'string' || latest.pid !== target.pid ||
-        latest.window_id !== target.nativeId || latest.window_title !== state.window_title) return fail('snapshot-stale')
+        latest.window_id !== target.nativeId) return fail('snapshot-stale')
     const latestPage = inspectChromePage(latest)
     if ('error' in latestPage) return fail(latestPage.error, chromeErrors[latestPage.error])
-    if (latestPage.url.href !== page.url.href || latestPage.addressIndex !== page.addressIndex) return fail('snapshot-stale')
+    if (chromePageKey(latestPage.url) !== chromePageKey(page.url) || latestPage.addressIndex !== page.addressIndex) return fail('snapshot-stale')
     finalState = latest
     finalResult = latestResult
     finalPage = latestPage
@@ -610,6 +614,11 @@ function isReadOnlyAdsPage(url: URL): boolean {
   return ['ads.google.com', 'hq1.appsflyer.com', 'suite.adjust.com'].includes(url.hostname)
 }
 
+/** Volatile query counters/auth hints can churn while the page identity stays put. */
+function chromePageKey(url: URL): string {
+  return url.origin + url.pathname
+}
+
 function tabControl(tab: ReturnType<typeof parseChromeTabs>[number]): ChromeControl {
   return { ...tab, role: 'tab', canPress: true, canType: false, navigation: true }
 }
@@ -634,10 +643,10 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     let observed = await readNativeChrome(driver, target, signal, live, { tabs })
     if (!observed.ok) return observed
     if (screenshot && observed.page && !isReadOnlyAdsPage(observed.page.url)) {
-      const url = observed.page.url.href
+      const key = chromePageKey(observed.page.url)
       observed = await readNativeChrome(driver, target, signal, live, { screenshot: true })
       if (!observed.ok) return observed
-      if (observed.page?.url.href !== url) return fail('snapshot-stale')
+      if (!observed.page || chromePageKey(observed.page.url) !== key) return fail('snapshot-stale')
     }
     bindNativePreview(turn, sessionId, {
       ...target,
@@ -647,7 +656,7 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     const bases = windowBase(observed.state)
     if (tabs) {
       const available = parseChromeTabs(observed.state)
-      if (!available.length) return fail('chrome-tabs-unavailable', '未能读取标签栏。请确认 Chrome 窗口已打开，或切换到目标标签页后重试。')
+      if (!available.length) return fail('chrome-tabs-unavailable', '标签栏读取不可用；当前 Chrome 版本未暴露标签。无需切换标签页时请直接用 computer_inspect_window 查看当前窗口，或用 computer_open_chrome 打开目标网址。')
       turn.chromeSnapshot = { id, windowId: tool.windowId, controls: new Map(available.map((tab, i) => [i + 1, tabControl(tab)])),
         windowWidth: bases?.width, windowHeight: bases?.height }
       return { ok: true, snapshotId: id, tabs: available.map(({ label, selected }, i) => ({ ref: i + 1, label, selected })) }
@@ -658,7 +667,7 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     const image = screenshot && !readonly ? screenshotContent(observed.result) : undefined
     const { capture_id: captureId, screenshot_width: width, screenshot_height: height } = observed.state
     const capture = image && typeof captureId === 'string' && typeof width === 'number' && typeof height === 'number' ? { id: captureId, width, height } : undefined
-    turn.chromeSnapshot = { id, windowId: tool.windowId, pageUrl: page.url.href, controls: new Map(controls.map(control => [control.ref, control])), capture,
+    turn.chromeSnapshot = { id, windowId: tool.windowId, pageKey: chromePageKey(page.url), controls: new Map(controls.map(control => [control.ref, control])), capture,
       windowWidth: bases?.width, windowHeight: bases?.height }
     return { ok: true, snapshotId: id, origin: page.url.origin, elements: page.elements, readonly,
       controls: controls.map(({ ref, role, label, canPress, canType }) => ({ ref, role, label, canPress, canType })),
@@ -671,14 +680,14 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
 
   const snapshot = turn.chromeSnapshot
   if (!snapshot || snapshot.windowId !== tool.windowId || snapshot.id !== tool.snapshotId) return fail('snapshot-stale')
-  const tabs = snapshot.pageUrl === undefined
+  const tabs = snapshot.pageKey === undefined
   const ref = 'ref' in tool ? tool.ref : undefined
   const known = ref === undefined ? undefined : snapshot.controls.get(ref)
   if (ref !== undefined && !known) return fail('snapshot-stale')
   const observed = await readNativeChrome(driver, target, signal, live, { tabs, freshControls: !!known })
   if (!observed.ok) return observed
   const page = observed.page
-  if (!tabs && page?.url.href !== snapshot.pageUrl) return fail('snapshot-stale')
+  if (!tabs && (!page || chromePageKey(page.url) !== snapshot.pageKey)) return fail('snapshot-stale')
   const readonly = page ? isReadOnlyAdsPage(page.url) : false
   if (tabs && (tool.action !== 'click' || !('ref' in tool))) return fail('invalid-element')
   if (readonly && tool.action !== 'click' && tool.action !== 'scroll') return fail('chrome-readonly', chromeErrors['chrome-readonly'])

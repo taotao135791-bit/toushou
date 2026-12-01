@@ -164,12 +164,12 @@ export function inspectChromePage(state: Node): {
 export function isStableChromePage(state: Node, verified: Node, addressIndex: number): boolean {
   // An unchanged-whole-page requirement over-rejected live pages: counters,
   // tickers and lazy content change between reads without the tab being
-  // replaced. Verify the real identity instead — same window, and the
-  // omnibox is not the focused/edited control (an address edit is not
+  // replaced. The window title also changes while a tab finishes loading.
+  // Verify the real identity instead — same pid/window — and require the
+  // omnibox not to be the focused/edited control (an address edit is not
   // evidence of the tab's committed URL). Navigation and window replacement
-  // are still caught by the fresh re-read + URL comparison in the caller.
+  // are still caught by the fresh re-read + page-key comparison in the caller.
   const focusedIndex = typeof verified.focused_element === 'string' ? /^\[(\d+)\] /.exec(verified.focused_element)?.[1] : undefined
-  return verified.window_title === state.window_title &&
-    verified.pid === state.pid && verified.window_id === state.window_id &&
+  return verified.pid === state.pid && verified.window_id === state.window_id &&
     (focusedIndex === undefined || Number(focusedIndex) !== addressIndex)
 }

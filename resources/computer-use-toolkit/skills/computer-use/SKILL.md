@@ -7,7 +7,7 @@ description: 当用户要求 Computer Use、电脑控制，或任务需要查看
 
 用户可以直接描述要做的事。明确要求操作界面，或任务必须查看界面才能完成时，可按目标选择工具，无需用户先启用开关。
 
-- 按任务选择实际操作的界面。任务需要现有 Chrome 标签页时，先用 `computer_list_windows` 找窗口，再用 `computer_list_chrome_tabs` 找标签页。使用对应的 `ref` 切换后重新检查。投手内置浏览器使用 `browser_*`。
+- 任务需要现有 Chrome 页面时，先用 `computer_list_windows` 找窗口，优先选择带标题的窗口（无标题空白窗口会被跳过），再直接 `computer_inspect_window` 读取当前页面。`computer_list_chrome_tabs` 在部分 Chrome 版本读不到标签栏；遇到 `chrome-tabs-unavailable` 时不要反复重试，直接用当前窗口或用 `computer_open_chrome` 打开目标网页。投手内置浏览器使用 `browser_*`。
 - 本机应用先用 `computer_list_windows` 查找已打开的目标窗口。已知应用名时传入 `app` 缩小范围，再用 `computer_inspect_window` 读取。`elements` 是可点击的 `ref`；`observations` 是只读的静态文字/数值，没有 `ref`，不能点击，但可以作为判断依据。
 - 有可用控件时优先用 `ref` 点击。截图仅在控件信息不够时请求（Canvas、图表、布局、自绘控件），并使用当前支持图片输入的模型。截图坐标对应当次工具返回的图像像素，不能用屏幕坐标或上次截图的坐标。
 - 点击、输入、按键或滚动前使用当前窗口和最近一次的 `snapshotId`。操作后重新读窗口核对结果。收到过期快照提示时重新读取。收到权限、焦点、平台或“位置不可用”提示时，按实际原因说明需要在哪里接手。

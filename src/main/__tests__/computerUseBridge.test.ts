@@ -98,6 +98,25 @@ describe('computer use system permissions', () => {
     expect(mocks.accessibility).not.toHaveBeenCalled()
   })
 
+  it('lists only titled Chrome windows so a blank utility window cannot be targeted', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'chrome-window-fixture'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
+    try {
+      mocks.getStatus.mockReturnValue({ readiness: 'ready', accessibilityGranted: true, screenRecordingGranted: true })
+      mocks.driverCall.mockResolvedValueOnce({ structuredContent: { windows: [
+        { pid: 495, window_id: 1, app_name: 'Google Chrome', title: '' },
+        { pid: 495, window_id: 2, app_name: 'Google Chrome', title: '广告系列 - Google Ads' }
+      ] } })
+      const listed = await boundRequest(endpoint, sessionId, { action: 'list', app: 'Chrome' })
+      expect(listed).toMatchObject({ ok: true, windows: [{ appName: 'Google Chrome', title: '广告系列 - Google Ads' }] })
+      expect(listed.windows).toHaveLength(1)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
   it('returns silent permission errors in chat and keeps AX reads available without screen access', async () => {
     await initComputerUseBridge()
     const sessionId = 'computer-use-permission-fixture'
@@ -243,6 +262,8 @@ describe('external Chrome read scope', () => {
     expect(isStableChromePage(state, { ...verification, focused_element: '[3] AXTextField "地址和搜索栏"' }, 3)).toBe(false)
     // Live pages change counters between reads; that alone is not a replaced tab.
     expect(isStableChromePage(state, { ...verification, since_status: 'diff' }, 3)).toBe(true)
+    // A tab title can change while the page finishes loading; pid/window stay the same.
+    expect(isStableChromePage(state, { ...verification, window_title: 'Google Ads · 加载中' }, 3)).toBe(true)
     expect(isStableChromePage(state, { ...verification, window_id: 15 }, 3)).toBe(false)
   })
 })
@@ -393,7 +414,7 @@ it('operates verified Chrome controls during a local turn without an explicit br
   const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
   beginComputerUseTurn(sessionId, { isDestroyed: () => false } as WebContents)
   const request = (body: object) => boundRequest(endpoint, sessionId, body as Record<string, unknown>)
-  const chrome = { pid: 12995, window_id: 80, app_name: 'Google Chrome' }
+  const chrome = { pid: 12995, window_id: 80, app_name: 'Google Chrome', title: 'Fixture Chrome window' }
   const observation = { ...chrome, snapshot_id: 's00000001', ui_tree_revision: 1, window_title: 'Fixture' }
   const tab = { role: 'AXRadioButton', subrole: 'AXTabButton', element_index: 5, element_token: 's00000001:5',
     parent_index: 0, enabled: true, selected: false, actions: ['AXPress'], label: 'Fixture tab' }
