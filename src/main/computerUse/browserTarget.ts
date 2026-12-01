@@ -10,22 +10,42 @@ const sensitiveParams = /^(?:code|authorization|access_token|refresh_token|id_to
 type UrlIntent = 'inspect' | 'open'
 type UrlError = 'invalid-chrome-url' | 'protected-meta-page' | 'protected-tiktok-page' | 'chrome-sign-in-page'
 
-// Campaign writes are high risk. Label detection is a guardrail, not the
-// only authorization: the bridge stops and hands off before dispatching these.
-const highRiskAction = /(?:保存|发布|删除|移除|创建|新建|添加|编辑|修改|应用|启用|暂停|充值|支付|提交|确认|投放|出价|预算|Save|Publish|Delete|Remove|Create|Add|Edit|Apply|Enable|Pause|Submit|Pay|Launch|Bid|Budget|Duplicate|Archive)/i
-const highRiskField = /(?:预算|出价|金额|价格|花费|余额|充值|支付|名称|标题|正文|描述|链接|网址|受众|关键词|定位|bid|budget|amount|price|spend|balance|campaign name|ad group name|ad name|headline|description|final url|audience|keyword|targeting)/i
-const safeField = /(?:搜索|查找|筛选|过滤|查询|Search|Find|Filter|Query)/i
+export type RiskCategory = 'budget-bid' | 'launch' | 'pause'
 
-/** Labels that must stop for explicit user confirmation before dispatch. */
-export function isHighRiskAction(label: string): boolean {
+// Only these campaign changes need one-time user approval. Report-editor
+// actions (save, apply, create, edit, publish report) are intentionally not here.
+const budgetBidAction = /(?:(?:修改|编辑|设置|调整|更改|更新).{0,8}(?:预算|出价)|(?:预算|出价).{0,8}(?:修改|编辑|设置|调整|更改|更新)|(?:edit|change|set|update)\s+(?:budget|bid)|(?:budget|bid)\s+(?:edit|change|set|update))/i
+const launchAction = /(?:上广告|发布广告|启用广告|开始投放|上线广告|launch\s+campaign|publish\s+campaign|enable\s+campaign)/i
+const pauseAction = /(?:暂停广告|暂停广告系列|暂停广告组|暂停投放|pause\s+campaign|pause\s+ad(?:\s+group)?)/i
+const budgetBidField = /(?:预算|出价|bid|budget|cpc|cpa|roas|每次点击费用|目标每次转化费用|广告支出回报率)/i
+
+/** Narrow high-risk categories; null means ordinary report-editor work. */
+export function riskCategory(label: string): RiskCategory | null {
   const value = label.trim()
-  return !!value && highRiskAction.test(value)
+  if (!value) return null
+  if (budgetBidAction.test(value)) return 'budget-bid'
+  if (launchAction.test(value)) return 'launch'
+  if (pauseAction.test(value)) return 'pause'
+  return null
 }
 
-/** Editable fields whose contents change campaign settings rather than filter a view. */
+/** Editable fields that change campaign money rather than filter a report. */
 export function isHighRiskField(label: string): boolean {
+  return !!label.trim() && budgetBidField.test(label)
+}
+
+/** Deleting a campaign is forbidden, never a confirmation prompt. */
+export function isCampaignDelete(label: string, campaignPage: boolean): boolean {
   const value = label.trim()
-  return !!value && !safeField.test(value) && highRiskField.test(value)
+  if (!value || !/(?:删除|移除|delete|remove)/i.test(value)) return false
+  // Report/chart/view/column deletion is ordinary report-editor cleanup.
+  if (/(?:报表|报告|图表|视图|report|chart|view|column|删除列)/i.test(value)) return false
+  return campaignPage || /(?:广告系列|广告组|campaign|ad\s*group)/i.test(value)
+}
+
+/** Campaign tables must be driven by refs; pixel clicks can hit delete/pause. */
+export function isCampaignManagementPage(url: URL): boolean {
+  return /^\/aw\/(?:campaigns?|adgroups?|ads|overview|keywords?|audiences?)\b/.test(url.pathname)
 }
 
 export function isGoogleChrome(app: string): boolean {
@@ -78,6 +98,8 @@ type ChromeControl = {
   canPress: boolean
   canType: boolean
   navigation: boolean
+  /** Nearest labelled ancestor (panel/group), for ambiguous close/menu controls. */
+  context?: string
   /** Window-relative AX frame, when the driver reported one (cursor mapping). */
   frame?: { x: number; y: number; w: number; h: number }
 }
@@ -103,6 +125,19 @@ function frameFrom(row: Node): { x: number; y: number; w: number; h: number } | 
 
 function chromeControls(elements: Node[], origin: string): ChromeControl[] {
   const controls: ChromeControl[] = []
+  const indexed = new Map<number, Node>()
+  for (const row of elements) if (typeof row.element_index === 'number') indexed.set(row.element_index, row)
+  const contextOf = (row: Node): string => {
+    let current = row
+    for (let depth = 0; depth < 4; depth++) {
+      const parent = typeof current.parent_index === 'number' ? indexed.get(current.parent_index) : undefined
+      if (!parent) break
+      const label = [parent.label, parent.title, parent.description].map(value => text(value, 120)).find(Boolean)
+      if (label) return label
+      current = parent
+    }
+    return ''
+  }
   for (const row of elements) {
     const token = row.element_token
     if (row.in_web_content !== true || row.enabled === false || row.is_password === true ||
@@ -126,7 +161,8 @@ function chromeControls(elements: Node[], origin: string): ChromeControl[] {
     // a context menu. Its default press still performs the button's action.
     const navigation = canPress && ((href !== undefined && 'url' in href && href.url.origin === origin) || menuOpenerRoles.has(role))
     const frame = frameFrom(row)
-    controls.push({ ref: controls.length + 1, token, role, label, canPress, canType, navigation, ...(frame ? { frame } : {}) })
+    const context = contextOf(row)
+    controls.push({ ref: controls.length + 1, token, role, label, canPress, canType, navigation, ...(context && { context }), ...(frame ? { frame } : {}) })
     if (controls.length === 120) break
   }
   return controls

@@ -14,7 +14,8 @@ import {
   installComputerUseHelper,
   verifyComputerUseStatus
 } from './computerUse/driver'
-import { inspectChromePage, isGoogleChrome, isHighRiskAction, isHighRiskField, isStableChromePage, validateChromeUrl } from './computerUse/browserTarget'
+import { inspectChromePage, isCampaignDelete, isCampaignManagementPage, isGoogleChrome, isHighRiskField, isStableChromePage, riskCategory, validateChromeUrl } from './computerUse/browserTarget'
+import type { RiskCategory } from './computerUse/browserTarget'
 import { parseChromeTabs } from './computerUse/chromeTabs'
 import {
   beginRun as beginLiveRun,
@@ -45,11 +46,12 @@ type Snapshot = {
   windowHeight?: number
   revision?: number
 }
-type ChromeControl = { label: string; role: string; token: string; canPress: boolean; canType: boolean; navigation: boolean; frame?: Frame }
+type ChromeControl = { label: string; role: string; token: string; canPress: boolean; canType: boolean; navigation: boolean; context?: string; frame?: Frame }
 type ChromeSnapshot = {
   id: string
   windowId: string
   pageKey?: string
+  revision?: number
   controls: Map<number, ChromeControl>
   capture?: { id: string; width: number; height: number }
   windowWidth?: number
@@ -69,7 +71,7 @@ type Turn = {
   handedOff?: { reason?: string; instructions?: string }
 }
 /** Handoff kept after the turn ends so the user's Continue still works. */
-type Handoff = { owner: WebContents; epoch: number; reason?: string; instructions?: string }
+type Handoff = { owner: WebContents; epoch: number; reason?: string; instructions?: string; risk?: boolean }
 type Request = { action: 'list'; app?: string } |
   { action: 'open-chrome'; url: string } |
   { action: 'request-user'; reason?: string; instructions?: string } |
@@ -88,6 +90,8 @@ type Request = { action: 'list'; app?: string } |
 const tokens = new Map<string, string>()
 const turns = new Map<string, Turn>()
 const handoffs = new Map<string, Handoff>()
+/** One explicit confirmation unlocks budget/bid, launch and pause for this conversation. */
+const riskApproved = new Set<string>()
 /** Monotonic per session; survives turn/handoff cleanup so the renderer's
  * epoch ordering stays meaningful across every run of a conversation. */
 const runEpochs = new Map<string, number>()
@@ -156,6 +160,25 @@ function frameOf(row: Record<string, unknown>): Frame | undefined {
 }
 const fail = (error: string, hint?: string) => ({ ok: false as const, error, ...(hint && { hint }) })
 
+function riskLabel(category: RiskCategory): string {
+  return category === 'budget-bid' ? '修改预算/出价' : category === 'launch' ? '上广告/启用广告' : '暂停广告'
+}
+
+/** Campaign tables often expose bare 暂停/启用/修改 menu items. */
+function actionRisk(label: string, campaignPage: boolean, context: string): RiskCategory | null {
+  const direct = riskCategory(label)
+  if (direct) return direct
+  if (!campaignPage) return null
+  const value = label.trim()
+  if (/^(?:暂停|pause)$/i.test(value)) return 'pause'
+  if (/^(?:启用|enable)$/i.test(value)) return 'launch'
+  if (/^出价策略$|^bid\s+strategy$/i.test(value)) return 'budget-bid'
+  if (/^(?:修改|编辑|调整|设置|edit|change|set)$/i.test(value) && /(?:预算|出价|budget|bid)/i.test(context)) {
+    return 'budget-bid'
+  }
+  return null
+}
+
 /** Stop before a write and surface the reason in the workspace handoff. */
 function requireConfirmation(sessionId: string, turn: Turn, action: string, detail: string) {
   const reason = `高危操作待确认：${action}${detail ? `「${detail}」` : ''}`
@@ -164,10 +187,10 @@ function requireConfirmation(sessionId: string, turn: Turn, action: string, deta
   turn.snapshot = undefined
   turn.chromeSnapshot = undefined
   liveHandoff(sessionId, turn.epoch, reason, instructions)
-  handoffs.set(sessionId, { owner: turn.owner, epoch: turn.epoch, reason, instructions })
+  handoffs.set(sessionId, { owner: turn.owner, epoch: turn.epoch, reason, instructions, risk: true })
   return {
     ok: false as const, status: 'needs_user' as const, error: 'confirmation-required',
-    hint: `${reason}。请先向用户说明并等待明确确认；用户点「继续」后，再用 confirmed:true 重试。`
+    hint: `${reason}。请先向用户说明；用户点「继续」后直接重试，本会话后续预算/出价、上广告、暂停广告操作不再确认；或用户明确确认后用 confirmed:true。`
   }
 }
 
@@ -275,6 +298,7 @@ export function endComputerUseTurn(sessionId: string, phase: 'completed' | 'stop
 
 export function revokeComputerUseSession(sessionId: string): void {
   handoffs.delete(sessionId)
+  riskApproved.delete(sessionId)
   endComputerUseTurn(sessionId, 'stopped')
   runEpochs.delete(sessionId)
   for (const [token, id] of tokens) if (id === sessionId) tokens.delete(token)
@@ -287,6 +311,7 @@ export function hasComputerUseTurn(sessionId: string): boolean {
 
 export function shutdownComputerUse(): void {
   handoffs.clear()
+  riskApproved.clear()
   runEpochs.clear()
   for (const id of [...turns.keys()]) endComputerUseTurn(id, 'stopped')
 }
@@ -417,6 +442,7 @@ export async function continueComputerUse(
   if (snapshot.state !== 'idle' || snapshot.pendingWork) return { ok: false, error: 'busy' }
   const owner = turn?.owner ?? handoff?.owner ?? sender
   if (!owner || owner.isDestroyed()) return { ok: false, error: 'owner-gone' }
+  if (handoff?.risk) riskApproved.add(sessionId)
   handoffs.delete(sessionId)
   endComputerUseTurn(sessionId, 'stopped')
   // Lazy: keeps this module importable without the Electron app store.
@@ -651,11 +677,6 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
   return { ok: true as const, state: finalState, result: finalResult, page: finalPage }
 }
 
-function isReadOnlyAdsPage(url: URL): boolean {
-  return ['ads.google.com', 'hq1.appsflyer.com', 'suite.adjust.com'].includes(url.hostname)
-}
-
-/** Volatile query counters/auth hints can churn while the page identity stays put. */
 function chromePageKey(url: URL): string {
   return url.origin + url.pathname
 }
@@ -707,11 +728,11 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     const image = screenshot ? screenshotContent(observed.result) : undefined
     const { capture_id: captureId, screenshot_width: width, screenshot_height: height } = observed.state
     const capture = image && typeof captureId === 'string' && typeof width === 'number' && typeof height === 'number' ? { id: captureId, width, height } : undefined
-    turn.chromeSnapshot = { id, windowId: tool.windowId, pageKey: chromePageKey(page.url), controls: new Map(controls.map(control => [control.ref, control])), capture,
+    turn.chromeSnapshot = { id, windowId: tool.windowId, pageKey: chromePageKey(page.url), revision: Number.isSafeInteger(observed.state.ui_tree_revision) ? Number(observed.state.ui_tree_revision) : undefined, controls: new Map(controls.map(control => [control.ref, control])), capture,
       windowWidth: bases?.width, windowHeight: bases?.height }
     return { ok: true, snapshotId: id, origin: page.url.origin, title: string(observed.state.window_title, 140),
       elements: page.elements,
-      controls: controls.map(({ ref, role, label, canPress, canType }) => ({ ref, role, label, canPress, canType })),
+      controls: controls.map(({ ref, role, label, canPress, canType, context }) => ({ ref, role, label, canPress, canType, ...(context && { context }) })),
       ...(capture && { imageWidth: capture.width, imageHeight: capture.height }),
       ...(bases && { windowWidth: bases.width, windowHeight: bases.height }),
       ...(image && { image: { data: image.data, mimeType: image.mimeType, ...(capture && { width: capture.width, height: capture.height }) } }),
@@ -731,7 +752,6 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   if (!observed.ok) return observed
   const page = observed.page
   if (!tabs && (!page || chromePageKey(page.url) !== snapshot.pageKey)) return fail('snapshot-stale')
-  const adsPage = page ? isReadOnlyAdsPage(page.url) : false
   if (tabs && (tool.action !== 'click' || !('ref' in tool))) return fail('invalid-element')
   const current = ref !== undefined
     ? tabs ? parseChromeTabs(observed.state).map(tabControl)[ref - 1] : page?.controls.find(control => control.ref === ref)
@@ -739,19 +759,34 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   if (known && (!current || current.label !== known.label || current.role !== known.role)) return fail('snapshot-stale')
   const actionLabel = current?.label ?? ''
   const fieldLabel = actionLabel || focusedLabel(observed.state)
-  if (tool.action === 'click') {
-    if ('ref' in tool) {
-      if (isHighRiskAction(actionLabel) && tool.confirmed !== true) return requireConfirmation(sessionId, turn, '点击', actionLabel)
-    } else {
-      if (!snapshot.capture) return fail('invalid-capture', '请先 inspect 并返回截图，再使用坐标点击。')
-      if (adsPage && tool.confirmed !== true) {
-        const point = 'nx' in tool ? `${Math.round(tool.nx * 100)}%, ${Math.round(tool.ny * 100)}%` : `${tool.x}, ${tool.y}`
-        return requireConfirmation(sessionId, turn, '坐标点击广告页面', point)
-      }
+  const campaignPage = page ? isCampaignManagementPage(page.url) : false
+  const clickRisk = tool.action === 'click' && 'ref' in tool
+    ? actionRisk(actionLabel, campaignPage, current?.context ?? '') : null
+  const typeRisk = tool.action === 'type' && isHighRiskField(fieldLabel)
+  const approved = riskApproved.has(sessionId)
+  const confirmed = 'confirmed' in tool && tool.confirmed === true
+  if (tool.action === 'click' && 'ref' in tool) {
+    if (isCampaignDelete(actionLabel, campaignPage)) {
+      return fail('campaign-delete-forbidden', 'campaign 删除被绝对禁止；请 手动处理，或改为暂停广告。')
+    }
+    if (clickRisk && !confirmed && !approved) {
+      return requireConfirmation(sessionId, turn, riskLabel(clickRisk), actionLabel)
+    }
+  } else if (tool.action === 'click') {
+    if (!snapshot.capture) return fail('invalid-capture', '请先 inspect 并返回截图，再使用坐标点击。')
+    if (campaignPage) {
+      return fail('chrome-coordinate-not-allowed', '广告系列页面请使用 ref 点击；坐标可能误触删除/暂停。')
+    }
+    if (snapshot.revision !== undefined && observed.state.ui_tree_revision !== snapshot.revision) {
+      return fail('snapshot-stale', '页面或面板已滚动/变化；请重新 inspect 后再点，优先使用 ref。')
     }
   }
-  if (tool.action === 'type' && isHighRiskField(fieldLabel) && tool.confirmed !== true) {
-    return requireConfirmation(sessionId, turn, '输入', fieldLabel)
+  if (typeRisk && !confirmed && !approved) {
+    return requireConfirmation(sessionId, turn, '修改预算/出价', fieldLabel)
+  }
+  if ((clickRisk || typeRisk) && confirmed) riskApproved.add(sessionId)
+  if (tool.action === 'key' && tool.key === 'Delete' && campaignPage) {
+    return fail('campaign-delete-forbidden', 'campaign 页面禁止 Delete 键删除；请手动处理。')
   }
   const liveSession = sessionId
   const cursorCenter = controlCenter(current)
@@ -1032,13 +1067,21 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   const point = 'nx' in tool
     ? { x: Math.round(tool.nx * snapshot.width), y: Math.round(tool.ny * snapshot.height) }
     : 'x' in tool ? { x: tool.x, y: tool.y } : undefined
-  if (tool.action === 'click' && 'ref' in tool && isHighRiskAction(label) && tool.confirmed !== true) {
-    return requireConfirmation(sessionId, turn, '点击', label)
+  if (tool.action === 'click' && 'ref' in tool && isCampaignDelete(label, false)) {
+    return fail('campaign-delete-forbidden', 'campaign 删除被绝对禁止；请手动处理，或改为暂停广告。')
   }
-  if (tool.action === 'type') {
-    const field = label || snapshot.focusedLabel || ''
-    if (isHighRiskField(field) && tool.confirmed !== true) return requireConfirmation(sessionId, turn, '输入', field)
+  const clickRisk = tool.action === 'click' && 'ref' in tool ? riskCategory(label) : null
+  const typeField = label || snapshot.focusedLabel || ''
+  const typeRisk = tool.action === 'type' && isHighRiskField(typeField)
+  const approved = riskApproved.has(sessionId)
+  const confirmed = 'confirmed' in tool && tool.confirmed === true
+  if (clickRisk && !confirmed && !approved) {
+    return requireConfirmation(sessionId, turn, riskLabel(clickRisk), label)
   }
+  if (typeRisk && !confirmed && !approved) {
+    return requireConfirmation(sessionId, turn, '修改预算/出价', typeField)
+  }
+  if ((clickRisk || typeRisk) && confirmed) riskApproved.add(sessionId)
   if (tool.action === 'click' && point && (!snapshot.captureId || point.x >= snapshot.width || point.y >= snapshot.height)) {
     return fail('invalid-capture', '坐标超出本次截图；请使用截图内像素或 nx/ny（0~1）。')
   }
