@@ -68,20 +68,20 @@ type Turn = {
   driver?: ComputerUseDriver
   busy: boolean
   epoch: number
-  handedOff?: { reason?: string; instructions?: string }
+  handedOff?: boolean
 }
 /** Handoff kept after the turn ends so the user's Continue still works. */
-type Handoff = { owner: WebContents; epoch: number; reason?: string; instructions?: string; risk?: boolean }
+type Handoff = { owner: WebContents; epoch: number; risk?: boolean }
 type Request = { action: 'list'; app?: string } |
   { action: 'open-chrome'; url: string } |
   { action: 'request-user'; reason?: string; instructions?: string } |
   ({ windowId: string } & (
     { action: 'inspect'; screenshot: boolean } | { action: 'chrome-tabs' } |
     ({ snapshotId: string } & (
-      { action: 'click'; ref: number; confirmed?: boolean } |
-      { action: 'click'; x: number; y: number; confirmed?: boolean } |
-      { action: 'click'; nx: number; ny: number; confirmed?: boolean } |
-      { action: 'type'; ref?: number; text: string; confirmed?: boolean } |
+      { action: 'click'; ref: number } |
+      { action: 'click'; x: number; y: number } |
+      { action: 'click'; nx: number; ny: number } |
+      { action: 'type'; ref?: number; text: string } |
       { action: 'key'; key: string } |
       { action: 'scroll'; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
     ))
@@ -91,7 +91,7 @@ const tokens = new Map<string, string>()
 const turns = new Map<string, Turn>()
 const handoffs = new Map<string, Handoff>()
 /** One explicit confirmation unlocks budget/bid, launch and pause for this conversation. */
-const riskApproved = new Set<string>()
+const riskApproved = new Map<string, WebContents>()
 /** Monotonic per session; survives turn/handoff cleanup so the renderer's
  * epoch ordering stays meaningful across every run of a conversation. */
 const runEpochs = new Map<string, number>()
@@ -182,22 +182,21 @@ function actionRisk(label: string, campaignPage: boolean, context: string): Risk
 /** Stop before a write and surface the reason in the workspace handoff. */
 function requireConfirmation(sessionId: string, turn: Turn, action: string, detail: string) {
   const reason = `高危操作待确认：${action}${detail ? `「${detail}」` : ''}`
-  const instructions = '这会修改、提交或删除内容。请确认是否允许 Agent 执行；确认后点「继续」，或由你手动完成。'
-  turn.handedOff = { reason, instructions }
+  const instructions = '点「继续」即允许 Agent 在本会话中修改预算或出价、启用或暂停广告。也可以点「停止」并自行处理。'
+  turn.handedOff = true
   turn.snapshot = undefined
   turn.chromeSnapshot = undefined
   liveHandoff(sessionId, turn.epoch, reason, instructions)
-  handoffs.set(sessionId, { owner: turn.owner, epoch: turn.epoch, reason, instructions, risk: true })
+  handoffs.set(sessionId, { owner: turn.owner, epoch: turn.epoch, risk: true })
   return {
     ok: false as const, status: 'needs_user' as const, error: 'confirmation-required',
-    hint: `${reason}。请先向用户说明；用户点「继续」后直接重试，本会话后续预算/出价、上广告、暂停广告操作不再确认；或用户明确确认后用 confirmed:true。`
+    hint: `${reason}。请等待用户在投手界面点「继续」。恢复后先重新查看目标页面，再重试。`
   }
 }
 
 export function parseComputerUseRequest(raw: unknown): Request | null {
   const body = record(raw)
   const { action, windowId, snapshotId, ref, x, y, nx, ny, text, key, direction, amount } = body
-  const confirmed = body.confirmed === true
   if (action === 'list') {
     if (body.app === undefined) return { action }
     const appName = string(body.app, 100)
@@ -216,19 +215,19 @@ export function parseComputerUseRequest(raw: unknown): Request | null {
   const target = { windowId, snapshotId }
   if (action === 'click') {
     if (validRef(ref) && x === undefined && y === undefined && nx === undefined && ny === undefined) {
-      return { action, ...target, ref, ...(confirmed && { confirmed }) }
+      return { action, ...target, ref }
     }
     if (ref === undefined && x === undefined && y === undefined &&
         typeof nx === 'number' && typeof ny === 'number' && nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
-      return { action, ...target, nx, ny, ...(confirmed && { confirmed }) }
+      return { action, ...target, nx, ny }
     }
     if (ref === undefined && nx === undefined && ny === undefined && coord(x) && coord(y)) {
-      return { action, ...target, x, y, ...(confirmed && { confirmed }) }
+      return { action, ...target, x, y }
     }
   }
   if (action === 'type' && (ref === undefined || validRef(ref)) &&
       typeof text === 'string' && text.length > 0 && text.length <= 4000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
-    return { action, ...target, text, ...(ref !== undefined && { ref }), ...(confirmed && { confirmed }) }
+    return { action, ...target, text, ...(ref !== undefined && { ref }) }
   }
   if (action === 'key' && typeof key === 'string' && allowedKeys.has(key)) return { action, ...target, key }
   if (action === 'scroll' && (direction === 'up' || direction === 'down' || direction === 'left' || direction === 'right') &&
@@ -252,6 +251,8 @@ export function beginComputerUseTurn(sessionId: string, owner?: WebContents): vo
   runEpochs.set(sessionId, epoch)
   endComputerUseTurn(sessionId, 'stopped', true)
   handoffs.delete(sessionId)
+  const approvedOwner = riskApproved.get(sessionId)
+  if (approvedOwner && approvedOwner !== owner) riskApproved.delete(sessionId)
   turns.set(sessionId, { owner, windows: new Map(), controller: new AbortController(), busy: false, epoch })
   resetAgentToolCalls(sessionId)
   // Synchronous: the epoch and live state must exist before the first tool
@@ -281,18 +282,8 @@ export function endComputerUseTurn(sessionId: string, phase: 'completed' | 'stop
   // Quiet replacement happens right before a fresh beginRun overwrites the
   // live state; it must not emit a stop or race the new state's deletion.
   if (quiet) return
-  if (handedOff && phase === 'completed') {
-    // The agent finished its turn while the user holds control. Input is
-    // already revoked by removing the turn; the handoff state stays visible
-    // (and Continue stays available) until the user resumes or stops.
-    handoffs.set(sessionId, {
-      owner: turn.owner,
-      epoch: turn.epoch,
-      ...(turn.handedOff?.reason && { reason: turn.handedOff.reason }),
-      ...(turn.handedOff?.instructions && { instructions: turn.handedOff.instructions })
-    })
-    return
-  }
+  // Keep the original ownership and approval requirement until Continue or Stop.
+  if (handedOff && phase === 'completed') return
   endLiveRun(sessionId, turn.epoch, phase, phase === 'stopped' ? '已停止电脑控制。' : undefined)
 }
 
@@ -431,25 +422,32 @@ export function revealComputerUseHelper(): boolean {
  */
 export async function continueComputerUse(
   sessionId: string,
-  sender?: WebContents
+  sender: WebContents,
+  runEpoch: number
 ): Promise<{ ok: boolean; error?: string }> {
-  const turn = turns.get(sessionId)
+  // Load lazily before validating the current handoff. It may have been stopped
+  // or replaced while these modules were loading.
+  const [runtime, { getStore }] = await Promise.all([import('./omp'), import('./store')])
   const handoff = handoffs.get(sessionId)
-  if (!turn?.handedOff && !handoff) return { ok: false, error: 'not-handed-off' }
-  const runtime = await import('./omp')
+  if (!handoff) return { ok: false, error: 'not-handed-off' }
+  const { owner } = handoff
+  if (owner !== sender) return { ok: false, error: 'owner-mismatch' }
+  if (handoff.epoch !== runEpoch) return { ok: false, error: 'stale-handoff' }
+  if (owner.isDestroyed()) return { ok: false, error: 'owner-gone' }
   const snapshot = runtime.getSessionRuntimeSnapshot(sessionId)
   if (!snapshot) return { ok: false, error: 'session-gone' }
   if (snapshot.state !== 'idle' || snapshot.pendingWork) return { ok: false, error: 'busy' }
-  const owner = turn?.owner ?? handoff?.owner ?? sender
-  if (!owner || owner.isDestroyed()) return { ok: false, error: 'owner-gone' }
-  if (handoff?.risk) riskApproved.add(sessionId)
-  handoffs.delete(sessionId)
-  endComputerUseTurn(sessionId, 'stopped')
-  // Lazy: keeps this module importable without the Electron app store.
-  const { getStore } = await import('./store')
+  if (handoff.risk) {
+    const access = runtime.getSessionBridgeAccess(sessionId)
+    if (!access || access.remoteReadonly || access.mode === 'readonly') return { ok: false, error: 'readonly-session' }
+  }
   const language = getStore('language')
+  // An accepted prompt starts a new turn synchronously and consumes the
+  // handoff. A rejected prompt leaves the user able to retry.
   const accepted = runtime.sendMessage(sessionId, language === 'en' ? 'Continue' : '继续', undefined, undefined, owner)
-  return accepted ? { ok: true } : { ok: false, error: 'send-failed' }
+  if (!accepted) return { ok: false, error: 'send-failed' }
+  if (handoff.risk) riskApproved.set(sessionId, owner)
+  return { ok: true }
 }
 
 function send(res: ServerResponse, status: number, value: unknown): void {
@@ -758,18 +756,17 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     : undefined
   if (known && (!current || current.label !== known.label || current.role !== known.role)) return fail('snapshot-stale')
   const actionLabel = current?.label ?? ''
-  const fieldLabel = actionLabel || focusedLabel(observed.state)
+  const fieldLabel = actionLabel || focusedLabel(observed.state.focused_element)
   const campaignPage = page ? isCampaignManagementPage(page.url) : false
   const clickRisk = tool.action === 'click' && 'ref' in tool
     ? actionRisk(actionLabel, campaignPage, current?.context ?? '') : null
   const typeRisk = tool.action === 'type' && isHighRiskField(fieldLabel)
-  const approved = riskApproved.has(sessionId)
-  const confirmed = 'confirmed' in tool && tool.confirmed === true
+  const approved = riskApproved.get(sessionId) === turn.owner
   if (tool.action === 'click' && 'ref' in tool) {
     if (isCampaignDelete(actionLabel, campaignPage)) {
       return fail('campaign-delete-forbidden', 'campaign 删除被绝对禁止；请 手动处理，或改为暂停广告。')
     }
-    if (clickRisk && !confirmed && !approved) {
+    if (clickRisk && !approved) {
       return requireConfirmation(sessionId, turn, riskLabel(clickRisk), actionLabel)
     }
   } else if (tool.action === 'click') {
@@ -781,10 +778,9 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
       return fail('snapshot-stale', '页面或面板已滚动/变化；请重新 inspect 后再点，优先使用 ref。')
     }
   }
-  if (typeRisk && !confirmed && !approved) {
+  if (typeRisk && !approved) {
     return requireConfirmation(sessionId, turn, '修改预算/出价', fieldLabel)
   }
-  if ((clickRisk || typeRisk) && confirmed) riskApproved.add(sessionId)
   if (tool.action === 'key' && tool.key === 'Delete' && campaignPage) {
     return fail('campaign-delete-forbidden', 'campaign 页面禁止 Delete 键删除；请手动处理。')
   }
@@ -870,25 +866,20 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
       startingAccess?.mode === access.mode && startingAccess.cwd === access.cwd ? access : null
   }
   if (!live()) return fail('local-turn-required')
+  if (turn.handedOff && (WRITE_ACTIONS.has(tool.action) || tool.action === 'request-user')) {
+    return fail('handed-off', '电脑控制已交给用户处理。请等待用户点「继续」后再操作。')
+  }
   if (tool.action === 'request-user') {
-    turn.handedOff = { ...(tool.reason && { reason: tool.reason }), ...(tool.instructions && { instructions: tool.instructions }) }
+    turn.handedOff = true
     turn.snapshot = undefined
     turn.chromeSnapshot = undefined
     liveHandoff(sessionId, turn.epoch, tool.reason ?? '需要在目标应用中手动完成操作', tool.instructions)
-    handoffs.set(sessionId, {
-      owner: turn.owner,
-      epoch: turn.epoch,
-      ...(tool.reason && { reason: tool.reason }),
-      ...(tool.instructions && { instructions: tool.instructions })
-    })
+    handoffs.set(sessionId, { owner: turn.owner, epoch: turn.epoch })
     return {
       ok: true,
       status: 'needs_user',
       hint: '已暂停自动输入。请在目标应用中完成所需操作（例如登录），然后点「继续」，我会先重新查看当前页面再接着做。'
     }
-  }
-  if (turn.handedOff && WRITE_ACTIONS.has(tool.action)) {
-    return fail('handed-off', '电脑控制已交给用户处理。请等待用户点「继续」后再操作。')
   }
   const write = tool.action !== 'list' && tool.action !== 'inspect' && tool.action !== 'chrome-tabs'
   if (write && startingAccess?.mode === 'readonly') return fail('readonly-session')
@@ -1073,15 +1064,13 @@ async function run(sessionId: string, turn: Turn, tool: Request, signal: AbortSi
   const clickRisk = tool.action === 'click' && 'ref' in tool ? riskCategory(label) : null
   const typeField = label || snapshot.focusedLabel || ''
   const typeRisk = tool.action === 'type' && isHighRiskField(typeField)
-  const approved = riskApproved.has(sessionId)
-  const confirmed = 'confirmed' in tool && tool.confirmed === true
-  if (clickRisk && !confirmed && !approved) {
+  const approved = riskApproved.get(sessionId) === turn.owner
+  if (clickRisk && !approved) {
     return requireConfirmation(sessionId, turn, riskLabel(clickRisk), label)
   }
-  if (typeRisk && !confirmed && !approved) {
+  if (typeRisk && !approved) {
     return requireConfirmation(sessionId, turn, '修改预算/出价', typeField)
   }
-  if ((clickRisk || typeRisk) && confirmed) riskApproved.add(sessionId)
   if (tool.action === 'click' && point && (!snapshot.captureId || point.x >= snapshot.width || point.y >= snapshot.height)) {
     return fail('invalid-capture', '坐标超出本次截图；请使用截图内像素或 nx/ny（0~1）。')
   }

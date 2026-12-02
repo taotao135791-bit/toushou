@@ -2807,11 +2807,13 @@ export function registerIpc() {
         new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
     return revealComputerUseHelper()
   })
-  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_CONTINUE, async (event, sessionId: unknown) => {
-    if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) {
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_CONTINUE, async (event, sessionId: unknown, runEpoch: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId ||
+        typeof runEpoch !== 'number' || !Number.isSafeInteger(runEpoch) || runEpoch < 1 ||
+        !event.senderFrame || event.senderFrame.parent || !BrowserWindow.fromWebContents(event.sender)) {
       return { ok: false, error: 'invalid-request' }
     }
-    return continueComputerUse(sessionId, event.sender)
+    return continueComputerUse(sessionId, event.sender, runEpoch)
   })
   ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATE, (event, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) return null

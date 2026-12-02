@@ -63,7 +63,7 @@ export default function ComputerUseRow({ sessionId }: { sessionId: string | null
     setContinuing(true)
     setNotice(null)
     try {
-      const result = await window.electronAPI.continueComputerUse(sessionId)
+      const result = await window.electronAPI.continueComputerUse(sessionId, state.runEpoch)
       if (!result.ok) setNotice(t(result.error === 'busy' ? 'computerUse.action.continueBusy' : 'computerUse.action.continueFailed'))
     } catch {
       setNotice(t('computerUse.action.continueFailed'))
@@ -94,6 +94,9 @@ export default function ComputerUseRow({ sessionId }: { sessionId: string | null
               ? `${state.handoff?.reason ?? ''}${state.handoff?.reason ? ' · ' : ''}${t('computerUse.handoff.paused')}`
               : t(`computerUse.phase.${state.phase}`)}
           </span>
+          {handedOff && state.handoff?.instructions && (
+            <span className="mt-0.5 block break-words text-[11px] text-cream-dim">{state.handoff.instructions}</span>
+          )}
         </span>
         {target && (
           <button
@@ -104,7 +107,7 @@ export default function ComputerUseRow({ sessionId }: { sessionId: string | null
             {t('computerUse.action.view')}
           </button>
         )}
-        {handedOff ? (
+        {handedOff && (
           <button
             type="button"
             onClick={() => void continueRun()}
@@ -114,16 +117,15 @@ export default function ComputerUseRow({ sessionId }: { sessionId: string | null
             {continuing ? <Loader2 size={11} className="animate-spin" aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
             {t('computerUse.action.continue')}
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={stop}
-            className="focus-ring flex shrink-0 items-center gap-1 rounded-md border border-line px-2.5 py-1 text-cream transition-colors hover:bg-overlay-strong"
-          >
-            <Square size={10} aria-hidden="true" />
-            {t('computerUse.action.stop')}
-          </button>
         )}
+        <button
+          type="button"
+          onClick={stop}
+          className="focus-ring flex shrink-0 items-center gap-1 rounded-md border border-line px-2.5 py-1 text-cream transition-colors hover:bg-overlay-strong"
+        >
+          <Square size={10} aria-hidden="true" />
+          {t('computerUse.action.stop')}
+        </button>
       </div>
       {notice && <p role="alert" className="mx-auto mt-1 max-w-[760px] text-[11px] text-amber-600 dark:text-amber-400">{notice}</p>}
     </div>

@@ -71,7 +71,7 @@ export default function ComputerUsePanel() {
     setContinuing(true)
     setNotice(null)
     try {
-      const result = await window.electronAPI.continueComputerUse(sessionId)
+      const result = await window.electronAPI.continueComputerUse(sessionId, state.runEpoch)
       if (!result.ok) setNotice(t(result.error === 'busy' ? 'computerUse.action.continueBusy' : 'computerUse.action.continueFailed'))
     } catch {
       setNotice(t('computerUse.action.continueFailed'))
