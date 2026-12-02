@@ -162,7 +162,7 @@ export default function registerComputerUse(api: ToolHostApi): void {
   register({
     name: 'computer_inspect_window',
     label: '查看应用窗口',
-    description: '查看选定桌面窗口或 Chrome 当前页。返回 snapshotId、可点击的控件 ref、observations、当前 origin/title、imageWidth/imageHeight、windowWidth/windowHeight；controls 会带 context（面板/分组）用于区分同名关闭/菜单。坐标点击用同次截图内像素或 nx/ny（0~1）；有 ref 时必须优先 ref，广告系列页禁止坐标点击。视觉版面用 screenshot:true；窗口缩放或调整大小后重新查看。',
+    description: '查看选定桌面窗口或 Chrome 当前页。返回 snapshotId、可点击的控件 ref、observations、当前 origin/title、imageWidth/imageHeight、windowWidth/windowHeight；按 controls 的 context 区分同名控件所属行或面板。优先用 ref，视觉目标用 screenshot:true 后按本次截图坐标选择。广告系列页会核对该坐标上的具体控件。',
     parameters: schema({ windowId: WINDOW_ID, screenshot: { type: 'boolean' } }, ['windowId']),
     approval: 'read',
     loadMode: 'essential'
@@ -183,7 +183,7 @@ export default function registerComputerUse(api: ToolHostApi): void {
   register({
     name: 'computer_click',
     label: '点击窗口控件',
-    description: '点击选定窗口的控件或切换已打开的 Chrome 标签页。优先用当前快照的 ref；坐标用同次截图内像素或 nx/ny。修改预算/出价、上广告/启用广告、暂停广告须由用户在投手内点「继续」确认。遇到确认提示时等待用户，继续后重新查看窗口再操作。删除 campaign 会被拒绝。',
+    description: '点击选定窗口的控件或切换已打开的 Chrome 标签页。普通菜单、筛选、排序、报表编辑直接调用。优先用当前快照的 ref，同名按钮按所在行的 context 选择。坐标用本次截图内像素或 nx/ny，下一次点击前重新查看。修改预算/出价、上广告/启用广告、暂停广告由用户在投手内点「继续」确认。删除 campaign 会被拒绝。',
     parameters: schema({ ...TARGET, ref: REF, x: PIXEL, y: PIXEL, nx: { type: 'number', minimum: 0, maximum: 1 }, ny: { type: 'number', minimum: 0, maximum: 1 } }, ['windowId', 'snapshotId']),
     approval: 'write'
   }, ({ windowId, snapshotId, ref, x, y, nx, ny }) => ({ action: 'click', windowId, snapshotId, ref, x, y, nx, ny }))

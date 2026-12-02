@@ -15,7 +15,7 @@ import {
   installComputerUseHelper,
   verifyComputerUseStatus
 } from './computerUse/driver'
-import { focusedChromeControl, inspectChromePage, isCampaignDelete, isCampaignManagementPage, isGoogleChrome, isHighRiskField, isStableChromePage, riskCategory, uniqueChromeControl, validateChromeUrl } from './computerUse/browserTarget'
+import { chromeControlAt, focusedChromeControl, inspectChromePage, isCampaignDelete, isCampaignManagementPage, isGoogleChrome, isHighRiskField, isStableChromePage, riskCategory, uniqueChromeControl, validateChromeUrl } from './computerUse/browserTarget'
 import type { ChromeControl, RiskCategory } from './computerUse/browserTarget'
 import { parseChromeTabs } from './computerUse/chromeTabs'
 import {
@@ -54,7 +54,7 @@ type ChromeSnapshot = {
   pageKey?: string
   revision?: number
   controls: Map<number, ChromeControl>
-  capture?: { id: string; width: number; height: number }
+  capture?: { id: string; width: number; height: number; before: ChromeControl[] }
   windowWidth?: number
   windowHeight?: number
 }
@@ -619,9 +619,17 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
   if (result.isError === true || typeof state.snapshot_id !== 'string' || state.pid !== target.pid || state.window_id !== target.nativeId) {
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
-  if (tabs) return { ok: true as const, state, result, page: undefined, focused: undefined }
+  if (tabs) return { ok: true as const, state, result, page: undefined, focused: undefined, beforeCapture: undefined }
   const page = inspectChromePage(state)
   if ('error' in page) return fail(page.error, chromeErrors[page.error])
+  // Capture between the two page reads so a navigation during capture is
+  // checked before the image is returned. Only screenshot-only PNG captures
+  // reliably mint a capture_id on the pinned driver.
+  const shot = screenshot ? await driver.call('get_window_state', {
+    pid: target.pid, window_id: target.nativeId, include_accessibility_tree: false,
+    include_screenshot: true, screenshot_format: 'png', max_image_dimension: 1200
+  }, signal) : undefined
+  if (!live()) return fail('local-turn-required')
   // Stable identity is proven by a SECOND FULL read, not an unchanged-page
   // differential: live counters change constantly, but the committed URL,
   // address control and window identity must still agree. This also keeps the
@@ -647,33 +655,19 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
       return fail('snapshot-stale', '无法确认当前聚焦的网页输入框。请重新查看并指定输入框的控件编号。')
     }
   }
-  // Dispatch only with tokens from the most recent full observation.
-  let finalState = verified
-  let finalResult = verification
-  if (screenshot) {
-    // A screenshot-only PNG read mints the capture_id; the combined read can
-    // come back without one, which breaks capture-bound coordinate clicks.
-    const shot = await driver.call('get_window_state', {
-      pid: target.pid, window_id: target.nativeId, include_accessibility_tree: false,
-      include_screenshot: true, screenshot_format: 'png', max_image_dimension: 1200
-    }, signal)
-    if (!live()) return fail('local-turn-required')
-    if (shot.isError !== true) {
-      const shotData = resultData(shot)
-      finalState = {
-        ...finalState,
-        capture_id: typeof shotData.capture_id === 'string' ? shotData.capture_id : finalState.capture_id,
-        screenshot_width: Number(shotData.screenshot_width) || finalState.screenshot_width,
-        screenshot_height: Number(shotData.screenshot_height) || finalState.screenshot_height
-      }
-    }
-    finalResult = shot
-  }
-  return { ok: true as const, state: finalState, result: finalResult, page: verifiedPage, focused }
+  const shotData = shot && shot.isError !== true ? resultData(shot) : undefined
+  const verifiedShot = shotData?.pid === target.pid && shotData.window_id === target.nativeId
+  const beforeCapture = verifiedShot && page.windowSize?.width === verifiedPage.windowSize?.width &&
+    page.windowSize?.height === verifiedPage.windowSize?.height ? page.controls : undefined
+  const finalState = verifiedShot ? {
+    ...verified, capture_id: shotData.capture_id, screenshot_width: shotData.screenshot_width, screenshot_height: shotData.screenshot_height
+  } : verified
+  return { ok: true as const, state: finalState, result: verifiedShot && shot ? shot : verification, page: verifiedPage, focused, beforeCapture }
 }
 
 function chromePageKey(url: URL): string {
-  return url.origin + url.pathname
+  const scope = url.hostname === 'ads.google.com' ? url.searchParams.getAll('ocid') : []
+  return JSON.stringify([url.origin, url.pathname, scope])
 }
 
 function tabControl(tab: ReturnType<typeof parseChromeTabs>[number], index: number): ChromeControl {
@@ -697,20 +691,14 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     turn.chromeSnapshot = undefined
     const tabs = tool.action === 'chrome-tabs'
     const screenshot = tool.action === 'inspect' && tool.screenshot && screenAvailable
-    let observed = await readNativeChrome(driver, target, signal, live, { tabs })
+    const observed = await readNativeChrome(driver, target, signal, live, { tabs, screenshot })
     if (!observed.ok) return observed
-    if (screenshot && observed.page) {
-      const key = chromePageKey(observed.page.url)
-      observed = await readNativeChrome(driver, target, signal, live, { screenshot: true })
-      if (!observed.ok) return observed
-      if (!observed.page || chromePageKey(observed.page.url) !== key) return fail('snapshot-stale')
-    }
     bindNativePreview(turn, sessionId, {
       ...target,
       title: string(observed.state.window_title, 140) || target.title
     }, screenAvailable)
     const id = opaque()
-    const bases = windowBase(observed.state)
+    const bases = observed.page?.windowSize ?? windowBase(observed.state)
     if (tabs) {
       const available = parseChromeTabs(observed.state)
       if (!available.length) return fail('chrome-tabs-unavailable', '标签栏读取不可用；当前 Chrome 版本未暴露标签。无需切换标签页时请直接用 computer_inspect_window 查看当前窗口，或用 computer_open_chrome 打开目标网址。')
@@ -722,7 +710,9 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     const controls = page.controls
     const image = screenshot ? screenshotContent(observed.result) : undefined
     const { capture_id: captureId, screenshot_width: width, screenshot_height: height } = observed.state
-    const capture = image && typeof captureId === 'string' && typeof width === 'number' && typeof height === 'number' ? { id: captureId, width, height } : undefined
+    const capture = image && observed.beforeCapture && typeof captureId === 'string' &&
+      typeof width === 'number' && width > 0 && typeof height === 'number' && height > 0
+      ? { id: captureId, width, height, before: observed.beforeCapture } : undefined
     turn.chromeSnapshot = { id, windowId: tool.windowId, pageKey: chromePageKey(page.url), revision: Number.isSafeInteger(observed.state.ui_tree_revision) ? Number(observed.state.ui_tree_revision) : undefined, controls: new Map(controls.map(control => [control.ref, control])), capture,
       windowWidth: bases?.width, windowHeight: bases?.height }
     return { ok: true, snapshotId: id, origin: page.url.origin, title: string(observed.state.window_title, 140),
@@ -751,32 +741,50 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   if (!tabs && (!page || chromePageKey(page.url) !== snapshot.pageKey)) return fail('snapshot-stale')
   if (tabs && (tool.action !== 'click' || !('ref' in tool))) return fail('invalid-element')
   const controls = tabs ? parseChromeTabs(observed.state).map(tabControl) : page?.controls ?? []
-  const current = known ? uniqueChromeControl(controls, known.identity) : observed.focused
+  const campaignPage = page ? isCampaignManagementPage(page.url) : false
+  const base = page?.windowSize ?? windowBase(observed.state)
+  let current = known ? uniqueChromeControl(controls, known.identity) : observed.focused
   if (known && (!current || !uniqueChromeControl(snapshot.controls.values(), known.identity))) {
     return fail('snapshot-stale', '无法确认原控件。请重新查看页面，并指定对应行或面板的控件。')
+  }
+  let coordinateInput: { x: number; y: number; capture_id: string } | undefined
+  if (tool.action === 'click' && !('ref' in tool)) {
+    const capture = snapshot.capture
+    if (!capture) return fail('invalid-capture', '请先查看窗口截图，再点击截图上的控件。')
+    const x = 'nx' in tool ? Math.round(tool.nx * (capture.width - 1)) : tool.x
+    const y = 'ny' in tool ? Math.round(tool.ny * (capture.height - 1)) : tool.y
+    if (x >= capture.width || y >= capture.height) return fail('invalid-capture', '坐标超出本次截图；请使用截图内像素或 nx/ny（0~1）。')
+    if (base && snapshot.windowWidth === base.width && snapshot.windowHeight === base.height) {
+      const point = { x: x * base.width / capture.width, y: y * base.height / capture.height }
+      const before = chromeControlAt(capture.before, point)
+      const candidate = chromeControlAt(snapshot.controls.values(), point)
+      const atPoint = chromeControlAt(controls, point)
+      if (candidate && before?.identity === candidate.identity && atPoint?.identity === candidate.identity &&
+          uniqueChromeControl(capture.before, candidate.identity) && uniqueChromeControl(snapshot.controls.values(), candidate.identity) &&
+          uniqueChromeControl(controls, candidate.identity)) current = atPoint
+      else if (before || candidate || atPoint) return fail('snapshot-stale', '这个位置上的控件已变化，请重新查看窗口再点。')
+    }
+    if (!current) {
+      if (campaignPage) return fail('chrome-coordinate-not-allowed', '没有在截图这个位置匹配到唯一可点击控件。请重新查看，使用所在行的控件编号。')
+      if (snapshot.revision !== undefined && observed.state.ui_tree_revision !== snapshot.revision) {
+        return fail('snapshot-stale', '页面或面板已滚动或变化。请重新查看，优先使用控件编号。')
+      }
+      coordinateInput = { x, y, capture_id: capture.id }
+    }
   }
   const actionLabel = current?.label ?? ''
   const currentFocusLabel = verifyFocus || !actionLabel ? focusedLabel(observed.state.focused_element) : ''
   const fieldLabel = isHighRiskField(currentFocusLabel) ? currentFocusLabel : actionLabel
-  const campaignPage = page ? isCampaignManagementPage(page.url) : false
-  const clickRisk = tool.action === 'click' && 'ref' in tool
-    ? actionRisk(actionLabel, campaignPage, current?.context ?? '') : null
+  const clickRisk = tool.action === 'click' && current
+    ? actionRisk(actionLabel, campaignPage, current.group ?? '') : null
   const typeRisk = tool.action === 'type' && isHighRiskField(fieldLabel)
   const approved = riskApproved.get(sessionId) === turn.owner
-  if (tool.action === 'click' && 'ref' in tool) {
+  if (tool.action === 'click' && current) {
     if (isCampaignDelete(actionLabel, campaignPage)) {
       return fail('campaign-delete-forbidden', 'campaign 删除被绝对禁止；请 手动处理，或改为暂停广告。')
     }
     if (clickRisk && !approved) {
       return requireConfirmation(sessionId, turn, riskLabel(clickRisk), actionLabel)
-    }
-  } else if (tool.action === 'click') {
-    if (!snapshot.capture) return fail('invalid-capture', '请先 inspect 并返回截图，再使用坐标点击。')
-    if (campaignPage) {
-      return fail('chrome-coordinate-not-allowed', '广告系列页面请使用 ref 点击；坐标可能误触删除/暂停。')
-    }
-    if (snapshot.revision !== undefined && observed.state.ui_tree_revision !== snapshot.revision) {
-      return fail('snapshot-stale', '页面或面板已滚动/变化；请重新 inspect 后再点，优先使用 ref。')
     }
   }
   if (typeRisk && !approved) {
@@ -787,24 +795,20 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
   }
   const liveSession = sessionId
   const cursorCenter = controlCenter(current)
-  const base = windowBase(observed.state) ?? (snapshot.windowWidth && snapshot.windowHeight
+  const cursorBase = base ?? (snapshot.windowWidth && snapshot.windowHeight
     ? { width: snapshot.windowWidth, height: snapshot.windowHeight } : undefined)
   if (cursorCenter && liveSession) {
-    noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'locating', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'locating', x: cursorCenter.x, y: cursorCenter.y, ...(cursorBase && { base: cursorBase }) })
   }
   const args = { target: { kind: 'window', pid: target.pid, window_id: target.nativeId }, delivery_mode: 'background', ui_tree_revision: observed.state.ui_tree_revision }
   let input: object
   if (tool.action === 'click') {
-    if ('ref' in tool) {
+    if (current) {
       if (!current?.canPress || !current.token.startsWith(`${observed.state.snapshot_id}:`)) return fail('invalid-element')
       input = { ...args, element_token: current.token }
     } else {
-      const capture = snapshot.capture
-      if (!capture) return fail('invalid-capture', '请先 inspect 并返回截图，再使用坐标点击。')
-      const px = 'nx' in tool ? Math.round(tool.nx * capture.width) : tool.x
-      const py = 'ny' in tool ? Math.round(tool.ny * capture.height) : tool.y
-      if (px >= capture.width || py >= capture.height) return fail('invalid-capture', '坐标超出本次截图；请使用截图内像素或 nx/ny（0~1）。')
-      input = { ...args, x: px, y: py, capture_id: capture.id }
+      if (!coordinateInput) return fail('invalid-element')
+      input = { ...args, ...coordinateInput }
     }
   } else if (tool.action === 'type') {
     if (!current?.canType || !current.token.startsWith(`${observed.state.snapshot_id}:`)) {
@@ -817,12 +821,11 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     input = { ...args, direction: tool.direction, amount: tool.amount }
   }
   if (!live()) return fail('local-turn-required')
-  // Coordinate/keystroke flows keep the window/capture so a click can be
-  // followed by another click, a key or typing without a stale-snapshot loop.
-  // Ref actions invalidate the controls; the next ref requires a fresh inspect.
+  // A pointer click consumes its capture. Keep the view binding for keyboard
+  // follow-up only, so a second pointer action has to use a fresh observation.
   const keepSnapshot = tool.action === 'key' || tool.action === 'scroll' ||
     (tool.action === 'click' && !('ref' in tool)) || (tool.action === 'type' && !('ref' in tool))
-  turn.chromeSnapshot = keepSnapshot ? { ...snapshot, controls: new Map() } : undefined
+  turn.chromeSnapshot = keepSnapshot ? { ...snapshot, controls: new Map(), capture: undefined } : undefined
   const name = tool.action === 'type' ? 'type_text' : tool.action === 'key' ? 'press_key' : tool.action
   const result = await driver.call(name, input, signal)
   const data = resultData(result)
@@ -833,11 +836,11 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
     /action-unconfirmed/i.test(JSON.stringify(result))
   if (!live() || (result.isError === true && !softUnconfirmed) || (data.ok === false && !softUnconfirmed) ||
       (data.error && !softUnconfirmed)) {
-    if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'failed', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'failed', x: cursorCenter.x, y: cursorCenter.y, ...(cursorBase && { base: cursorBase }) })
     return fail('action-unconfirmed', '请重新查看目标页面后核对。')
   }
   if (softUnconfirmed) {
-    if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    if (liveSession && cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(cursorBase && { base: cursorBase }) })
     const download = menuAction && /(?:下载|导出|CSV|XLSX?|Excel|PDF|Download|Export|Report)/i.test(current?.label ?? '')
     return { ok: true, status: 'dispatched', outcome: 'outcome_unknown', hint: download
       ? '下载/导出操作已发送；请检查浏览器下载目录，或重新查看窗口确认。'
@@ -846,7 +849,7 @@ async function runNativeChrome(driver: ComputerUseDriver, target: WindowTarget, 
         : '操作已发送但未确认结果；请查看当前窗口/截图核对，不要重复点击。' }
   }
   if (liveSession) {
-    if (cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(base && { base }) })
+    if (cursorCenter) noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched', x: cursorCenter.x, y: cursorCenter.y, ...(cursorBase && { base: cursorBase }) })
     else noteCursor(liveSession, turn.epoch, { action: tool.action, phase: 'dispatched' })
   }
   return { ok: true, hint: '操作已发送。请重新查看标签页或页面，确认操作结果。' }

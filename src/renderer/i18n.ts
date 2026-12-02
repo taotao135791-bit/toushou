@@ -1936,6 +1936,9 @@ const en = {
   'uiDialog.noOptions': 'No options provided.',
   'uiDialog.timeout': 'Auto-cancel in {count}s',
   'uiDialog.sendFailed': "Couldn't deliver the response. Try again or cancel.",
+  'uiDialog.computerApproval': 'Allow Toushou to perform this action?',
+  'uiDialog.approveOnce': 'Allow once',
+  'uiDialog.approveForConversation': 'Allow this action type in this conversation',
 
   // Setup wizard
   'setup.detecting': 'Detecting environment…',
@@ -4309,6 +4312,9 @@ const zh: Record<I18nKey, string> = {
   'uiDialog.noOptions': '插件没有提供可选项。',
   'uiDialog.timeout': '{count} 秒后自动取消',
   'uiDialog.sendFailed': '未能把答复发送给插件，请重试或取消。',
+  'uiDialog.computerApproval': '允许投手执行此操作？',
+  'uiDialog.approveOnce': '仅允许这一次',
+  'uiDialog.approveForConversation': '本会话允许此类操作',
 
   'setup.detecting': '正在检测环境…',
   'setup.model.checking': '正在检查模型配置…',

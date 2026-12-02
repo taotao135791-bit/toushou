@@ -43,7 +43,7 @@ export function isCampaignDelete(label: string, campaignPage: boolean): boolean 
   return campaignPage || /(?:广告系列|广告组|campaign|ad\s*group)/i.test(value)
 }
 
-/** Campaign tables must be driven by refs; pixel clicks can hit delete/pause. */
+/** Campaign tables route clicks through verified controls, including screenshot hits. */
 export function isCampaignManagementPage(url: URL): boolean {
   return /^\/aw\/(?:campaigns?|adgroups?|ads|overview|keywords?|audiences?)\b/.test(url.pathname)
 }
@@ -102,6 +102,8 @@ export type ChromeControl = {
   navigation: boolean
   /** Nearest labelled ancestor (panel/group), for ambiguous close/menu controls. */
   context?: string
+  /** Actual group label, without the row name used for disambiguation. */
+  group?: string
   /** Window-relative AX frame, when the driver reported one (cursor mapping). */
   frame?: { x: number; y: number; w: number; h: number }
 }
@@ -125,26 +127,45 @@ function frameFrom(row: Node): { x: number; y: number; w: number; h: number } | 
   return { x: Number(frame.x), y: Number(frame.y), w: Number(frame.w), h: Number(frame.h) }
 }
 
-function chromeControls(elements: Node[], origin: string): ChromeControl[] {
+function chromeControls(elements: Node[], origin: string, windowFrame?: ReturnType<typeof frameFrom>): ChromeControl[] {
   const controls: ChromeControl[] = []
   const indexed = new Map<number, Node>()
   for (const row of elements) if (typeof row.element_index === 'number') indexed.set(row.element_index, row)
-  const namedAncestors = (row: Node): Array<{ role: string; label: string }> => {
-    const ancestors: Array<{ role: string; label: string }> = []
+  const ancestorsOf = (row: Node): Node[] => {
+    const ancestors: Node[] = []
     let current = row
     for (let depth = 0; depth < 22; depth++) {
       const parent = typeof current.parent_index === 'number' ? indexed.get(current.parent_index) : undefined
       if (!parent || parent.in_web_content === false || parent.role === 'AXWebArea') break
-      const label = [parent.label, parent.title, parent.description].map(value => text(value, 120)).find(Boolean)
-      if (label) ancestors.push({ role: text(parent.role, 60), label })
+      ancestors.push(parent)
       current = parent
     }
     return ancestors
+  }
+  // Chrome puts an unlabeled AXRow's name in a cell and repeats its actionable
+  // children under AXColumn. Use the row's name, not its current position or
+  // numeric metrics, to identify actions after a sort or refresh.
+  const rowNames = new Map<Node, { label: string; href: string; priority: number }>()
+  for (const node of elements) {
+    if (node.in_web_content !== true || !['AXStaticText', 'AXLink', 'AXRowHeader'].includes(String(node.role))) continue
+    const ancestors = ancestorsOf(node)
+    const row = ancestors.find(parent => parent.role === 'AXRow')
+    if (!row || ancestors.some(parent => parent.role === 'AXColumn' || editableRoles.has(String(parent.role)) ||
+      (pressRoles.has(String(parent.role)) && parent.role !== 'AXLink'))) continue
+    const label = text(node.label, 120) || text(node.value, 120)
+    const link = node.role === 'AXLink' ? validateChromeUrl(node.url, 'open') : undefined
+    const href = link && 'url' in link && link.url.origin === origin ? link.url.href : ''
+    const priority = node.role === 'AXRowHeader' ? 3 : href ? 2 : 1
+    if (label && (href || /\p{L}/u.test(label)) && priority > (rowNames.get(row)?.priority ?? 0)) {
+      rowNames.set(row, { label, href, priority })
+    }
   }
   for (const row of elements) {
     const token = row.element_token
     if (row.in_web_content !== true || row.enabled === false || row.is_password === true ||
         typeof token !== 'string' || !/^s[0-9a-f]{8}:[0-9]+$/.test(token) || typeof row.role !== 'string') continue
+    const parents = ancestorsOf(row)
+    if (parents.some(parent => parent.role === 'AXColumn')) continue
     const role = row.role
     const actions: unknown[] = Array.isArray(row.actions) ? row.actions : []
     const canPress = pressRoles.has(role) && actions.includes('AXPress')
@@ -157,19 +178,28 @@ function chromeControls(elements: Node[], origin: string): ChromeControl[] {
       ? [row.title, row.description, row.placeholder, row.label]
         .map(value => text(value, 180))
         .find(value => value && (!fieldValue || !value.includes(fieldValue))) ?? ''
-      : text(row.label, 180)
+      : [row.label, row.title, row.description].map(value => text(value, 180)).find(Boolean) ?? ''
     const href = role === 'AXLink' ? validateChromeUrl(row.url, 'open') : undefined
     if (href && 'error' in href && typeof row.url === 'string') continue
     // Chrome can advertise AXShowMenu on an ordinary button because it has
     // a context menu. Its default press still performs the button's action.
     const navigation = canPress && ((href !== undefined && 'url' in href && href.url.origin === origin) || menuOpenerRoles.has(role))
-    const frame = frameFrom(row)
-    const ancestors = namedAncestors(row)
+    const rawFrame = frameFrom(row)
+    const frame = rawFrame && windowFrame
+      ? { ...rawFrame, x: rawFrame.x - windowFrame.x, y: rawFrame.y - windowFrame.y }
+      : rawFrame
+    const ancestors = parents.flatMap(parent => {
+      const rowName = rowNames.get(parent)
+      const label = [parent.label, parent.title, parent.description].map(value => text(value, 120)).find(Boolean) || rowName?.label
+      return label ? [{ role: text(parent.role, 60), label, ...(rowName?.href && { href: rowName.href }) }] : []
+    })
     const nearest = ancestors[0]?.label
     const rowLabel = ancestors.find(ancestor => ancestor.role === 'AXRow')?.label
+    const group = ancestors.find(ancestor => ancestor.role !== 'AXRow')?.label
     const context = rowLabel && nearest && rowLabel !== nearest ? `${rowLabel} · ${nearest}` : nearest
     const identity = JSON.stringify([role, label, href && 'url' in href ? href.url.href : '', ancestors])
-    controls.push({ ref: controls.length + 1, token, identity, role, label, canPress, canType, navigation, ...(context && { context }), ...(frame ? { frame } : {}) })
+    controls.push({ ref: controls.length + 1, token, identity, role, label, canPress, canType, navigation,
+      ...(context && { context }), ...(group && { group }), ...(frame && { frame }) })
   }
   return controls
 }
@@ -186,8 +216,26 @@ function focusedChromeIndex(state: Node): string | undefined {
 }
 
 export function uniqueChromeControl(controls: Iterable<ChromeControl>, identity: string): ChromeControl | undefined {
-  const matches = Array.from(controls).filter(control => control.identity === identity)
-  return matches.length === 1 ? matches[0] : undefined
+  let match: ChromeControl | undefined
+  for (const control of controls) {
+    if (control.identity !== identity) continue
+    if (match) return undefined
+    match = control
+  }
+  return match
+}
+
+/** Use position only to identify a visible pressable control in one observation. */
+export function chromeControlAt(controls: Iterable<ChromeControl>, point: { x: number; y: number }): ChromeControl | undefined {
+  let match: ChromeControl | undefined
+  for (const control of controls) {
+    const frame = control.frame
+    if (!control.canPress || !frame || point.x < frame.x || point.y < frame.y ||
+        point.x >= frame.x + frame.w || point.y >= frame.y + frame.h) continue
+    if (match) return undefined
+    match = control
+  }
+  return match
 }
 
 function isEditableContent(row: Node, indexed: Map<number, Node>): boolean {
@@ -205,6 +253,7 @@ function isEditableContent(row: Node, indexed: Map<number, Node>): boolean {
 export function inspectChromePage(state: Node): {
   url: URL
   addressIndex: number
+  windowSize?: { width: number; height: number }
   elements: Array<{ role: string; label: string; value?: string; href?: string }>
   controls: ChromeControl[]
 } | { error: UrlError | 'chrome-page-unverified' } {
@@ -233,8 +282,11 @@ export function inspectChromePage(state: Node): {
     })
     .filter(row => row.label || row.value)
     .slice(0, 120)
+  const windowFrame = elements.find(row => row.role === 'AXWindow' && row.depth === 0)
+  const bounds = windowFrame && frameFrom(windowFrame)
   return { url: result.url, addressIndex: Number(addresses[0].element_index), elements: readable,
-    controls: chromeControls(elements, result.url.origin) }
+    ...(bounds && bounds.w > 0 && bounds.h > 0 && { windowSize: { width: bounds.w, height: bounds.h } }),
+    controls: chromeControls(elements, result.url.origin, bounds) }
 }
 
 export function isStableChromePage(state: Node, verified: Node, addressIndex: number): boolean {

@@ -328,9 +328,13 @@ describe('computer use run binding and handoff', () => {
       ]
     }
     let observedState: Record<string, unknown> = state
-    mocks.driverCall.mockImplementation(async name => ({ structuredContent:
-      name === 'list_windows' ? { windows: [chrome] } : name === 'get_window_state' ? observedState : { ok: true }
-    }))
+    mocks.driverCall.mockImplementation(async (name, args) => {
+      if (name === 'get_window_state' && args?.include_screenshot) {
+        return { structuredContent: { ...chrome, capture_id: 'capture-1', screenshot_width: 800, screenshot_height: 600 },
+          content: [{ type: 'image', mimeType: 'image/png', data: 'cG5n' }] }
+      }
+      return { structuredContent: name === 'list_windows' ? { windows: [chrome] } : name === 'get_window_state' ? observedState : { ok: true } }
+    })
     mocks.sessionSnapshot.mockReturnValue({ state: 'idle', pendingWork: false })
     mocks.sendMessage.mockImplementation((id, _message, _attachments, _options, sender, resumeEpoch) => {
       beginComputerUseTurn(id, sender, resumeEpoch)
@@ -428,6 +432,28 @@ describe('computer use run binding and handoff', () => {
     }
   })
 
+  it('accepts updated ad filters and rejects the same table in another account', async () => {
+    const sessionId = 'computer-use-chrome-account'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    const report = (account: string, filter: string) => ({
+      ...state, elements: [
+        { ...state.elements[0], value: `ads.google.com/aw/overview?ocid=${account}&filter=${filter}` },
+        { ...state.elements[1], label: 'Report settings' }
+      ]
+    })
+    try {
+      show(report('123', 'all'))
+      const target = await inspect()
+      show(report('456', 'all'))
+      await expect(request({ action: 'click', ...target, ref: 1 })).resolves.toMatchObject({ error: 'snapshot-stale' })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+      show(report('123', 'active'))
+      await expect(request({ action: 'click', ...target, ref: 1 })).resolves.toMatchObject({ ok: true })
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
   it.each([
     { original: ['North', 'South'], updated: ['South', 'North'], forwarded: true },
     { original: ['North', 'South'], updated: ['South', 'West'], forwarded: false },
@@ -461,6 +487,55 @@ describe('computer use run binding and handoff', () => {
         expect(result).toMatchObject({ ok: false, error: 'snapshot-stale', hint: expect.stringContaining('重新查看') })
         expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
       }
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('uses row names behind repeated Chrome buttons and ignores the AXColumn copy', async () => {
+    const sessionId = 'computer-use-unnamed-ad-rows'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    const root = { role: 'AXWindow', depth: 0, element_index: 0, frame: { x: 500, y: 200, w: 400, h: 300 } }
+    const table = (snapshotId: string, names: string[], metric: string) => ({
+      ...state, snapshot_id: snapshotId, elements: [root, state.elements[0], ...names.flatMap((label, index) => {
+        const row = 10 + index * 8
+        const position = { x: 680, y: 280 + index * 36, w: 40, h: 20 }
+        return [
+          { role: 'AXRow', element_index: row, in_web_content: true },
+          { role: 'AXCell', element_index: row + 1, parent_index: row, in_web_content: true },
+          { role: 'AXStaticText', label: 'Enabled', element_index: row + 2, parent_index: row + 1, in_web_content: true },
+          { role: 'AXLink', label, url: `https://ads.google.com/aw/overview#${label.split(' ')[0]}`, element_index: row + 3, parent_index: row + 1, in_web_content: true },
+          { role: 'AXStaticText', label: metric, element_index: row + 4, parent_index: row + 1, in_web_content: true },
+          { role: 'AXButton', label: 'Edit', actions: ['AXPress'], element_index: row + 5, parent_index: row,
+            element_token: `${snapshotId}:${row + 5}`, in_web_content: true, frame: position }
+        ]
+      }),
+      { role: 'AXColumn', element_index: 80, in_web_content: true },
+      { role: 'AXButton', label: 'Edit', actions: ['AXPress'], element_index: 81, parent_index: 80,
+        element_token: `${snapshotId}:81`, in_web_content: true }]
+    })
+    try {
+      show(table('s00000011', ['North budget campaign', 'South campaign'], '247'))
+      const target = await inspect()
+      const page = await request({ action: 'inspect', windowId: target.windowId, screenshot: true })
+      expect(page.controls).toMatchObject([{ ref: 1, context: 'North budget campaign' }, { ref: 2, context: 'South campaign' }])
+      expect(page).toMatchObject({ imageWidth: 800, imageHeight: 600, windowWidth: 400, windowHeight: 300 })
+      const shot = { windowId: target.windowId, snapshotId: page.snapshotId }
+      await expect(request({ action: 'click', ...shot, x: 400, y: 180 })).resolves.toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+        expect.objectContaining({ element_token: 's00000011:15' }), expect.any(AbortSignal))
+      await expect(request({ action: 'click', ...shot, x: 400, y: 180 })).resolves.toMatchObject({ error: 'invalid-capture' })
+
+      const old = await inspect()
+      show(table('s00000012', ['South campaign', 'North budget campaign'], '981'))
+      await expect(request({ action: 'click', ...old, ref: 1 })).resolves.toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+        expect.objectContaining({ element_token: 's00000012:23' }), expect.any(AbortSignal))
+      const beforeMove = await request({ action: 'inspect', windowId: target.windowId, screenshot: true })
+      show(table('s00000013', ['North budget campaign', 'South campaign'], '982'))
+      await expect(request({ action: 'click', windowId: target.windowId, snapshotId: beforeMove.snapshotId, x: 400, y: 180 }))
+        .resolves.toMatchObject({ error: 'snapshot-stale' })
+      expect(mocks.driverCall.mock.calls.filter(([name]) => name === 'click')).toHaveLength(2)
     } finally {
       revokeComputerUseSession(sessionId)
     }
