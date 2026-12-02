@@ -17,7 +17,8 @@ vi.mock('electron', () => ({
   shell: { openExternal: mocks.openExternal },
   systemPreferences: { isTrustedAccessibilityClient: mocks.accessibility, getMediaAccessStatus: mocks.screen }
 }))
-vi.mock('../computerUse/driver', () => ({
+vi.mock('../computerUse/driver', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../computerUse/driver')>(),
   computerUseBinary: () => '/fixture/driver',
   computerUseHelperApp: () => '/fixture/helper.app',
   computerUseHelperArchive: () => '/fixture/helper.zip',
@@ -322,15 +323,17 @@ describe('computer use run binding and handoff', () => {
       elements: [
         { role: 'AXTextField', label: 'Address and search bar', value: 'ads.google.com/aw/overview', element_index: 3 },
         { role: 'AXButton', label: 'Pause campaign', actions: ['AXPress'], element_token: 's00000001:8', in_web_content: true },
-        { role: 'AXButton', label: 'Delete campaign', actions: ['AXPress'], element_token: 's00000001:10', in_web_content: true }
+        { role: 'AXButton', label: 'Delete campaign', actions: ['AXPress'], element_token: 's00000001:10', in_web_content: true },
+        ...(focusedLabel ? [{ role: 'AXTextField', label: focusedLabel, element_index: 9, element_token: 's00000001:9', in_web_content: true }] : [])
       ]
     }
+    let observedState: Record<string, unknown> = state
     mocks.driverCall.mockImplementation(async name => ({ structuredContent:
-      name === 'list_windows' ? { windows: [chrome] } : name === 'get_window_state' ? state : { ok: true }
+      name === 'list_windows' ? { windows: [chrome] } : name === 'get_window_state' ? observedState : { ok: true }
     }))
     mocks.sessionSnapshot.mockReturnValue({ state: 'idle', pendingWork: false })
-    mocks.sendMessage.mockImplementation((id, _message, _attachments, _options, sender) => {
-      beginComputerUseTurn(id, sender)
+    mocks.sendMessage.mockImplementation((id, _message, _attachments, _options, sender, resumeEpoch) => {
+      beginComputerUseTurn(id, sender, resumeEpoch)
       return true
     })
     beginComputerUseTurn(sessionId, owner)
@@ -343,7 +346,7 @@ describe('computer use run binding and handoff', () => {
       expect(observed).toMatchObject({ ok: true, snapshotId: expect.any(String) })
       return { windowId, snapshotId: observed.snapshotId }
     }
-    return { owner, request, inspect }
+    return { owner, request, inspect, state, show: (next: Record<string, unknown>) => { observedState = next } }
   }
 
   it('accepts only the original owner’s Continue after terminal idle and keeps their approval in later runs', async () => {
@@ -358,12 +361,14 @@ describe('computer use run binding and handoff', () => {
         .resolves.toMatchObject({ ok: false, error: 'handed-off' })
       const initialEpoch = currentRunEpoch(sessionId)!
       endComputerUseTurn(sessionId)
-      expect(stateForTest(sessionId)?.phase).toBe('handed_off')
+      beginComputerUseTurn(sessionId, owner)
+      expect(stateForTest(sessionId)).toMatchObject({ runEpoch: initialEpoch, phase: 'handed_off' })
+      await expect(request({ action: 'list' })).resolves.toMatchObject({ ok: false, error: 'handed-off' })
       await expect(continueComputerUse(sessionId, other, initialEpoch)).resolves.toMatchObject({ ok: false, error: 'owner-mismatch' })
       await expect(continueComputerUse(sessionId, owner, initialEpoch + 1)).resolves.toMatchObject({ ok: false, error: 'stale-handoff' })
       expect(mocks.sendMessage).not.toHaveBeenCalled()
       await expect(continueComputerUse(sessionId, owner, initialEpoch)).resolves.toEqual({ ok: true })
-      expect(mocks.sendMessage).toHaveBeenCalledWith(sessionId, '继续', undefined, undefined, owner)
+      expect(mocks.sendMessage).toHaveBeenCalledWith(sessionId, '继续', undefined, undefined, owner, initialEpoch)
       expect(currentRunEpoch(sessionId)).toBe(initialEpoch + 1)
       await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: true })
       endComputerUseTurn(sessionId)
@@ -402,6 +407,7 @@ describe('computer use run binding and handoff', () => {
       mocks.sendMessage.mockReturnValueOnce(false)
       await expect(continueComputerUse(sessionId, owner, currentRunEpoch(sessionId)!)).resolves.toMatchObject({ ok: false, error: 'send-failed' })
       expect(stateForTest(sessionId)?.phase).toBe('handed_off')
+      endComputerUseTurn(sessionId, 'stopped')
       beginComputerUseTurn(sessionId, owner)
       await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: false, error: 'confirmation-required' })
       expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
@@ -417,6 +423,74 @@ describe('computer use run binding and handoff', () => {
       await expect(request({ action: 'type', ...await inspect(), text: '100', confirmed: true }))
         .resolves.toMatchObject({ ok: false, error: 'confirmation-required', hint: expect.stringContaining('Daily budget') })
       expect(mocks.driverCall.mock.calls.some(([name]) => name === 'type_text')).toBe(false)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it.each([
+    { original: ['North', 'South'], updated: ['South', 'North'], forwarded: true },
+    { original: ['North', 'South'], updated: ['South', 'West'], forwarded: false },
+    { original: ['North', 'North'], updated: ['North', 'South'], forwarded: false },
+    { original: ['North', 'South'], updated: ['North', 'North'], forwarded: false }
+  ])('resolves a Chrome row target after a table changes (forwarded: $forwarded, original: $original, updated: $updated)', async ({ original, updated, forwarded }) => {
+    const sessionId = 'computer-use-chrome-row'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    try {
+      const table = (names: string[], snapshotId: string, revision: number) => ({
+        ...state, snapshot_id: snapshotId, ui_tree_revision: revision,
+        elements: [state.elements[0], ...names.flatMap((name, index) => {
+          const row = 8 + index * 3
+          return [
+            { role: 'AXRow', label: name, element_index: row, in_web_content: true },
+            { role: 'AXGroup', label: 'Row actions', element_index: row + 1, parent_index: row, in_web_content: true },
+            { role: 'AXButton', label: 'Edit', actions: ['AXPress'], element_index: row + 2, parent_index: row + 1,
+              element_token: `${snapshotId}:${row + 2}`, in_web_content: true }
+          ]
+        })]
+      })
+      show(table(original, 's00000011', 8))
+      const target = await inspect()
+      show(table(updated, 's00000012', 10))
+      const result = await request({ action: 'click', ...target, ref: 1 })
+      if (forwarded) {
+        expect(result).toMatchObject({ ok: true })
+        expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+          expect.objectContaining({ element_token: 's00000012:13', ui_tree_revision: 10 }), expect.any(AbortSignal))
+      } else {
+        expect(result).toMatchObject({ ok: false, error: 'snapshot-stale', hint: expect.stringContaining('重新查看') })
+        expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+      }
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('rejects a Chrome focus change and sends stable typing to the last observed control', async () => {
+    const sessionId = 'computer-use-chrome-focus-change'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    try {
+      const page = (snapshotId: string, searchIndex: number, focusedIndex: number) => ({
+        ...state, snapshot_id: snapshotId,
+        focused_element: `[${focusedIndex}] AXTextField "Focused field"`,
+        elements: [state.elements[0],
+          { role: 'AXSearchField', label: 'Search', element_index: searchIndex, element_token: `${snapshotId}:${searchIndex}`, in_web_content: true },
+          { role: 'AXTextField', label: 'Report name', element_index: 9, element_token: `${snapshotId}:9`, in_web_content: true }]
+      })
+      const first = page('s00000011', 8, 8)
+      show(first)
+      const target = await inspect()
+      mocks.driverCall.mockResolvedValueOnce({ structuredContent: first })
+        .mockResolvedValueOnce({ structuredContent: page('s00000012', 8, 9) })
+      await expect(request({ action: 'type', ...target, text: 'Example' })).resolves
+        .toMatchObject({ ok: false, error: 'snapshot-stale', hint: expect.stringContaining('输入框') })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'type_text')).toBe(false)
+
+      mocks.driverCall.mockResolvedValueOnce({ structuredContent: first })
+        .mockResolvedValueOnce({ structuredContent: page('s00000013', 11, 11) })
+      await expect(request({ action: 'type', ...target, text: 'Example' })).resolves.toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('type_text',
+        expect.objectContaining({ element_token: 's00000013:11', text: 'Example' }), expect.any(AbortSignal))
     } finally {
       revokeComputerUseSession(sessionId)
     }
@@ -479,6 +553,59 @@ describe('computer use run binding and handoff', () => {
       expect(stateForTest(sessionId)?.phase).toBe('handed_off')
       endComputerUseTurn(sessionId, 'stopped')
       expect(stateForTest(sessionId)?.phase).toBe('stopped')
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('retires an idle handoff and its recovery state when the session closes', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-closed-handoff'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    const owner = { isDestroyed: () => false, send: vi.fn() } as unknown as WebContents
+    beginComputerUseTurn(sessionId, owner)
+    try {
+      await expect(boundRequest(endpoint, sessionId, { action: 'request-user' })).resolves.toMatchObject({ status: 'needs_user' })
+      endComputerUseTurn(sessionId)
+      const epoch = currentRunEpoch(sessionId)!
+      revokeComputerUseSession(sessionId)
+      expect(owner.send).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ phase: 'stopped' }))
+      expect(stateForTest(sessionId)).toBeNull()
+      await expect(continueComputerUse(sessionId, owner, epoch)).resolves.toMatchObject({ ok: false, error: 'not-handed-off' })
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('uses verified Windows window enumeration without macOS permission flags', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-windows-window-check'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    const owner = { isDestroyed: () => false } as WebContents
+    beginComputerUseTurn(sessionId, owner)
+    try {
+      mocks.getStatus.mockReturnValue({
+        readiness: 'observation-ready', windowsProbe: { driverResponding: true, windowEnumeration: 'verified' }
+      })
+      mocks.driverCall.mockResolvedValue({ structuredContent: { windows: [
+        { pid: 4321, window_id: 21, app_name: 'Fixture', title: 'Fixture window' }
+      ] } })
+      await expect(boundRequest(endpoint, sessionId, { action: 'list' })).resolves.toMatchObject({
+        ok: true, windows: [{ appName: 'Fixture', title: 'Fixture window' }]
+      })
+      expect(mocks.verifyStatus).not.toHaveBeenCalled()
+
+      const unavailable = {
+        readiness: 'driver-unavailable', windowsProbe: { driverResponding: true, windowEnumeration: 'failed' }
+      }
+      mocks.getStatus.mockReturnValue(unavailable)
+      mocks.verifyStatus.mockResolvedValue(unavailable)
+      mocks.driverCall.mockClear()
+      await expect(boundRequest(endpoint, sessionId, { action: 'list' })).resolves.toMatchObject({
+        ok: false, error: 'driver-unavailable', hint: expect.stringContaining('重新检测')
+      })
+      expect(mocks.driverCall).not.toHaveBeenCalled()
     } finally {
       revokeComputerUseSession(sessionId)
     }
@@ -588,7 +715,6 @@ it('operates verified Chrome controls during a local turn without an explicit br
       pageState.elements[0], { ...pageState.elements[1], element_token: 's00000003:8' }
     ] }
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: pageState })
-      .mockResolvedValueOnce({ structuredContent: { ...verified, snapshot_id: 's00000002' } })
       .mockResolvedValueOnce({ structuredContent: latestPageState })
       .mockResolvedValueOnce({ structuredContent: { ok: true } })
     await expect(request({ action: 'click', windowId, snapshotId: page.snapshotId, ref: 1 })).resolves.toMatchObject({ ok: true })
@@ -608,7 +734,6 @@ it('operates verified Chrome controls during a local turn without an explicit br
     // A download popup is a menu; soft unconfirmed means dispatched, not failed.
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage })
       .mockResolvedValueOnce({ structuredContent: protectedPage })
-      .mockResolvedValueOnce({ structuredContent: protectedPage })
       .mockResolvedValueOnce({ structuredContent: { ok: false, error: 'action-unconfirmed' } })
     await expect(request({ action: 'click', windowId, snapshotId: openPage.snapshotId, ref: downloadRef }))
       .resolves.toMatchObject({ ok: true, status: 'dispatched', outcome: 'outcome_unknown' })
@@ -618,7 +743,6 @@ it('operates verified Chrome controls during a local turn without an explicit br
     const pauseRef = again.controls.find((control: { label: string }) => control.label === '暂停广告').ref
     const beforeWrite = mocks.driverCall.mock.calls.length
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage })
-      .mockResolvedValueOnce({ structuredContent: protectedPage })
       .mockResolvedValueOnce({ structuredContent: protectedPage })
     await expect(request({ action: 'click', windowId, snapshotId: again.snapshotId, ref: pauseRef }))
       .resolves.toMatchObject({ ok: false, status: 'needs_user', error: 'confirmation-required' })

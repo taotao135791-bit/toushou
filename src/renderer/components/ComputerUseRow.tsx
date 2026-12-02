@@ -9,9 +9,10 @@ import { useT } from '../i18n'
  * the composer (not per transcript turn), so a long run has exactly one
  * authoritative indicator and stale runs cannot leave duplicates behind.
  */
-export default function ComputerUseRow({ sessionId }: { sessionId: string | null }) {
+export default function ComputerUseRow({ sessionId, onStop }: { sessionId: string | null; onStop: () => void }) {
   const t = useT()
   const state = useAppStore((s) => (sessionId ? s.computerUseStates[sessionId] : undefined))
+  const busy = useAppStore(s => Boolean(sessionId && s.busy[sessionId]))
   const setWorkspacePanel = useAppStore((s) => s.setWorkspacePanel)
   const [continuing, setContinuing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -56,7 +57,7 @@ export default function ComputerUseRow({ sessionId }: { sessionId: string | null
 
   const stop = () => {
     setNotice(null)
-    void window.electronAPI.abortSession(sessionId)
+    onStop()
   }
 
   const continueRun = async () => {
@@ -111,7 +112,8 @@ export default function ComputerUseRow({ sessionId }: { sessionId: string | null
           <button
             type="button"
             onClick={() => void continueRun()}
-            disabled={continuing}
+            disabled={continuing || busy}
+            title={busy ? t('computerUse.action.continueBusy') : undefined}
             className="focus-ring flex shrink-0 items-center gap-1 rounded-md bg-cream px-2.5 py-1 font-medium text-ink-950 transition hover:opacity-90 disabled:opacity-50"
           >
             {continuing ? <Loader2 size={11} className="animate-spin" aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}

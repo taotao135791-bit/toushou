@@ -27,7 +27,7 @@ Main 把三件事分开保存：
 - 每个电脑/浏览器工具请求都必须携带运行时的 `toolCallId`。Main 维护 `toolCallId → 运行 epoch` 账本；HTTP 到达可以先于 `tool_execution_start` 事件，宿主最多等待 3 秒做有界匹配，超时即拒绝（`call-unbound`），不猜测归属。浏览器桥在本机存在运行 epoch 时同样强制；没有本机运行的旧任务会话保持原行为。
 - 旧运行的工具调用在终态时被清除；迟到请求不能借用下一次运行（`run-ended`）。
 - 停止先撤销 Main 输入权、取消未下发的动作，再通知 OMP abort。已下发但无法确认的结果记为未知，恢复时先观察，不自动重放。
-- 接管（`computer_request_user`）：撤销自动输入、暂停预览采集，保留目标与进度；用户在对话内点「继续」后，Main 以新的运行 epoch 发送一条「继续」消息，Agent 先重新观察实际页面再操作。接管期间浏览器/电脑桥接都拒绝自动输入。
+- 接管（`computer_request_user`）会暂停自动输入和预览，并保留目标与进度。追加消息留在队列中，已经开始的后续轮也不能解除接管。「继续」开启新运行，Agent 先重新观察目标。停止保留队列供手动恢复，会话关闭会清除接管与预览。
 
 ## 3. 观察与动作
 
@@ -49,6 +49,7 @@ Main 把三件事分开保存：
 - 坐标点击统一到本次截图：inspect 返回 `imageWidth/imageHeight`、`windowWidth/windowHeight` 和 controls 的 `context`（面板/分组）。有 `ref` 时必须优先 `ref`；列表/复选框行/滚动容器不要用坐标；点复选框/可点控件本身，不点行文字；同名「关闭」看 context 所属面板。报告编辑器可用坐标，但窗口漂移/面板滚动后 `ui_tree_revision` 变化会返回 `snapshot-stale`，需要重新 inspect。
 - `action-unconfirmed` 软失败返回已发送/结果未确认（`dispatched` / `outcome_unknown`），Agent 先查看当前截图核对，不把它当硬失败重复点击。
 - Chrome 页面校验不再要求“整页无变化”：每次查看用两次完整读取核对窗口身份与提交页面路径，再在动作前复读一次确认；动态计数器、页面标题和查询参数变化不会让页面永久无法操作，真实导航与窗口替换仍会被拒绝。窗口列表使用 Chrome 的真实页面标题并跳过无标题空白窗口，避免把后台空白窗口当成目标。部分 Chrome 版本不暴露标签栏，`chrome-tabs-unavailable` 会明确提示改用当前窗口或 `computer_open_chrome`。
+- Chrome 的控件编号只在对应观察中有效。动作前按控件及其祖先身份匹配原对象，存在歧义时要求重新观察。省略控件编号输入时，两次观察的焦点须指向同一网页字段，再用最新字段令牌输入。
 - 桌面截图坐标属于**模型实际收到的那张图**；元素引用与坐标帧都绑定到同一快照/运行。动作前重新核对窗口身份，旧帧一律 `snapshot-stale`。
 - 每步结果至少区分 observed / dispatched / verified / outcome_unknown / needs_user / failed；`ok:true` 仅表示已下发，业务结果必须由后续观察核对。
 
@@ -79,17 +80,18 @@ Main 把三件事分开保存：
 
 - 初次安装失败后修复成功：`installComputerUse` 会幂等重建 bridge；「插件 → 电脑控制」的状态查询也会补齐。已打开的会话无法动态注册新工具，需要新建会话继续（如实提示）。
 - 同版本 helper 损坏（driver-unavailable）也提供「重新安装组件」；权限 probe 失败保留错误详情，不缓存成两个 `false`。
+- Windows 检测驱动是否响应，并验证窗口枚举接口。插件页将截图标记为未验证，实际任务根据捕获结果报告可用性。macOS 的辅助功能和屏幕录制授权入口只在 macOS 展示。
 - 驱动缺失或未授权只影响原生桌面能力，内置浏览器（`browser_*`）继续可用。
 
 ## 6. 已验证与未验证
 
 本候选的验证基线：
 
-- `pnpm typecheck`、`pnpm build` 通过；`pnpm test`：346 个测试文件全部通过（3360 项通过、2 项跳过），含真实 Electron 面板的 `browserUse.e2e`；`pnpm test:omp`：30 项通过。
-- 单元测试覆盖：运行身份/迟到请求、epoch 跨轮单调、停止/接管输入闸门、接管后停止清理、静态 observations 与密码过滤、Chrome 动态页稳定性、预览光标映射与换绑代际丢弃、截图捕获句柄与坐标点击。
+- 类型检查和生产构建通过。全量测试 348 个文件通过（3384 项通过、2 项跳过），包含 Electron 的内置浏览器和对话接管回归。OMP 19.3.0 兼容测试 30 项通过。全量之后新增的 Windows 桥接用例也已通过。
+- 回归覆盖 Chrome 同名控件重排和焦点变化、接管期间的消息排队、重新读取状态后的停止、会话关闭、停止后丢弃在途预览、窗口关闭后保留最后一帧及提示。Windows 驱动响应、窗口枚举与插件卡片使用模拟数据验证。
 - 真实 Cua Driver 0.67.0（本机）：`check_permissions`（`probe_direct_capture:false`）返回 embedded 身份；`display_only` 预览返回 JPEG 且无 capture/snapshot id。本机辅助功能权限为拒绝、屏幕录制已授予，因此桌面输入路径的“授权后完整闭环”仍需在已授权环境补验。
 - 环境注意：`browserUse.e2e` 的截图步骤依赖已解锁的 macOS 会话；锁屏时 Electron 返回 `Current display surface not available for capture`（系统限制，非改动引入），解锁后重跑即可通过。
-- 未执行：真实模型、真实广告账户、真实付费 provider 调用；桌面输入与内置浏览器输入的完整界面验收需在未锁屏的 Electron 运行环境中补验。
+- 本轮使用合成本地页面和窗口数据。外部 Chrome 原生驱动、Windows 桌面抓屏与输入、真实广告账户和付费模型仍需在对应环境补验。
 
 补验步骤：
 

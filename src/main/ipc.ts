@@ -416,6 +416,9 @@ function sanitizeWidgetFileRead(request: unknown): { boardId: string; widgetId: 
 
 const MAX_READ_FILE_BYTES = 2 * 1024 * 1024
 function broadcastSessionEvent(event: SessionEvent): void {
+  // Publish the final computer-control state before the renderer retires the
+  // conversation. No recovered frame or handoff should follow its closure.
+  if (event.type === 'closed') revokeComputerUseSession(event.sessionId)
   const wins = BrowserWindow.getAllWindows()
   for (const win of wins) {
     if (!win.isDestroyed()) {
@@ -429,7 +432,6 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeSessionTopicBridge(event.sessionId)
     nameSessionDurally.forget(event.sessionId)
     revokeBrowserUseSession(event.sessionId)
-    revokeComputerUseSession(event.sessionId)
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
@@ -2816,8 +2818,9 @@ export function registerIpc() {
     return continueComputerUse(sessionId, event.sender, runEpoch)
   })
   ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATE, (event, sessionId: unknown) => {
-    if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) return null
-    return peekComputerUseState(sessionId)
+    if (typeof sessionId !== 'string' || !sessionId ||
+        !event.senderFrame || event.senderFrame.parent || !BrowserWindow.fromWebContents(event.sender)) return null
+    return peekComputerUseState(sessionId, event.sender)
   })
   ipcMain.on(IPC_CHANNELS.COMPUTER_USE_PREVIEW_ACTIVE, (event, visible: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return

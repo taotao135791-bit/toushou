@@ -27,6 +27,7 @@ export default function ComputerUsePanel() {
   const t = useT()
   const sessionId = useAppStore((s) => s.currentSessionId)
   const state = useAppStore((s) => (s.currentSessionId ? s.computerUseStates[s.currentSessionId] : undefined))
+  const busy = useAppStore(s => Boolean(sessionId && s.busy[sessionId]))
   const setWorkspacePanel = useAppStore((s) => s.setWorkspacePanel)
   const [continuing, setContinuing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -64,7 +65,11 @@ export default function ComputerUsePanel() {
 
   const stop = () => {
     setNotice(null)
-    void window.electronAPI.abortSession(sessionId)
+    useAppStore.getState().pauseQueuedMessages(sessionId, 'stopped')
+    void window.electronAPI.abortSession(sessionId).catch(() => {
+      const current = useAppStore.getState().computerUseStates[sessionId]
+      if (current?.runEpoch === state.runEpoch && current.phase === state.phase) setNotice(t('chat.stopFailed'))
+    })
   }
 
   const continueRun = async () => {
@@ -124,7 +129,8 @@ export default function ComputerUsePanel() {
             <button
               type="button"
               onClick={() => void continueRun()}
-              disabled={continuing}
+              disabled={continuing || busy}
+              title={busy ? t('computerUse.action.continueBusy') : undefined}
               className="focus-ring flex items-center gap-1.5 rounded-md bg-cream px-3 py-1.5 text-[12px] font-medium text-ink-950 transition hover:opacity-90 disabled:opacity-50"
             >
               {continuing ? <Loader2 size={11} className="animate-spin" aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}

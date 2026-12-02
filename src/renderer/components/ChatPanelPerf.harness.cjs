@@ -668,7 +668,34 @@ app.whenReady().then(async () => {
     await js("window.chatPerfFixture.updateEstimatedTurn('idle')")
     await waitFor(`!${runningProgress}`)
     const taskProgress = { headerClean, anchored, neverReversed, paused }
-    console.log('E2E_RESULT ' + JSON.stringify({ idleRecovery, taskProgress, chatMenuWithinViewport, menuHeight: menuPlacement.height, effortInteraction, homeMenusBelow, deepSeekThinking, mediumOnlyThinking, plainThinking, thinkingSelections, background, renamed, status, permission, content, busyError, restoredThinking, activeThinking, interruptedThinking, boardStream: { shortReasoning, longReasoning, collapsedReasoning, processAutoOpened, processManuallyOpened, punctuation, afterPunctuation }, inlineActivity, projectionWork: { noAgent, closedAgent, openAgent, completedElapsed }, defaultRecovery, defaultRecovered, homeTray, trayConnections, plusGroup, expiredAdjust, mentionLabels, pickerAutoFocus, pickerUndo, mentionUndo, composerSwitch }))
+    phase = 'keep computer handoff controls attached to the current run'
+    const handoff = `[...document.querySelectorAll('[role=status]')].find(row => row.textContent.includes('Needs your action'))`
+    const handoffButton = label => `[...((${handoff})?.querySelectorAll('button') ?? [])].find(button => button.textContent.trim() === ${JSON.stringify(label)})`
+    const continueButton = handoffButton('Continue')
+    const stopButton = handoffButton('Stop')
+    const backgroundStayedClosed = await js('window.chatPerfFixture.startComputerUseHandoff(40, true) === null')
+    await js("window.chatPerfFixture.startComputerUseHandoff(41); window.chatPerfFixture.updateEstimatedTurn('working')")
+    await waitFor(`(${continueButton})?.disabled`)
+    const instructionsShown = await js(`(${handoff}).textContent.includes('Complete the synthetic sign-in') &&
+      (${handoff}).textContent.includes('Use the test window and then continue.')`)
+    await js("window.chatPerfFixture.updateEstimatedTurn('idle')")
+    await waitFor(`(${continueButton})?.disabled === false`)
+    await js(`(${continueButton}).click()`)
+    await waitFor(`window.chatPerfFixture.computerUseContinues.length === 1 && !(${handoff})`)
+    await js('window.chatPerfFixture.startComputerUseHandoff(43)')
+    await waitFor(`Boolean(${stopButton})`)
+    await js(`(${stopButton}).click()`)
+    await waitFor(`window.chatPerfFixture.computerUseStops.length === 1 && !(${handoff})`)
+    await js('window.chatPerfFixture.startComputerUseHandoff(44)')
+    await waitFor(`Boolean(${continueButton})`)
+    await js('window.chatPerfFixture.closeComputerUseSession()')
+    await waitFor(`!(${handoff})`)
+    const computerUse = {
+      backgroundStayedClosed, instructionsShown,
+      resumes: await js('window.chatPerfFixture.computerUseContinues'),
+      stops: await js('window.chatPerfFixture.computerUseStops')
+    }
+    console.log('E2E_RESULT ' + JSON.stringify({ idleRecovery, taskProgress, computerUse, chatMenuWithinViewport, menuHeight: menuPlacement.height, effortInteraction, homeMenusBelow, deepSeekThinking, mediumOnlyThinking, plainThinking, thinkingSelections, background, renamed, status, permission, content, busyError, restoredThinking, activeThinking, interruptedThinking, boardStream: { shortReasoning, longReasoning, collapsedReasoning, processAutoOpened, processManuallyOpened, punctuation, afterPunctuation }, inlineActivity, projectionWork: { noAgent, closedAgent, openAgent, completedElapsed }, defaultRecovery, defaultRecovered, homeTray, trayConnections, plusGroup, expiredAdjust, mentionLabels, pickerAutoFocus, pickerUndo, mentionUndo, composerSwitch }))
   } catch (error) { console.log('E2E_RESULT ' + JSON.stringify({ fatal: String(error), phase, dimensions: await dimensions() })); process.exitCode = 1 }
   finally { clearTimeout(deadline); win?.destroy(); app.quit() }
 })

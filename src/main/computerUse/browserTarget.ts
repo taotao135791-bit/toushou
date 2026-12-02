@@ -90,9 +90,11 @@ const pressRoles = new Set([
 ])
 const menuOpenerRoles = new Set(['AXDisclosureTriangle', 'AXMenuButton', 'AXPopUpButton'])
 
-type ChromeControl = {
+export type ChromeControl = {
   ref: number
   token: string
+  /** Main-only identity for resolving the same control in a fresh AX tree. */
+  identity: string
   role: string
   label: string
   canPress: boolean
@@ -127,16 +129,17 @@ function chromeControls(elements: Node[], origin: string): ChromeControl[] {
   const controls: ChromeControl[] = []
   const indexed = new Map<number, Node>()
   for (const row of elements) if (typeof row.element_index === 'number') indexed.set(row.element_index, row)
-  const contextOf = (row: Node): string => {
+  const namedAncestors = (row: Node): Array<{ role: string; label: string }> => {
+    const ancestors: Array<{ role: string; label: string }> = []
     let current = row
-    for (let depth = 0; depth < 4; depth++) {
+    for (let depth = 0; depth < 22; depth++) {
       const parent = typeof current.parent_index === 'number' ? indexed.get(current.parent_index) : undefined
-      if (!parent) break
+      if (!parent || parent.in_web_content === false || parent.role === 'AXWebArea') break
       const label = [parent.label, parent.title, parent.description].map(value => text(value, 120)).find(Boolean)
-      if (label) return label
+      if (label) ancestors.push({ role: text(parent.role, 60), label })
       current = parent
     }
-    return ''
+    return ancestors
   }
   for (const row of elements) {
     const token = row.element_token
@@ -161,11 +164,30 @@ function chromeControls(elements: Node[], origin: string): ChromeControl[] {
     // a context menu. Its default press still performs the button's action.
     const navigation = canPress && ((href !== undefined && 'url' in href && href.url.origin === origin) || menuOpenerRoles.has(role))
     const frame = frameFrom(row)
-    const context = contextOf(row)
-    controls.push({ ref: controls.length + 1, token, role, label, canPress, canType, navigation, ...(context && { context }), ...(frame ? { frame } : {}) })
-    if (controls.length === 120) break
+    const ancestors = namedAncestors(row)
+    const nearest = ancestors[0]?.label
+    const rowLabel = ancestors.find(ancestor => ancestor.role === 'AXRow')?.label
+    const context = rowLabel && nearest && rowLabel !== nearest ? `${rowLabel} · ${nearest}` : nearest
+    const identity = JSON.stringify([role, label, href && 'url' in href ? href.url.href : '', ancestors])
+    controls.push({ ref: controls.length + 1, token, identity, role, label, canPress, canType, navigation, ...(context && { context }), ...(frame ? { frame } : {}) })
   }
   return controls
+}
+
+/** AX indices and tokens identify an element only inside the snapshot that issued them. */
+export function focusedChromeControl(state: Node, controls: ChromeControl[]): ChromeControl | undefined {
+  const index = focusedChromeIndex(state)
+  if (index === undefined) return undefined
+  return controls.find(control => control.canType && control.token === `${state.snapshot_id}:${index}`)
+}
+
+function focusedChromeIndex(state: Node): string | undefined {
+  return typeof state.focused_element === 'string' ? /^\[(\d+)\] /.exec(state.focused_element)?.[1] : undefined
+}
+
+export function uniqueChromeControl(controls: Iterable<ChromeControl>, identity: string): ChromeControl | undefined {
+  const matches = Array.from(controls).filter(control => control.identity === identity)
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 function isEditableContent(row: Node, indexed: Map<number, Node>): boolean {
@@ -223,7 +245,7 @@ export function isStableChromePage(state: Node, verified: Node, addressIndex: nu
   // omnibox not to be the focused/edited control (an address edit is not
   // evidence of the tab's committed URL). Navigation and window replacement
   // are still caught by the fresh re-read + page-key comparison in the caller.
-  const focusedIndex = typeof verified.focused_element === 'string' ? /^\[(\d+)\] /.exec(verified.focused_element)?.[1] : undefined
+  const focusedIndex = focusedChromeIndex(verified)
   return verified.pid === state.pid && verified.window_id === state.window_id &&
     (focusedIndex === undefined || Number(focusedIndex) !== addressIndex)
 }

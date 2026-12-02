@@ -378,7 +378,8 @@ export function sendMessage(
   text: string,
   images?: PromptImage[],
   streamingBehavior?: StreamingBehavior,
-  owner?: WebContents
+  owner?: WebContents,
+  resumeComputerUseEpoch?: number
 ): boolean {
   const entry = sessions.get(sessionId)
   if (!entry || isProjectDeletionInProgress(entry.session.cwd)) return false
@@ -391,7 +392,7 @@ export function sendMessage(
   // Capture accepted user input in Main before yielding to runtime tool calls.
   // Generation constraints cannot be replaced by model-supplied check options.
   registerBoardBuildTurn(sessionId, entry.session.cwd, text)
-  if (startsTurn) beginComputerUseTurn(sessionId, owner)
+  if (startsTurn) beginComputerUseTurn(sessionId, owner, resumeComputerUseEpoch)
   onUserTurn?.(sessionId)
   return true
 }
@@ -490,6 +491,7 @@ export function killSession(sessionId: string): boolean {
 
 export function abortSession(sessionId: string): boolean {
   setMemoryTurnOwner(sessionId)
+  computerUseOwners.delete(sessionId)
   endComputerUseTurn(sessionId, 'stopped')
   const session = sessions.get(sessionId)
   const aborted = session?.abort() ?? false

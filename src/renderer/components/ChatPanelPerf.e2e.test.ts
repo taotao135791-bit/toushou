@@ -30,6 +30,12 @@ describe('ChatPanel background metadata rendering', () => {
       console.info('CHAT_PANEL_PERF ' + JSON.stringify(data))
       expect(data.idleRecovery).toEqual({ keptConversationView: true, errorCleared: true })
       expect(data.taskProgress).toEqual({ headerClean: true, anchored: true, neverReversed: true, paused: true })
+      expect(data.computerUse).toEqual({
+        backgroundStayedClosed: true,
+        instructionsShown: true,
+        resumes: [{ sessionId: 'idle-transcript', runEpoch: 41 }],
+        stops: ['idle-transcript']
+      })
       expect(data.chatMenuWithinViewport).toBe(true)
       expect(data.effortInteraction).toEqual({
         insetMenu: true, themed: true, hiddenAuto: true, blueDrifts: true, peakDrifts: true,

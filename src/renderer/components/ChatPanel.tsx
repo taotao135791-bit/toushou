@@ -76,6 +76,7 @@ export default function ChatPanel() {
     currentSessionId ? Boolean(s.busy[currentSessionId]) : false
   )
 
+  const computerHandedOff = useAppStore(s => Boolean(currentSessionId && s.computerUseStates[currentSessionId]?.phase === 'handed_off'))
   const isCompacting = useAppStore((s) =>
     currentSessionId ? Boolean(s.compacting[currentSessionId]) : false
   )
@@ -219,6 +220,10 @@ export default function ChatPanel() {
         store.setSessionError(sessionId, 'chat.queueWorkspaceChanged')
         return false
       }
+      if (store.computerUseStates[sessionId]?.phase === 'handed_off') {
+        store.enqueueQueuedMessage(sessionId, { id: crypto.randomUUID(), text: trimmed, images })
+        return true
+      }
       if (store.busy[sessionId] || store.queueDispatching[sessionId]) return false
       store.setSessionError(sessionId, null)
       // The user bubble lands immediately; the runtime snapshot below (a
@@ -283,7 +288,7 @@ export default function ChatPanel() {
     const state = useAppStore.getState()
     return retryFailedMessage(sessionId, message, {
       currentSessionId: state.currentSessionId,
-      busy: Boolean(state.busy[sessionId]),
+      busy: Boolean(state.busy[sessionId]) || state.computerUseStates[sessionId]?.phase === 'handed_off',
       enqueue: state.enqueueQueuedMessage,
       send: handleSend,
       createId: () => crypto.randomUUID()
@@ -630,7 +635,7 @@ export default function ChatPanel() {
                 <button
                   type="button"
                   onClick={closedQueue ? recoverQueuedMessages : () => { useAppStore.getState().resumeQueuedMessages(currentSessionId) }}
-                  disabled={isBusy || isStopping || Boolean(queueDispatching) || recoveringQueue}
+                  disabled={isBusy || isStopping || computerHandedOff || Boolean(queueDispatching) || recoveringQueue}
                   className="focus-ring shrink-0 rounded-md border border-line px-2.5 py-1 text-cream transition-colors hover:bg-overlay-strong disabled:opacity-50"
                 >
                   {t(closedQueue ? 'chat.queueRecover' : queuePauseReason === 'unknown' ? 'chat.queueRetryUnknown' : 'chat.queueResume')}
@@ -639,7 +644,7 @@ export default function ChatPanel() {
             </div>
           )}
           {isBusy && currentSessionId && <RunningTurnProgress key={currentSessionId} sessionId={currentSessionId} waiting={Boolean(pendingUi)} stopping={isStopping} compacting={isCompacting} />}
-          <ComputerUseRow sessionId={currentSessionId} />
+          <ComputerUseRow sessionId={currentSessionId} onStop={handleStop} />
           <Composer
             onSend={handleSend}
             onStop={handleStop}
