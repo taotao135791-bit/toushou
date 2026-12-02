@@ -2,13 +2,14 @@ import { isAutoCompactThreshold } from '../shared/compaction'
 import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
-import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { attachmentPathFromReply, isAttachmentReplyKey } from './attachmentMentions'
 import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
 import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
 import { adjustConnection } from './integrations/adjust/adjustConnection'
 import type { MoveConversationResult, ReplyForkTarget } from '../shared/types'
 import { suspendedFacebookBrowserResult } from './legacyFacebookBrowser'
-import { ipcMain, dialog, shell, app, BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import { ipcMain, clipboard, dialog, shell, app, BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import fs from 'node:fs'
 import { canonicalExistingPath } from './canonicalPath'
 import { taskSessionBelongsToWorkspace } from './taskSessionReuse'
@@ -21,6 +22,7 @@ import { siteIconService } from './siteIcon'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { IPC_CHANNELS } from '../shared/constants'
+import { chatAttachment } from '../shared/chatAttachment'
 import { saveReadingSnapshot } from './readingSnapshots'
 import { exportReadingSnapshot } from './readingSnapshotExport'
 import { loadOrCreateHtmlBoard, findHtmlBoardForReading, saveHtmlBoard, exportHtmlBoard, removeHtmlBoardsForBoard, pruneHtmlBoardsForBoard, pruneOrphanedHtmlBoards } from './htmlBoards'
@@ -1868,28 +1870,62 @@ export function registerIpc() {
           readMessages = () => journal ? readSessionFileTranscript(journal, { hydrateImages: false }) : readSessionTranscript(sessionId)
         }
       }
+      let pendingTranscript: ReturnType<typeof readSessionTranscript> | undefined
+      const messages = () => pendingTranscript ??= readMessages()
       const downloads = {
         directory: getWorkspaceSystemPaths().downloads,
-        isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await readMessages(), path, kind)
+        isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await messages(), path, kind)
       }
-      return { workspace, downloads, attachmentSessionScope, readMessages }
+      return { workspace, downloads, attachmentSessionScope, readMessages: messages }
     } catch { return undefined }
   }
-  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean) {
+  function scopedAttachment(
+    context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: unknown, replyKey: unknown
+  ) {
+    const { attachmentSessionScope, downloads, readMessages } = context
+    const file = chatAttachment(target)
+    if (!attachmentSessionScope || !file || !isAttachmentReplyKey(replyKey)) return { downloads, scope: attachmentSessionScope }
+    return {
+      downloads: { ...downloads, replyPath: async () => attachmentPathFromReply(await readMessages(), replyKey, target) },
+      scope: file.target === file.name ? JSON.stringify([attachmentSessionScope, replyKey]) : attachmentSessionScope
+    }
+  }
+  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean, replyKey?: unknown) {
     const context = await attachmentContext(event, grantId, sessionId)
     if (!context) return 'unavailable'
     try {
-      return folder ? await openChatAttachmentFolder(context.workspace.realPath, target, context.downloads)
-        : await handleChatAttachment(context.workspace.realPath, target, action, context.downloads, context.attachmentSessionScope)
+      if (folder) return await openChatAttachmentFolder(context.workspace.realPath, target, context.downloads)
+      const { downloads, scope } = scopedAttachment(context, target, replyKey)
+      return await handleChatAttachment(context.workspace.realPath, target, action, downloads, scope)
     } catch { return 'unavailable' }
   }
-  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT, (event, grantId, target, action, sessionId) =>
-    dispatchAttachment(event, grantId, target, action, sessionId, false))
+  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT, (event, grantId, target, action, sessionId, replyKey) =>
+    dispatchAttachment(event, grantId, target, action, sessionId, false, replyKey))
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, (event, grantId, directory, sessionId) =>
     dispatchAttachment(event, grantId, directory, null, sessionId, true))
+  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_COPY_PATH, async (event, grantId: unknown, target: unknown, sessionId: unknown, replyKey: unknown) => {
+    if (!event.senderFrame || event.senderFrame.parent || !BrowserWindow.fromWebContents(event.sender)) return 'unavailable'
+    const context = await attachmentContext(event, grantId, sessionId)
+    if (!context) return 'unavailable'
+    try {
+      const { downloads, scope } = scopedAttachment(context, target, replyKey)
+      const selected = typeof target === 'string' ? await authorizedSelectedChatMedia(event, context, target) : undefined
+      const resolved = await resolveChatAttachment(context.workspace.realPath, target, downloads, process.platform, scope, selected)
+      if (!resolved) return 'unavailable'
+      clipboard.writeText(resolved)
+      return 'ok'
+    } catch { return 'unavailable' }
+  })
+  async function authorizedSelectedChatMedia(
+    event: IpcMainInvokeEvent, context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: string, selected?: string
+  ) {
+    const source = selected ?? await selectedChatMediaPath(target)
+    if (source && (wasChatMediaJustSelected(target, event.sender.id) ||
+        transcriptReferencesFile((await context.readMessages())?.filter(message => message.role === 'user') ?? null, target))) return source
+  }
   ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_GRANT_DROPPED_FILE, (event, trustedPath: unknown) =>
     rememberChatMediaSelection(trustedPath, event.sender.id))
-  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown, replyKey) => {
     if (typeof target !== 'string' || target.length > 4096 || (mode !== 'thumbnail' && mode !== 'open' && mode !== 'draft')) return null
     try {
       const selected = await selectedChatMediaPath(target)
@@ -1897,9 +1933,9 @@ export function registerIpc() {
       const context = await attachmentContext(event, grantId, sessionId)
       if (!context) return null
       // Optimistic user bubbles appear before the runtime persists the prompt.
-      const userSelected = selected && (wasChatMediaJustSelected(target, event.sender.id) ||
-        transcriptReferencesFile((await context.readMessages())?.filter(message => message.role === 'user') ?? null, target))
-      const source = await resolveChatMediaSource(context.workspace.realPath, target, context.downloads, context.attachmentSessionScope, mode === 'open', userSelected ? selected : undefined)
+      const userSelected = selected && await authorizedSelectedChatMedia(event, context, target, selected)
+      const { downloads, scope } = scopedAttachment(context, target, replyKey)
+      const source = await resolveChatMediaSource(context.workspace.realPath, target, downloads, scope, mode === 'open', userSelected)
       return source ? await inspectChatMedia(source, event.sender) : null
     } catch { return null }
   })

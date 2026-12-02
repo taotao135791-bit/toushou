@@ -82,33 +82,49 @@ export function useTranscriptScroll(sessionId: string | null) {
         if (current) remember(key, current)
       }
     }
+    const scheduleAdjust = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        adjust()
+      })
+    }
     const follow = () => {
       if (pinnedRef.current && !restoringRef.current) {
-        // A ResizeObserver runs before paint. Keep the newest message in place
-        // as its layout changes instead of displaying one frame at the old top.
+        // Keep the latest message at the bottom before the next paint.
         adjust()
-      } else if (!frame) {
-        frame = requestAnimationFrame(() => {
-          frame = 0
-          adjust()
-        })
+      } else if (restoringRef.current) {
+        scheduleAdjust()
       }
     }
-    // A user's wheel/touch/key input takes precedence over any deferred
-    // history restoration or preview-load adjustment.
-    const userInput = () => { restoringRef.current = null; appliedTopRef.current = null }
+    // A user's input takes precedence over deferred history restoration.
+    const userInput = () => {
+      restoringRef.current = null
+      appliedTopRef.current = null
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+    }
     viewport.addEventListener('wheel', userInput, { passive: true })
     viewport.addEventListener('touchstart', userInput, { passive: true })
     viewport.addEventListener('pointerdown', userInput)
     viewport.addEventListener('keydown', userInput)
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(follow) : null
+    // While reading history, native anchoring handles growth. A viewport
+    // resize can suppress it, so restore the saved reading position then.
+    const reanchor = () => {
+      if (pinnedRef.current) follow()
+      else scheduleAdjust()
+    }
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === viewport)) reanchor()
+      else follow()
+    }) : null
     observer?.observe(content)
     observer?.observe(viewport)
-    window.addEventListener('resize', follow)
+    window.addEventListener('resize', reanchor)
     follow()
     return () => {
       observer?.disconnect()
-      window.removeEventListener('resize', follow)
+      window.removeEventListener('resize', reanchor)
       viewport.removeEventListener('wheel', userInput)
       viewport.removeEventListener('touchstart', userInput)
       viewport.removeEventListener('pointerdown', userInput)

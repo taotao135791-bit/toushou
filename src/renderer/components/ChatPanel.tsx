@@ -509,7 +509,10 @@ export default function ChatPanel() {
       )}
 
       <div className="relative min-h-0 flex-1">
-        <div ref={scrollRef} onScroll={handleTranscriptScroll} className="relative h-full overflow-y-auto" style={{ overflowAnchor: 'none' }}>
+        {/* 贴底跟随时关闭原生锚定（由 useTranscriptScroll 的跟随逻辑接管）；
+            阅读历史时交还浏览器：上方图片/卡片加载或折行重排时原生锚定会
+            在绘制前修正 scrollTop，消除上翻时的弹跳。 */}
+        <div ref={scrollRef} onScroll={handleTranscriptScroll} className="relative h-full overflow-y-auto" style={{ overflowAnchor: showJump ? 'auto' : 'none' }}>
         <div ref={contentRef} className="min-h-full">
         {showHero ? (
           <div className="agent-home flex min-h-full flex-col items-center">

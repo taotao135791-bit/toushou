@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, ChevronLeft, ChevronRight, Download, Film, FolderOpen, Image, LoaderCircle, Play, X } from 'lucide-react'
 import { chatAttachment } from '@shared/chatAttachment'
@@ -6,6 +6,7 @@ import type { ChatMediaPreview } from '@shared/chatMedia'
 import type { PromptImage } from '@shared/types'
 import { useT } from '../i18n'
 import { useAppStore } from '../store'
+import { AttachmentReply } from '../lib/attachmentReply'
 
 export type ChatMediaItem = { name: string; kind: 'image' | 'video' } & (
   { target: string; imageUrl?: never } | { target?: never; imageUrl: string }
@@ -24,17 +25,18 @@ export function promptImageItem(image: Pick<PromptImage, 'mimeType' | 'data'>): 
 function useMediaSource(item: ChatMediaItem, enabled: boolean, mode: 'thumbnail' | 'open' | 'draft') {
   const workspaceId = useAppStore(s => s.currentWorkspace?.id ?? null)
   const sessionId = useAppStore(s => s.currentSessionId)
+  const replyKey = useContext(AttachmentReply)
   const target = item.target
-  const sourceKey = JSON.stringify([workspaceId, sessionId, target, mode])
+  const sourceKey = JSON.stringify([workspaceId, sessionId, target, mode, replyKey])
   const [result, setResult] = useState<{ key: string; preview: ChatMediaPreview | null }>()
   useEffect(() => {
     if (!enabled || !target) return
     let active = true
-    void (window.electronAPI.getChatMedia?.(workspaceId, target, sessionId, mode) ?? Promise.resolve(null))
+    void (window.electronAPI.getChatMedia?.(workspaceId, target, sessionId, mode, replyKey) ?? Promise.resolve(null))
       .then(preview => { if (active) setResult({ key: sourceKey, preview }) })
       .catch(() => { if (active) setResult({ key: sourceKey, preview: null }) })
     return () => { active = false }
-  }, [enabled, mode, sessionId, sourceKey, target, workspaceId])
+  }, [enabled, mode, replyKey, sessionId, sourceKey, target, workspaceId])
   if (item.imageUrl) return { preview: { kind: item.kind, thumbnailUrl: item.imageUrl, playbackUrl: item.imageUrl } as ChatMediaPreview, loading: false }
   const current = result?.key === sourceKey ? result : undefined
   return { preview: current?.preview, loading: enabled && !current }
@@ -116,6 +118,7 @@ export function ChatMediaDialog({ items, index, setIndex, onClose, draft = false
   items: ChatMediaItem[]; index: number; setIndex: (index: number) => void; onClose: () => void; draft?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const replyKey = useContext(AttachmentReply)
   const t = useT()
   const item = items[index]
   useEffect(() => {
@@ -127,7 +130,7 @@ export function ChatMediaDialog({ items, index, setIndex, onClose, draft = false
   const adjust = (offset: number) => setIndex(Math.max(0, Math.min(items.length - 1, index + offset)))
   const action = (kind: 'save' | 'open' | 'reveal') => {
     const { currentWorkspace, currentSessionId } = useAppStore.getState()
-    if (item.target && currentWorkspace) void window.electronAPI.chatAttachment(currentWorkspace.id, item.target, kind, currentSessionId).catch(() => {})
+    if (item.target && currentWorkspace) void window.electronAPI.chatAttachment(currentWorkspace.id, item.target, kind, currentSessionId, replyKey).catch(() => {})
   }
   const button = 'focus-ring grid h-8 w-8 place-items-center rounded-lg text-cream-dim hover:bg-overlay disabled:opacity-30'
   return createPortal(<dialog ref={dialog} onCancel={onClose} onClose={onClose} aria-label={t('chat.mediaPreview')}

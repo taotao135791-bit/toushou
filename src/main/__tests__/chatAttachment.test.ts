@@ -7,7 +7,9 @@ const openInFinder = vi.hoisted(() => vi.fn((_cmd, _args, _opts, done) => done(n
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(), execFile: openInFinder }))
 vi.mock('electron', () => ({ shell: { openPath: vi.fn(async () => ''), showItemInFolder: vi.fn() }, dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true })), showSaveDialog: vi.fn() } }))
 import { shell, dialog } from 'electron'
-import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from '../chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from '../chatAttachment'
+import { attachmentPathFromReply } from '../attachmentMentions'
+import type { ChatMessage } from '../../shared/types'
 
 describe('chat attachments', () => {
   it('generates local media previews only for granted or explicitly selected files', async () => {
@@ -157,6 +159,75 @@ describe('chat attachments', () => {
       // 两种策略下，路径不存在都回落到定位框；取消即 cancelled。
       expect(await handleChatAttachment(project, path.join(external, 'moved.csv'), 'reveal', undefined, undefined, 'win32')).toBe('cancelled')
       expect(dialog.showOpenDialog).toHaveBeenCalledTimes(2)
+    } finally { await rm(base, { recursive: true, force: true }) }
+  })
+  it('binds Windows attachment actions to the correct completed reply and confirms a save source outside the workspace', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'ts-mentioned-attachment-'))
+    try {
+      const project = path.join(base, 'project')
+      const roots = [path.join(base, 'old'), path.join(base, 'new')]
+      await Promise.all([project, ...roots].map(dir => mkdir(dir)))
+      const name = '文案库.xlsx'
+      const files = await Promise.all(roots.map(dir => realpath(dir)))
+      const [oldFile, newFile] = files.map(dir => path.join(dir, name))
+      await Promise.all([writeFile(oldFile, 'first report'), writeFile(newFile, 'second report')])
+      const keys = ['a'.repeat(64), 'b'.repeat(64)]
+      const messages = [oldFile, newFile].flatMap((file, i): ChatMessage[] => [
+        { id: 'q' + i, role: 'user', content: '生成第 ' + i + ' 份报告' },
+        { id: 'tool' + i, role: 'assistant', content: '', toolCall: { tool: 'eval', input: { code: "wb.save(r'" + file + "')" }, isError: false } },
+        { id: 'reply' + i, role: 'assistant', content: '[报告](' + name + ')', replyKey: keys[i] }
+      ])
+      const downloadsFor = (replyKey: string) => ({
+        directory: path.join(base, 'Downloads'),
+        isReferenced: async () => false,
+        replyPath: (target: string) => attachmentPathFromReply(messages, replyKey, target)
+      })
+      const first = downloadsFor(keys[0]), second = downloadsFor(keys[1])
+      vi.mocked(dialog.showOpenDialog).mockReset()
+      vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: true, filePaths: [] })
+      vi.mocked(shell.showItemInFolder).mockClear()
+      vi.mocked(shell.openPath).mockClear()
+      expect(await handleChatAttachment(project, name, 'open', first, keys[0], 'win32')).toBe('ok')
+      expect(shell.openPath).toHaveBeenLastCalledWith(oldFile)
+      expect(await handleChatAttachment(project, name, 'reveal', second, keys[1], 'win32')).toBe('ok')
+      expect(shell.showItemInFolder).toHaveBeenLastCalledWith(newFile)
+      expect(await resolveChatAttachment(project, name, first, 'win32', keys[0])).toBe(oldFile)
+      expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+      expect(await handleChatAttachment(project, name, 'reveal', first, keys[0], 'darwin')).toBe('cancelled')
+      expect(await handleChatAttachment(project, 'archive/' + name, 'open', first, keys[0], 'win32')).toBe('cancelled')
+      expect(await handleChatAttachment(project, name, 'reveal', downloadsFor('f'.repeat(64)), undefined, 'win32')).toBe('cancelled')
+
+      const saved = path.join(base, 'saved.xlsx')
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [oldFile] })
+      vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: saved })
+      expect(await handleChatAttachment(project, name, 'save', first, keys[0], 'win32')).toBe('ok')
+      expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(expect.objectContaining({ defaultPath: oldFile }))
+      expect(await readFile(saved, 'utf8')).toBe('first report')
+      expect(await resolveChatAttachment(project, name, first, 'win32', keys[0])).toBe(await realpath(saved))
+      expect(await resolveChatAttachment(project, name, second, 'win32', keys[1])).toBe(newFile)
+    } finally { await rm(base, { recursive: true, force: true }) }
+  })
+
+  it('resolves only authorized copy paths and refuses a workspace directory with a file suffix', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'ts-resolve-attachment-'))
+    try {
+      const project = path.join(base, 'project'), library = path.join(base, 'library')
+      await Promise.all([mkdir(project), mkdir(library)])
+      const outside = path.join(await realpath(library), 'report.xlsx')
+      const inside = path.join(project, 'inside.xlsx')
+      await Promise.all([writeFile(outside, 'synthetic'), writeFile(inside, 'synthetic'), mkdir(path.join(project, 'folder.xlsx'))])
+      const downloads = { directory: path.join(base, 'Downloads'), isReferenced: async () => false }
+      expect(await resolveChatAttachment(project, outside, downloads, 'win32')).toBeUndefined()
+      expect(await resolveChatAttachment(project, inside, downloads, 'win32')).toBe(await realpath(inside))
+      expect(await resolveChatAttachment(project, inside, downloads, 'darwin')).toBe(await realpath(inside))
+      expect(await resolveChatAttachment(project, 'folder.xlsx', downloads, 'darwin')).toBeUndefined()
+      expect(await resolveChatAttachment(project, 'sandbox:/mnt/data/report.pdf', downloads, 'win32')).toBeUndefined()
+      expect(await resolveChatAttachment(project, 'https://example.com/a.xlsx', downloads, 'win32')).toBeUndefined()
+      const key = 'a'.repeat(64)
+      const messages: ChatMessage[] = [{ id: 'reply', role: 'assistant', content: '`' + outside + '`', replyKey: key }]
+      const confirmed = { ...downloads, replyPath: (target: string) => attachmentPathFromReply(messages, key, target) }
+      expect(await resolveChatAttachment(project, outside, confirmed, 'win32')).toBe(outside)
+      expect(await resolveChatAttachment(project, outside, confirmed, 'darwin')).toBeUndefined()
     } finally { await rm(base, { recursive: true, force: true }) }
   })
   it('opens a delivered download only for a matching transcript and download directory', async () => {
