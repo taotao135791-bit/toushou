@@ -8,7 +8,7 @@ vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal
 vi.mock('electron', () => ({ shell: { openPath: vi.fn(async () => ''), showItemInFolder: vi.fn() }, dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true })), showSaveDialog: vi.fn() } }))
 import { shell, dialog } from 'electron'
 import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from '../chatAttachment'
-import { mentionedAttachmentPaths } from '../attachmentMentions'
+import { attachmentPathFromReply } from '../attachmentMentions'
 import type { ChatMessage } from '../../shared/types'
 
 describe('chat attachments', () => {
@@ -161,70 +161,73 @@ describe('chat attachments', () => {
       expect(dialog.showOpenDialog).toHaveBeenCalledTimes(2)
     } finally { await rm(base, { recursive: true, force: true }) }
   })
-  it('resolves a reply that only names the file to the absolute path this conversation used (Windows)', async () => {
+  it('binds Windows attachment actions to the correct completed reply and confirms a save source outside the workspace', async () => {
     const base = await mkdtemp(path.join(os.tmpdir(), 'ts-mentioned-attachment-'))
     try {
-      const project = path.join(base, 'project'), library = path.join(base, 'library')
-      await Promise.all([mkdir(project), mkdir(library, { recursive: true })])
+      const project = path.join(base, 'project')
+      const roots = [path.join(base, 'old'), path.join(base, 'new')]
+      await Promise.all([project, ...roots].map(dir => mkdir(dir)))
       const name = '文案库.xlsx'
-      const file = path.join(library, name)
-      await writeFile(file, 'synthetic fixture')
-      const messages: ChatMessage[] = [
-        { id: 'a', role: 'assistant', content: '写入 `' + name + '` 新 sheet' },
-        { id: 'b', role: 'assistant', content: '', toolCall: { tool: 'eval', input: { code: "wb.save(r'" + file + "')" } } }
-      ]
-      const downloads = {
+      const files = await Promise.all(roots.map(dir => realpath(dir)))
+      const [oldFile, newFile] = files.map(dir => path.join(dir, name))
+      await Promise.all([writeFile(oldFile, 'first report'), writeFile(newFile, 'second report')])
+      const keys = ['a'.repeat(64), 'b'.repeat(64)]
+      const messages = [oldFile, newFile].flatMap((file, i): ChatMessage[] => [
+        { id: 'q' + i, role: 'user', content: '生成第 ' + i + ' 份报告' },
+        { id: 'tool' + i, role: 'assistant', content: '', toolCall: { tool: 'eval', input: { code: "wb.save(r'" + file + "')" }, isError: false } },
+        { id: 'reply' + i, role: 'assistant', content: '[报告](' + name + ')', replyKey: keys[i] }
+      ])
+      const downloadsFor = (replyKey: string) => ({
         directory: path.join(base, 'Downloads'),
         isReferenced: async () => false,
-        mentionedPaths: async (wanted: string) => mentionedAttachmentPaths(messages, wanted)
-      }
+        replyPath: (target: string) => attachmentPathFromReply(messages, replyKey, target)
+      })
+      const first = downloadsFor(keys[0]), second = downloadsFor(keys[1])
       vi.mocked(dialog.showOpenDialog).mockReset()
       vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: true, filePaths: [] })
       vi.mocked(shell.showItemInFolder).mockClear()
       vi.mocked(shell.openPath).mockClear()
-      // Windows 信任模型：工作区下没有这个裸文件名时，用对话实际用过的绝对路径补全。
-      expect(await handleChatAttachment(project, name, 'reveal', downloads, undefined, 'win32')).toBe('ok')
-      expect(shell.showItemInFolder).toHaveBeenCalledWith(await realpath(file))
+      expect(await handleChatAttachment(project, name, 'open', first, keys[0], 'win32')).toBe('ok')
+      expect(shell.openPath).toHaveBeenLastCalledWith(oldFile)
+      expect(await handleChatAttachment(project, name, 'reveal', second, keys[1], 'win32')).toBe('ok')
+      expect(shell.showItemInFolder).toHaveBeenLastCalledWith(newFile)
+      expect(await resolveChatAttachment(project, name, first, 'win32', keys[0])).toBe(oldFile)
       expect(dialog.showOpenDialog).not.toHaveBeenCalled()
-      // 打开同样可用，扩展名校验保留。
-      expect(await handleChatAttachment(project, name, 'open', downloads, undefined, 'win32')).toBe('ok')
-      expect(shell.openPath).toHaveBeenCalledWith(await realpath(file))
-      // macOS 维持原有守卫：裸文件名仍要经选择器确认。
-      expect(await handleChatAttachment(project, name, 'reveal', downloads, undefined, 'darwin')).toBe('cancelled')
-      // 目标本身是绝对路径时不做补全：不存在就照旧回落到选择器。
-      expect(await handleChatAttachment(project, path.join(library, 'moved.xlsx'), 'reveal', downloads, undefined, 'win32')).toBe('cancelled')
-      // 对话没提到这个文件时什么都不变。
-      expect(await handleChatAttachment(project, 'unseen.xlsx', 'reveal', downloads, undefined, 'win32')).toBe('cancelled')
+      expect(await handleChatAttachment(project, name, 'reveal', first, keys[0], 'darwin')).toBe('cancelled')
+      expect(await handleChatAttachment(project, 'archive/' + name, 'open', first, keys[0], 'win32')).toBe('cancelled')
+      expect(await handleChatAttachment(project, name, 'reveal', downloadsFor('f'.repeat(64)), undefined, 'win32')).toBe('cancelled')
+
+      const saved = path.join(base, 'saved.xlsx')
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [oldFile] })
+      vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: saved })
+      expect(await handleChatAttachment(project, name, 'save', first, keys[0], 'win32')).toBe('ok')
+      expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(expect.objectContaining({ defaultPath: oldFile }))
+      expect(await readFile(saved, 'utf8')).toBe('first report')
+      expect(await resolveChatAttachment(project, name, first, 'win32', keys[0])).toBe(await realpath(saved))
+      expect(await resolveChatAttachment(project, name, second, 'win32', keys[1])).toBe(newFile)
     } finally { await rm(base, { recursive: true, force: true }) }
   })
-  it('resolves the real path behind an attachment reference without opening it', async () => {
+
+  it('resolves only authorized copy paths and refuses a workspace directory with a file suffix', async () => {
     const base = await mkdtemp(path.join(os.tmpdir(), 'ts-resolve-attachment-'))
     try {
       const project = path.join(base, 'project'), library = path.join(base, 'library')
-      await Promise.all([mkdir(project), mkdir(library, { recursive: true })])
-      const outside = path.join(library, '文案库.xlsx')
-      const inside = path.join(project, 'inline.xlsx')
-      await Promise.all([writeFile(outside, 'synthetic fixture'), writeFile(inside, 'synthetic fixture')])
-      const messages: ChatMessage[] = [
-        { id: 'b', role: 'assistant', content: '', toolCall: { tool: 'eval', input: { code: "wb.save(r'" + outside + "')" } } }
-      ]
-      const downloads = {
-        directory: path.join(base, 'Downloads'),
-        isReferenced: async () => false,
-        mentionedPaths: async (wanted: string) => mentionedAttachmentPaths(messages, wanted)
-      }
-      // 绝对路径直接命中；裸文件名用对话里用过的路径补全（Windows 信任模型）。
-      expect(await resolveChatAttachment(project, outside, downloads, 'win32')).toBe(await realpath(outside))
-      expect(await resolveChatAttachment(project, '文案库.xlsx', downloads, 'win32')).toBe(await realpath(outside))
-      // 找不到就什么都不返回，不会暴露别的路径。
-      expect(await resolveChatAttachment(project, 'unseen.xlsx', downloads, 'win32')).toBeUndefined()
-      // macOS 维持守卫：工作区外、对话里也没授权的裸文件名不返回路径。
-      expect(await resolveChatAttachment(project, '文案库.xlsx', downloads, 'darwin')).toBeUndefined()
-      // 工作区内的文件两种策略都返回。
+      await Promise.all([mkdir(project), mkdir(library)])
+      const outside = path.join(await realpath(library), 'report.xlsx')
+      const inside = path.join(project, 'inside.xlsx')
+      await Promise.all([writeFile(outside, 'synthetic'), writeFile(inside, 'synthetic'), mkdir(path.join(project, 'folder.xlsx'))])
+      const downloads = { directory: path.join(base, 'Downloads'), isReferenced: async () => false }
+      expect(await resolveChatAttachment(project, outside, downloads, 'win32')).toBeUndefined()
+      expect(await resolveChatAttachment(project, inside, downloads, 'win32')).toBe(await realpath(inside))
       expect(await resolveChatAttachment(project, inside, downloads, 'darwin')).toBe(await realpath(inside))
-      // 沙盒引用没有本地路径可复制。
+      expect(await resolveChatAttachment(project, 'folder.xlsx', downloads, 'darwin')).toBeUndefined()
       expect(await resolveChatAttachment(project, 'sandbox:/mnt/data/report.pdf', downloads, 'win32')).toBeUndefined()
       expect(await resolveChatAttachment(project, 'https://example.com/a.xlsx', downloads, 'win32')).toBeUndefined()
+      const key = 'a'.repeat(64)
+      const messages: ChatMessage[] = [{ id: 'reply', role: 'assistant', content: '`' + outside + '`', replyKey: key }]
+      const confirmed = { ...downloads, replyPath: (target: string) => attachmentPathFromReply(messages, key, target) }
+      expect(await resolveChatAttachment(project, outside, confirmed, 'win32')).toBe(outside)
+      expect(await resolveChatAttachment(project, outside, confirmed, 'darwin')).toBeUndefined()
     } finally { await rm(base, { recursive: true, force: true }) }
   })
   it('opens a delivered download only for a matching transcript and download directory', async () => {

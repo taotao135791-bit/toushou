@@ -47,14 +47,16 @@ it('opens, reveals and saves attachments separately and opens explicit directori
       context: {
         macMenu: '打开附件', windowsMenu: 'Show in File Explorer', windowsDirectoryMenu: 'Open folder in File Explorer',
         macMenuItems: ['打开附件', '在 Finder 中显示', '另存为', '复制路径'],
-        onlyAfterChoice: true, keyboardFocus: true, escaped: true, staleContextIgnored: true, rightClickDefaults: [true, true, true]
+        onlyAfterChoice: true, keyboardFocus: true, escaped: true, staleContextIgnored: true, rightClickDefaults: [true, true, true],
+        copied: 'chat.attachmentPathCopied', copyUnavailable: 'chat.attachmentUnavailable'
       },
       media: { imageOpened: true, imageWrapped: true, videoTile: true, assistantVideoTile: true, overflow: '+1', videoRequested: true, viewerClosed: true },
       calls: [
-        ['w', 'test%20report.pdf', 'open', 's'], ['w', 'test%20report.pdf', 'reveal', 's'], ['w', 'test%20report.pdf', 'save', 's'],
-        ['https://example.org/report.pdf'], ['folder', 'w', '/synthetic/results', 's'], ['folder', 'w', '/synthetic/results', 's'], ['w', 'report.html', 'reveal', 's'],
-        ['w', 'sandbox:/mnt/data/example.pdf', 'reveal', 's'], ['w', 'report.html', 'reveal', 's'],
-        ['w', 'test%20report.pdf', 'open', 's'], ['folder', 'w', '/synthetic/results', 's']
+        ['w', 'test%20report.pdf', 'open', 's', 'a'.repeat(64)], ['w', 'test%20report.pdf', 'reveal', 's', 'a'.repeat(64)], ['w', 'test%20report.pdf', 'save', 's', 'a'.repeat(64)],
+        ['https://example.org/report.pdf'], ['folder', 'w', '/synthetic/results', 's'], ['folder', 'w', '/synthetic/results', 's'], ['w', 'report.html', 'reveal', 's', null],
+        ['w', 'sandbox:/mnt/data/example.pdf', 'reveal', 's', null], ['w', 'report.html', 'reveal', 's', null],
+        ['w', 'test%20report.pdf', 'open', 's', 'a'.repeat(64)], ['copy', 'w', 'test%20report.pdf', 's', 'a'.repeat(64)],
+        ['copy', 'w', 'report.html', 's', null], ['folder', 'w', '/synthetic/results', 's']
       ]
     })
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
@@ -64,6 +66,8 @@ const fixture = `
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { useAppStore } from '../store'
+import { AttachmentReply } from '../lib/attachmentReply'
+import { useNotice } from '../lib/notice'
 import { AttachmentCard, AttachmentFolderCard, AttachmentFolderMention, AttachmentMention, PromptAttachments } from './ChatAttachment'
 import ChatMediaGallery, { chatMediaItem } from './ChatMediaGallery'
 
@@ -73,6 +77,7 @@ const image = { mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCA
 window.electronAPI = {
   platform: 'darwin',
   chatAttachment: async (...args) => { calls.push(args); return args[1].startsWith('sandbox:') ? 'cancelled' : 'ok' },
+  copyChatAttachmentPath: async (...args) => { calls.push(['copy', ...args]); return args[1] === 'report.html' ? 'unavailable' : 'ok' },
   openExternalUrl: async (...args) => { calls.push(args); return { ok: true } },
   openChatAttachmentFolder: async (...args) => { calls.push(['folder', ...args]); return 'unavailable' },
   getChatMedia: async (_workspace, target, _session, mode) => {
@@ -84,8 +89,10 @@ window.electronAPI = {
 }
 useAppStore.setState({ language: 'zh', currentWorkspace: { id: 'w' }, currentSessionId: 's' })
 const root = createRoot(document.getElementById('root'))
+function NoticeProbe() { return <span id="notice">{useNotice()?.key}</span> }
 flushSync(() => root.render(<>
-  <div id="local"><AttachmentCard target="test%20report.pdf" /></div>
+  <NoticeProbe />
+  <div id="local"><AttachmentReply.Provider value={'a'.repeat(64)}><AttachmentCard target="test%20report.pdf" /></AttachmentReply.Provider></div>
   <div id="remote"><AttachmentCard target="https://example.org/report.pdf" /></div>
   <div id="directory"><AttachmentFolderMention target="/synthetic/results" label="输出目录" /></div>
   <div id="directory-card"><AttachmentFolderCard target="/synthetic/results" /></div>
@@ -124,6 +131,15 @@ window.checkActions = async () => {
   const macMenuItems = [...document.querySelectorAll('[role=menuitem]')].map(item => item.textContent)
   const onlyAfterChoice = !localDefault && calls.length === initialCalls
   await click(menuItem())
+  const copyItem = () => [...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent === '复制路径')
+  contextMenu(open)
+  await next()
+  await click(copyItem())
+  const copied = document.querySelector('#notice').textContent
+  contextMenu(buttons('html')[0])
+  await next()
+  await click(copyItem())
+  const copyUnavailable = document.querySelector('#notice').textContent
   const rightClickDefaults = [buttons('remote')[0], document.querySelector('#remote-mention a'), buttons('sandbox')[0]].map(contextMenu)
 
   window.electronAPI.platform = 'win32'
@@ -147,7 +163,7 @@ window.checkActions = async () => {
   flushSync(() => useAppStore.setState({ currentSessionId: 'another-session' }))
   await click(menuItem())
   const staleContextIgnored = calls.length === beforeSessionChange
-  const context = { macMenu, macMenuItems, windowsMenu, windowsDirectoryMenu, onlyAfterChoice, keyboardFocus, escaped, staleContextIgnored, rightClickDefaults }
+  const context = { macMenu, macMenuItems, windowsMenu, windowsDirectoryMenu, onlyAfterChoice, keyboardFocus, escaped, staleContextIgnored, rightClickDefaults, copied, copyUnavailable }
   await click(buttons('user-media')[0])
   const imageOpened = !!document.querySelector('dialog[open] img')
   await click(document.querySelector('dialog button[aria-label="Next attachment"]'))

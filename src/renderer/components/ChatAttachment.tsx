@@ -1,4 +1,4 @@
-import { Fragment, memo, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, type KeyboardEvent, type MouseEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, Download, ExternalLink, FileText, FolderOpen, Image as ImageIcon, Sheet, X } from 'lucide-react'
 import type { PromptImage } from '@shared/types'
@@ -6,6 +6,7 @@ import { chatAttachment, type AttachmentKind } from '@shared/chatAttachment'
 import { useAppStore } from '../store'
 import { fileManagerRevealKey, useT } from '../i18n'
 import { shortcutPlatform } from '../lib/platformShortcut'
+import { AttachmentReply } from '../lib/attachmentReply'
 import { showNotice } from '../lib/notice'
 import MenuPortal from './MenuPortal'
 import ChatMediaGallery, { ChatMediaDialog, chatMediaItem, promptImageItem } from './ChatMediaGallery'
@@ -34,6 +35,7 @@ function folderOpenKey() {
 
 function useAttachment(target: string, folder = false) {
   const file = chatAttachment(target)
+  const replyKey = useContext(AttachmentReply)
   const t = useT()
   const [error, setError] = useState(false)
   const [pending, setPending] = useState(false)
@@ -55,7 +57,7 @@ function useAttachment(target: string, folder = false) {
         if (!workspace) { setError(true); return }
         const result = action === 'open-folder'
           ? await window.electronAPI.openChatAttachmentFolder(workspace.id, target, currentSessionId)
-          : await window.electronAPI.chatAttachment(workspace.id, target, action, currentSessionId)
+          : await window.electronAPI.chatAttachment(workspace.id, target, action, currentSessionId, replyKey)
         setError(result === 'unavailable')
       }
     } catch { setError(true) }
@@ -77,13 +79,10 @@ function useAttachment(target: string, folder = false) {
     },
     'aria-keyshortcuts': 'Shift+F10'
   } : undefined
-  /** Copy the file's real absolute path; fall back to the reference on screen. */
   const copyPath = async (workspaceId: string, sessionId: string | null) => {
-    let resolved: string | null = null
-    try { resolved = await window.electronAPI.chatAttachmentPath(workspaceId, target, sessionId) } catch { resolved = null }
     try {
-      await navigator.clipboard.writeText(resolved ?? target)
-      showNotice('chat.attachmentPathCopied')
+      const result = await window.electronAPI.copyChatAttachmentPath(workspaceId, target, sessionId, replyKey)
+      showNotice(result === 'ok' ? 'chat.attachmentPathCopied' : 'chat.attachmentUnavailable')
     } catch { showNotice('chat.attachmentUnavailable') }
   }
   // 与 ChatGPT 桌面版一致的文件右键菜单：打开、在文件夹中显示、另存为、复制路径。

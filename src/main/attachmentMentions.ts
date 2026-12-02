@@ -1,4 +1,5 @@
 import { chatAttachment } from '../shared/chatAttachment'
+import { replyAttachmentPaths } from '../shared/replyAttachmentPaths'
 import type { ChatMessage } from '../shared/types'
 
 /**
@@ -57,19 +58,14 @@ function argumentStrings(value: unknown, out: string[], depth = 0): void {
   else if (value && typeof value === 'object') for (const item of Object.values(value)) argumentStrings(item, out, depth + 1)
 }
 
-/**
- * Absolute spellings of `name` that this conversation mentioned, oldest first.
- * Callers use the newest one: delivery replies describe the file last.
- */
-export function mentionedAttachmentPaths(messages: ChatMessage[] | null | undefined, name: string): string[] {
-  if (!messages || !name) return []
+function mentionedAttachmentPaths(messages: ChatMessage[], name: string): string[] {
   const suffix = name.toLowerCase()
   const found: string[] = []
   const seen = new Set<string>()
   for (const message of messages) {
     const strings: string[] = []
-    if (typeof message.content === 'string' && message.content) strings.push(message.content)
-    if (message.toolCall?.input !== undefined) argumentStrings(message.toolCall.input, strings)
+    if (message.toolCall?.isError !== false) continue
+    argumentStrings(message.toolCall.input, strings)
     for (const text of strings) {
       const lower = text.toLowerCase()
       if (!lower.includes(suffix)) continue
@@ -90,4 +86,27 @@ export function mentionedAttachmentPaths(messages: ChatMessage[] | null | undefi
     }
   }
   return found
+}
+
+export function isAttachmentReplyKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f\d]{64}$/.test(value)
+}
+
+/** Verify the rendered reference against one completed reply in the authorized journal. */
+export async function attachmentPathFromReply(
+  messages: ChatMessage[] | null | undefined, replyKey: unknown, target: unknown
+): Promise<string | null | undefined> {
+  if (!messages || !isAttachmentReplyKey(replyKey)) return
+  const file = chatAttachment(target)
+  if (!file || file.remote || file.sandbox) return
+  const end = messages.findIndex(message => message.replyKey === replyKey && message.role === 'assistant' && !message.toolCall)
+  if (end < 0 || messages.slice(end + 1).some(message => message.replyKey === replyKey)) return
+  const { files } = await replyAttachmentPaths(messages[end].content)
+  if (!files.has(file.target)) return
+  if (ABSOLUTE.test(file.target) || /^~[\\/]/.test(file.target)) return file.target
+  if (file.target !== file.name) return
+  let start = end
+  while (start > 0 && messages[start - 1].role !== 'user' && !messages[start - 1].replyKey) start--
+  const mentions = mentionedAttachmentPaths(messages.slice(start, end), file.name)
+  return mentions.length === 1 ? mentions[0] : mentions.length > 1 ? null : undefined
 }

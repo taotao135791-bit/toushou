@@ -1,48 +1,59 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../shared/types'
-import { mentionedAttachmentPaths } from '../attachmentMentions'
+import { attachmentPathFromReply } from '../attachmentMentions'
 
-describe('attachment path mentions', () => {
-  const assistant = (content: string, input?: unknown): ChatMessage => ({
-    id: crypto.randomUUID(), role: 'assistant', content, ...(input === undefined ? {} : { toolCall: { tool: 'eval', input } })
+const first = 'a'.repeat(64)
+const second = 'b'.repeat(64)
+const name = '报告.xlsx'
+const reply = (replyKey = first, content = '[报告](' + name + ')'): ChatMessage => ({ id: replyKey, role: 'assistant', content, replyKey })
+const tool = (input: unknown, isError = false): ChatMessage => ({
+  id: crypto.randomUUID(), role: 'assistant', content: '', toolCall: { tool: 'eval', input, isError }
+})
+const user: ChatMessage = { id: 'u', role: 'user', content: '交付本周报告' }
+
+describe('attachment paths from a completed reply', () => {
+  it('uses the originating tool turn when later replies deliver a different file with the same name', async () => {
+    const older = 'D:\\work\\old\\' + name
+    const newer = 'D:/work/new/' + name
+    const messages = [user, tool({ code: "wb.save(r'" + older + "')" }), reply(), user, tool({ command: 'python build.py --out "' + newer + '"' }), reply(second)]
+    await expect(attachmentPathFromReply(messages, first, name)).resolves.toBe(older)
+    await expect(attachmentPathFromReply(messages, second, name)).resolves.toBe(newer)
+    await expect(attachmentPathFromReply(messages, undefined, name)).resolves.toBeUndefined()
+    await expect(attachmentPathFromReply(messages, 'f'.repeat(64), name)).resolves.toBeUndefined()
   })
 
-  it('recovers the absolute path a reply only names by filename from the tool call that wrote it', () => {
+  it('rejects ambiguous paths, including when the first path is mentioned again', async () => {
+    const a = 'C:/work/one/' + name
+    const b = 'C:/work/two/' + name
+    await expect(attachmentPathFromReply([user, tool(a), tool(b), tool(a), reply()], first, name)).resolves.toBeNull()
+    await expect(attachmentPathFromReply([user, tool(a), tool(a), reply()], first, name)).resolves.toBe(a)
+  })
+
+  it('requires the requested reference in the reply and does not rewrite a relative directory', async () => {
+    const preceding = [user, tool('D:/work/' + name)]
+    await expect(attachmentPathFromReply([...preceding, reply(first, '处理完成')], first, name)).resolves.toBeUndefined()
+    await expect(attachmentPathFromReply([...preceding, reply(first, '[报告](archive/' + name + ')')], first, 'archive/' + name)).resolves.toBeUndefined()
+    await expect(attachmentPathFromReply([...preceding, reply(), user, reply()], first, name)).resolves.toBeUndefined()
+    await expect(attachmentPathFromReply([reply(first, '[报告](D:/work/' + name + ')')], first, 'D:/work/' + name)).resolves.toBe('D:/work/' + name)
+  })
+
+  it('rejects failed operations, raw prose, URL and partial filename matches', async () => {
     const messages = [
-      assistant('写入 `报告.xlsx` 新 sheet'),
-      assistant('', { code: "wb.save(r'D:\\工作\\素材\\TTS\\报告.xlsx')" })
+      user,
+      tool('D:/work/' + name, true),
+      { ...user, id: 'text', role: 'assistant' as const, content: 'D:/work/' + name },
+      tool('D:/work/' + name + '.bak'),
+      tool('work/' + name),
+      tool('https://example.com/' + name),
+      tool('a = "D:\\work\\x" + "' + name + '"'),
+      reply()
     ]
-    expect(mentionedAttachmentPaths(messages, '报告.xlsx')).toEqual(['D:\\工作\\素材\\TTS\\报告.xlsx'])
+    await expect(attachmentPathFromReply(messages, first, name)).resolves.toBeUndefined()
+    await expect(attachmentPathFromReply(null, first, name)).resolves.toBeUndefined()
   })
 
-  it('returns every distinct spelling oldest first so callers can prefer the newest', () => {
-    const messages = [
-      assistant('', { command: 'python build.py --out "D:/work/old/报告.xlsx"' }),
-      assistant('', { code: "open('D:\\work\\new\\报告.xlsx')" }),
-      assistant('', { code: "open('D:\\work\\new\\报告.xlsx')" })
-    ]
-    expect(mentionedAttachmentPaths(messages, '报告.xlsx')).toEqual(['D:/work/old/报告.xlsx', 'D:\\work\\new\\报告.xlsx'])
-  })
-
-  it('ignores names that are only part of a longer filename or a relative path', () => {
-    const messages = [
-      assistant('', { code: "open('D:\\work\\报告.xlsx.bak')" }),
-      assistant('', { code: "open('素材\\报告.xlsx')" }),
-      assistant('', { code: "open('D:\\work\\周报.xlsx')" })
-    ]
-    expect(mentionedAttachmentPaths(messages, '报告.xlsx')).toEqual([])
-  })
-
-  it('recovers POSIX absolute paths too (macOS test hosts and WSL-style mentions)', () => {
-    expect(mentionedAttachmentPaths([assistant('', { code: "open('/srv/reports/报告.xlsx')" })], '报告.xlsx')).toEqual(['/srv/reports/报告.xlsx'])
-    expect(mentionedAttachmentPaths([assistant('', { command: 'cat /mnt/d/work/报告.xlsx' })], '报告.xlsx')).toEqual(['/mnt/d/work/报告.xlsx'])
-    // 网址里的斜杠不是根：`https://` 的第二个斜杠必须被跳过。
-    expect(mentionedAttachmentPaths([assistant('', { url: 'https://example.com/报告.xlsx' })], '报告.xlsx')).toEqual([])
-  })
-
-  it('never treats a quote-joined snippet as one path and tolerates missing transcripts', () => {
-    expect(mentionedAttachmentPaths([assistant('', { code: 'a = "D:\\work\\x" + "报告.xlsx"' })], '报告.xlsx')).toEqual([])
-    expect(mentionedAttachmentPaths(null, '报告.xlsx')).toEqual([])
-    expect(mentionedAttachmentPaths([], '')).toEqual([])
+  it('recognizes a POSIX absolute path in completed tool arguments', async () => {
+    const file = '/srv/reports/' + name
+    await expect(attachmentPathFromReply([user, tool({ code: "open('" + file + "')" }), reply()], first, name)).resolves.toBe(file)
   })
 })

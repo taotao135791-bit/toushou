@@ -1,3 +1,5 @@
+import { fromMarkdown } from 'mdast-util-from-markdown'
+
 /**
  * Markdown 列表的自动续写（做法对齐 ChatGPT 桌面端的输入框）：
  * 在列表项末尾换行时自动补下一个标号；空列表项换行则结束列表。
@@ -19,19 +21,31 @@ const TASK = /^([ \t]*)([-*+])([ \t　]+)\[([ xX])\]([ \t　]+)/
 const ORDERED = /^([ \t]*)(\d{1,9})([.)])([ \t　]+)/
 /** `- ` / `* ` / `+ ` */
 const BULLET = /^([ \t]*)([-*+])([ \t　]+)/
-/** ``` / ~~~ fence opener (three or more; an info string may follow). */
-const FENCE = /^[ \t]*(`{3,}|~{3,})/
+const CODE_INDENT = /^(?: {4}| {0,3}\t)/
 
-/** 光标所在的完整行是否位于未闭合的代码围栏内（围栏里的 `1. ` 是代码，不是列表）。 */
-function insideFence(text: string, lineStart: number): boolean {
-  let open: string | null = null
-  for (const line of text.slice(0, lineStart).split('\n')) {
-    const match = FENCE.exec(line)
-    if (!match) continue
-    if (!open) open = match[1]
-    else if (match[1][0] === open[0] && match[1].length >= open.length) open = null
+interface MarkdownNode {
+  type: string
+  position?: ReturnType<typeof fromMarkdown>['position']
+  children?: MarkdownNode[]
+}
+
+function insideCode(source: string, markerOffset: number): boolean {
+  // Reuse the Markdown grammar for fences and list-relative indentation.
+  // If the parser cannot handle a draft, leave Shift+Enter to the textarea.
+  try {
+    let node: MarkdownNode = fromMarkdown(source)
+    for (;;) {
+      const child = node.children?.find(({ position }) =>
+        markerOffset >= (position?.start.offset ?? Infinity) &&
+        markerOffset < (position?.end.offset ?? -Infinity)
+      )
+      if (!child) return false
+      if (child.type === 'code') return true
+      node = child
+    }
+  } catch {
+    return true
   }
-  return open !== null
 }
 
 /**
@@ -41,23 +55,24 @@ function insideFence(text: string, lineStart: number): boolean {
 export function listContinuation(text: string, caret: number): ListContinuation | null {
   if (caret < 0 || caret > text.length) return null
   const lineStart = text.lastIndexOf('\n', caret - 1) + 1
-  if (insideFence(text, lineStart)) return null
   const lineEnd = text.indexOf('\n', caret)
   const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd)
-  const beforeCaret = caret - lineStart
   const task = TASK.exec(line)
-  if (task && task[0].length <= beforeCaret) {
+  const ordered = task ? null : ORDERED.exec(line)
+  const marker = task ?? ordered ?? BULLET.exec(line)
+  if (!marker || marker[0].length > caret - lineStart) return null
+
+  const preceding = text.slice(0, lineStart)
+  if ((CODE_INDENT.test(line) || preceding.includes('```') || preceding.includes('~~~')) &&
+    insideCode(preceding + line, lineStart + marker[1].length)) return null
+
+  let nextMarker = marker[0]
+  if (task) {
     // 续写的任务项一律回到未勾选，避免把上一项的完成状态复制下去。
-    return { lineStart, nextMarker: task[1] + task[2] + task[3] + '[ ]' + task[5], empty: line.slice(task[0].length).trim() === '' }
-  }
-  const ordered = ORDERED.exec(line)
-  if (ordered && ordered[0].length <= beforeCaret) {
+    nextMarker = task[1] + task[2] + task[3] + '[ ]' + task[5]
+  } else if (ordered) {
     const next = Number(ordered[2]) + 1
-    return { lineStart, nextMarker: ordered[1] + next + ordered[3] + ordered[4], empty: line.slice(ordered[0].length).trim() === '' }
+    nextMarker = ordered[1] + next + ordered[3] + ordered[4]
   }
-  const bullet = BULLET.exec(line)
-  if (bullet && bullet[0].length <= beforeCaret) {
-    return { lineStart, nextMarker: bullet[1] + bullet[2] + bullet[3], empty: line.slice(bullet[0].length).trim() === '' }
-  }
-  return null
+  return { lineStart, nextMarker, empty: line.slice(marker[0].length).trim() === '' }
 }

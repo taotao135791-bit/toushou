@@ -41,11 +41,30 @@ describe('list continuation', () => {
     expect(listContinuation(after, after.length)?.nextMarker).toBe('2. ')
   })
 
+  it('requires a matching closing fence without trailing text', () => {
+    for (const partial of ['```text\n```example\n1. literal', '````\n```\n1. literal', '~~~\n```\n1. literal']) {
+      expect(listContinuation(partial, partial.length)).toBeNull()
+    }
+    const closed = '```text\nliteral\n  ````   \n1. list'
+    expect(listContinuation(closed, closed.length)?.nextMarker).toBe('2. ')
+  })
+
+  it('protects indented code while continuing nested lists', () => {
+    for (const code of ['    1. code', ' \t- code', '- outer\n\n      - code', '- outer\n  ~~~\n  - code']) {
+      expect(listContinuation(code, code.length)).toBeNull()
+    }
+    const nested = '- outer\n  - inner\n    1. item'
+    expect(listContinuation(nested, nested.length)?.nextMarker).toBe('    2. ')
+    const afterNestedFence = '- outer\n  ~~~\n  code\n  ~~~\n  - item'
+    expect(listContinuation(afterNestedFence, afterNestedFence.length)?.nextMarker).toBe('  - ')
+  })
+
   it('ignores non-list lines, bare markers without spacing and carets inside the marker', () => {
     expect(listContinuation('普通段落', at('普通段落'))).toBeNull()
     expect(listContinuation('1.没有空格', at('1.没有空格'))).toBeNull()
     expect(listContinuation('---', at('---'))).toBeNull()
     expect(listContinuation('2026. 年度总结', 1)).toBeNull()
+    expect(listContinuation('- [ ] 待办', 3)).toBeNull()
     expect(listContinuation('', 0)).toBeNull()
     expect(listContinuation('abc', 99)).toBeNull()
   })

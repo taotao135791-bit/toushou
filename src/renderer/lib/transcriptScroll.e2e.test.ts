@@ -32,6 +32,7 @@ describe('transcript reading position in Electron', () => {
       expect(Math.abs(data.readingAfterGrowth.anchor - data.reading.anchor)).toBeLessThanOrEqual(2)
       expect(data.second.bottom).toBeLessThanOrEqual(2)
       expect(data.pinnedAfterGrowth.bottom).toBeLessThanOrEqual(2)
+      expect(data.pinnedAfterResize).toBeLessThanOrEqual(2)
       expect(data.restored.bottom).toBeGreaterThan(48)
       expect(Math.abs(data.restored.anchor - data.readingAfterGrowth.anchor)).toBeLessThanOrEqual(2)
       expect(data.afterImmediateScroll.bottom).toBeGreaterThan(48)
