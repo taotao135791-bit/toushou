@@ -72,12 +72,59 @@ function ExternalLink({ href, children, title }: ComponentPropsWithoutRef<'a'>) 
   return <BrowserLink href={href} title={title}>{children}</BrowserLink>
 }
 
+/**
+ * 正文图片的预加载距离（约 1.5 屏）。配合骨架占位，滚到之前图已备好，
+ * 上翻旧对话时不因图片加载完成突然撑开布局而弹跳。
+ */
+const IMAGE_PRELOAD_MARGIN = '1600px'
+
+/**
+ * 最近的纵向滚动容器：对话正文本身就是一个 overflow-y-auto 视口。
+ * IntersectionObserver 用视口做 root 时，祖先的 overflow 裁剪依然生效，
+ * rootMargin 扩张不到被滚动容器裁掉的图片——必须把滚动容器当 root。
+ */
+function scrollParent(element: HTMLElement | null): Element | null {
+  for (let node = element?.parentElement; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY
+    if (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') return node
+  }
+  return null
+}
+
 function MarkdownImage({ src, alt = '', title, replyAttachments }: ComponentPropsWithoutRef<'img'> & { replyAttachments?: boolean }) {
   const inLink = useContext(InMarkdownLink)
   const [failed, setFailed] = useState<string>()
+  // 没有 IntersectionObserver 的环境（服务端/静态渲染的测试）直接渲染图片，
+  // 浏览器里则由观察器按预加载距离决定何时创建 <img>。
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
+  const [loaded, setLoaded] = useState(false)
+  const slotRef = useRef<HTMLSpanElement>(null)
   const t = useT()
+  const file = src ? chatAttachment(src) : null
+  const rendersImage = Boolean(src) && (!file || (file.remote && file.kind === 'photo')) && failed !== src
+  useEffect(() => {
+    setVisible(false)
+    setLoaded(false)
+    setFailed(undefined)
+  }, [src])
+  useEffect(() => {
+    if (!rendersImage || visible) return
+    const element = slotRef.current
+    // No observer (tests, older engines): load immediately rather than never.
+    if (!element || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { root: scrollParent(element), rootMargin: `${IMAGE_PRELOAD_MARGIN} 0px` })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [rendersImage, visible, src])
   if (!src) return <span>{alt}</span>
-  const file = chatAttachment(src)
   // Local files use the host opener. A Markdown image pointing to an MP4
   // (common in imported transcripts) can also be opened through its card.
   if (file && (!file.remote || file.kind !== 'photo' || failed === src)) {
@@ -90,7 +137,23 @@ function MarkdownImage({ src, alt = '', title, replyAttachments }: ComponentProp
       ? <ExternalLink href={src}>{alt || t('browser.openExternal')}</ExternalLink>
       : <span>{alt}</span>
   }
-  const preview = <img src={src} alt={alt} title={title} loading="lazy" onError={() => setFailed(src)} />
+  const preview = <span
+    ref={slotRef}
+    data-image-slot={loaded ? 'loaded' : 'loading'}
+    className="relative block"
+    style={loaded ? undefined : { minHeight: 120 }}
+  >
+    {!loaded && <span aria-hidden="true" className="absolute inset-0 rounded-md bg-overlay motion-safe:animate-pulse" />}
+    {visible && <img
+      src={src}
+      alt={alt}
+      title={title}
+      decoding="async"
+      onLoad={() => setLoaded(true)}
+      onError={() => setFailed(src)}
+      className={`transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+    />}
+  </span>
   return inLink ? preview : <BrowserLink href={src} title={title || alt || t('browser.openExternal')}>{preview}</BrowserLink>
 }
 

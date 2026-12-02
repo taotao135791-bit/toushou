@@ -98,7 +98,11 @@ export default function BoardChatPreview({ sessionId, boardId, widgetId, widgetI
     </div>}
     {widgetIds.length > 1 && <div className="flex gap-1 overflow-x-auto border-t border-line px-3 py-2" role="group" aria-label={zh ? '切换组件预览' : 'Choose component preview'}>{widgetIds.map((id, index) => <button key={id} type="button" aria-pressed={active === id} onClick={() => setSelected(id)} className={`focus-ring min-h-7 shrink-0 rounded-md px-2 text-[12px] transition-colors ${active === id ? 'bg-overlay text-cream' : 'text-cream-dim hover:bg-overlay'}`}>{widgetTitles?.[id] || (zh ? `画面 ${index + 1}` : `View ${index + 1}`)}</button>)}</div>}
     {result?.ok && <p className="px-4 pb-3 text-[12px] text-cream-faint">{result.source === 'file' ? (zh ? '文件静态预览；内容未经快照校验。' : 'Static file preview; content has not been verified against a snapshot.') : (zh ? '已保存的组件预览；日期与来源以看板为准。' : 'Saved component preview; check the board for dates and sources.')}</p>}
-    {!result && <p role="status" className="px-3 pb-3 text-[12px] text-cream-faint">{zh ? '正在读取已保存的组件…' : 'Loading saved component…'}</p>}
+    {/* 加载态用与结果同高的骨架占位：结果到达时高度不变，滚动中的对话不会因卡片撑开而弹跳。 */}
+    {!result && <div role="status" className="px-3 pb-3">
+      <div aria-hidden="true" className="h-[280px] w-full rounded-lg bg-overlay motion-safe:animate-pulse" />
+      <p className="mt-2 text-[12px] text-cream-faint">{zh ? '正在读取已保存的组件…' : 'Loading saved component…'}</p>
+    </div>}
     {result && !result.ok && <p role="status" className="px-3 pb-3 text-[12px] text-cream-faint">{zh ? '此组件暂无对话预览，可打开看板查看。' : 'Preview unavailable. Open the board to view it.'}</p>}
     {result?.ok && <><iframe title={zh ? '已保存的看板预览' : 'Saved board preview'} sandbox="" srcDoc={result.html} className={`block w-full border-0 bg-white ${expanded ? 'h-[560px]' : 'h-[280px]'}`} /><button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} className="focus-ring flex min-h-9 w-full items-center justify-center gap-1.5 border-t border-line text-[12px] text-cream-dim transition-colors hover:bg-overlay">{expanded ? (zh ? '收起画面' : 'Collapse preview') : (zh ? '展开画面' : 'Expand preview')}<ChevronDown size={13} className={expanded ? 'rotate-180' : ''} aria-hidden="true" /></button></>}
   </section>

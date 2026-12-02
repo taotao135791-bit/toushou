@@ -11,6 +11,8 @@ import { FsGuard } from './fsGuard'
 interface AttachmentDownloads {
   directory: string
   isReferenced: (target: string, kind: 'file' | 'folder') => Promise<boolean>
+  /** Absolute paths this conversation used for `name`, oldest first (see attachmentMentions). */
+  mentionedPaths?: (name: string) => Promise<string[]>
 }
 
 /** Only recognize an exact file reference inside the selected transcript. */
@@ -208,6 +210,46 @@ export function trustsExistingAttachmentPath(platform: NodeJS.Platform = process
   return platform === 'win32'
 }
 
+/**
+ * Windows 信任模型的补充：回复里只写了文件名（模型交付时常见）而工作区下
+ * 没有这个文件时，用同一对话实际用过的绝对路径补全——只取最新、且真实存在
+ * 的那一个；目标本身是绝对路径时不做替换，避免把旧路径悄悄指向别的文件。
+ */
+async function resolveMentionedAttachment(
+  file: NonNullable<ReturnType<typeof chatAttachment>>, downloads?: AttachmentDownloads
+): Promise<string | undefined> {
+  if (absoluteAttachmentPath(file.target)) return undefined
+  let mentions: string[] = []
+  try { mentions = (await downloads?.mentionedPaths?.(file.name)) ?? [] } catch { return undefined }
+  for (let index = mentions.length - 1; index >= 0; index--) {
+    const real = await fs.realpath(mentions[index]).catch(() => undefined)
+    const stat = real ? await fs.stat(real).catch(() => undefined) : undefined
+    if (real && stat?.isFile()) return real
+  }
+  return undefined
+}
+
+/**
+ * 只解析、不打开：给"复制路径"之类需要真实绝对路径的操作用。
+ * 遵守与打开一致的策略——Windows 信任模型含"对话里用过的路径"补全，
+ * macOS/Linux 仍要求工作区/Downloads 授权。
+ */
+export async function resolveChatAttachment(
+  workspace: string, raw: unknown, downloads?: AttachmentDownloads, platform: NodeJS.Platform = process.platform
+): Promise<string | undefined> {
+  const file = chatAttachment(raw)
+  if (!file || file.remote || file.sandbox) return undefined
+  try {
+    const candidate = absoluteAttachmentPath(file.target) ?? path.resolve(workspace, file.target)
+    if (trustsExistingAttachmentPath(platform)) {
+      const direct = await fs.realpath(candidate).catch(() => undefined)
+      const stat = direct ? await fs.stat(direct).catch(() => undefined) : undefined
+      return stat?.isFile() ? direct : await resolveMentionedAttachment(file, downloads)
+    }
+    return await grantedSource(workspace, file.target, candidate, downloads)
+  } catch { return undefined }
+}
+
 export async function handleChatAttachment(workspace: string, raw: unknown, action: unknown, downloads?: AttachmentDownloads, sessionScope?: string, platform: NodeJS.Platform = process.platform) {
   const file = chatAttachment(raw)
   if (!file || file.remote || (action !== 'open' && action !== 'save' && action !== 'reveal')) return 'unavailable'
@@ -225,7 +267,7 @@ export async function handleChatAttachment(workspace: string, raw: unknown, acti
      * 目标实际扩展名"，防 report.pdf 实为指向 .exe 的链接这种标签替换
      * （reveal 只开资源管理器，无此风险）。 */
     if (trustsExistingAttachmentPath(platform) && action !== 'save' && !file.sandbox) {
-      const resolved = await fs.realpath(candidate).catch(() => undefined)
+      const resolved = await fs.realpath(candidate).catch(() => undefined) ?? await resolveMentionedAttachment(file, downloads)
       if (resolved) {
         const stat = await fs.stat(resolved).catch(() => undefined)
         if (stat?.isFile() && (reveal || path.extname(resolved).slice(1).toLowerCase() === file.ext)) {

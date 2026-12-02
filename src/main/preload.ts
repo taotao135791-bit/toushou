@@ -546,6 +546,8 @@ export interface ElectronAPI {
   /** Open, save or show a conversation attachment in its system folder. */
   chatAttachment: (workspaceId: string, target: string, action: 'open' | 'save' | 'reveal', sessionId?: string | null) => Promise<'ok' | 'unavailable' | 'cancelled'>
   openChatAttachmentFolder: (workspaceId: string, directory: string, sessionId?: string | null) => Promise<'ok' | 'unavailable'>
+  /** Absolute path behind an attachment reference, or null when it cannot be resolved. */
+  chatAttachmentPath: (workspaceId: string, target: string, sessionId?: string | null) => Promise<string | null>
   getChatMedia: (workspaceId: string | null, target: string, sessionId: string | null, mode: 'thumbnail' | 'open' | 'draft') => Promise<ChatMediaPreview | null>
   convertChatVideo: (playbackUrl: string) => Promise<string | null>
   grantDroppedChatMedia: (file: File) => Promise<void>
@@ -1118,6 +1120,7 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.GIT_FILE_DIFF, grantId, filePath),
   chatAttachment: (workspaceId, target, action, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT, workspaceId, target, action, sessionId),
   openChatAttachmentFolder: (workspaceId, directory, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, workspaceId, directory, sessionId),
+  chatAttachmentPath: (workspaceId, target, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_PATH, workspaceId, target, sessionId),
   getChatMedia: (workspaceId, target, sessionId, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, workspaceId, target, sessionId, mode),
   convertChatVideo: playbackUrl => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_CONVERT, playbackUrl),
   grantDroppedChatMedia: async file => {

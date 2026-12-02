@@ -39,6 +39,7 @@ import {
 import { dispatchSteer, steerFailureKey } from '../lib/steerDispatch'
 import { useT } from '../i18n'
 import { filterSlashItems, groupSlashItems, SlashMenuItem } from '../lib/slashCommands'
+import { listContinuation } from '../lib/listContinuation'
 import { useGitInfo } from '../lib/useGitInfo'
 import { basename } from '../lib/path'
 import { showNotice } from '../lib/notice'
@@ -1086,6 +1087,21 @@ export default memo(function Composer({
         e.preventDefault()
         setMenuDismissed(true)
         return
+      }
+    }
+    if (e.key === 'Enter' && e.shiftKey && !e.nativeEvent.isComposing) {
+      // Markdown 列表自动续写（对齐 ChatGPT 桌面端输入框）：光标在标号之后
+      // 换行时补下一个标号；空列表项再换行则删掉标号结束列表。删除标号后
+      // 该行不再是列表项，换行自然回到纯文本。
+      const el = textareaRef.current
+      if (el && el.selectionStart === el.selectionEnd) {
+        const continuation = listContinuation(el.value, el.selectionStart)
+        if (continuation) {
+          e.preventDefault()
+          if (continuation.empty) replaceRange(continuation.lineStart, el.selectionStart, '\n')
+          else replaceRange(el.selectionStart, el.selectionEnd, '\n' + continuation.nextMarker)
+          return
+        }
       }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

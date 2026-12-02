@@ -1,11 +1,12 @@
 import { Fragment, memo, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Download, FileText, FolderOpen, Image as ImageIcon, Sheet, X } from 'lucide-react'
+import { Copy, Download, ExternalLink, FileText, FolderOpen, Image as ImageIcon, Sheet, X } from 'lucide-react'
 import type { PromptImage } from '@shared/types'
 import { chatAttachment, type AttachmentKind } from '@shared/chatAttachment'
 import { useAppStore } from '../store'
 import { fileManagerRevealKey, useT } from '../i18n'
 import { shortcutPlatform } from '../lib/platformShortcut'
+import { showNotice } from '../lib/notice'
 import MenuPortal from './MenuPortal'
 import ChatMediaGallery, { ChatMediaDialog, chatMediaItem, promptImageItem } from './ChatMediaGallery'
 import audio from '../assets/file-types/audio.svg'
@@ -22,6 +23,9 @@ const icons: Record<AttachmentKind, string> = { audio, docx, pdf, photo, pptx, t
 const mentionIcons: Partial<Record<AttachmentKind, typeof FileText>> = { photo: ImageIcon, xlsx: Sheet }
 
 interface AttachmentProps { target: string; label?: string }
+
+/** One row of the attachment context menu (folder cards have a single action). */
+interface MenuEntry { key: string; label: string; icon: ReactNode; run: () => void }
 
 function folderOpenKey() {
   const platform = shortcutPlatform()
@@ -57,7 +61,7 @@ function useAttachment(target: string, folder = false) {
     } catch { setError(true) }
     finally { inFlight.current = false; setPending(false) }
   }
-  const canReveal = folder || Boolean(file && !file.remote && !file.sandbox)
+  const hasContextMenu = folder || Boolean(file && !file.remote && !file.sandbox)
   const closeMenu = () => setMenu(null)
   const showMenu = (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     const { currentWorkspace, currentSessionId } = useAppStore.getState()
@@ -66,25 +70,68 @@ function useAttachment(target: string, folder = false) {
     menuTrigger.current = event.currentTarget
     setMenu({ target, workspaceId: currentWorkspace.id, sessionId: currentSessionId })
   }
-  const contextProps = canReveal ? {
+  const contextProps = hasContextMenu ? {
     onContextMenu: showMenu,
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event)
     },
     'aria-keyshortcuts': 'Shift+F10'
   } : undefined
-  const contextLabel = menu && t(folder ? folderOpenKey() : fileManagerRevealKey())
-  const contextMenu = menu?.target === target && canReveal && contextLabel &&
+  /** Copy the file's real absolute path; fall back to the reference on screen. */
+  const copyPath = async (workspaceId: string, sessionId: string | null) => {
+    let resolved: string | null = null
+    try { resolved = await window.electronAPI.chatAttachmentPath(workspaceId, target, sessionId) } catch { resolved = null }
+    try {
+      await navigator.clipboard.writeText(resolved ?? target)
+      showNotice('chat.attachmentPathCopied')
+    } catch { showNotice('chat.attachmentUnavailable') }
+  }
+  // 与 ChatGPT 桌面版一致的文件右键菜单：打开、在文件夹中显示、另存为、复制路径。
+  const menuEntries: MenuEntry[] = folder
+    ? [{ key: 'open-folder', label: t(folderOpenKey()), icon: <FolderOpen size={14} aria-hidden="true" />, run: () => { void activate('open-folder') } }]
+    : file && !file.remote && !file.sandbox
+      ? [
+          ...(file.revealOnly ? [] : [{ key: 'open', label: t('chat.attachmentOpen'), icon: <ExternalLink size={14} aria-hidden="true" />, run: () => { void activate('open') } }]),
+          { key: 'reveal', label: t(fileManagerRevealKey()), icon: <FolderOpen size={14} aria-hidden="true" />, run: () => { void activate('reveal') } },
+          { key: 'save', label: t('chat.attachmentSave'), icon: <Download size={14} aria-hidden="true" />, run: () => { void activate('save') } },
+          { key: 'copy-path', label: t('chat.attachmentCopyPath'), icon: <Copy size={14} aria-hidden="true" />, run: () => { if (menu) void copyPath(menu.workspaceId, menu.sessionId) } }
+        ]
+      : []
+  const runMenuAction = (entry: MenuEntry) => {
+    if (!menu) return
+    closeMenu()
+    menuTrigger.current?.focus()
+    const { currentWorkspace, currentSessionId } = useAppStore.getState()
+    if (currentWorkspace?.id !== menu.workspaceId || currentSessionId !== menu.sessionId) return
+    entry.run()
+  }
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      closeMenu()
+      menuTrigger.current?.focus()
+      return
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    if (items.length === 0) return
+    event.preventDefault()
+    const index = items.indexOf(document.activeElement as HTMLButtonElement)
+    const next = event.key === 'Home' ? 0
+      : event.key === 'End' ? items.length - 1
+        : event.key === 'ArrowDown' ? (index + 1 + items.length) % items.length
+          : (index - 1 + items.length) % items.length
+    items[next]?.focus()
+  }
+  const contextMenu = menu?.target === target && menuEntries.length > 0 &&
     <MenuPortal open triggerRef={menuTrigger} onClose={closeMenu} placement="bottom" width={224} initialFocusRef={menuItem}>
-      <div role="menu" aria-label={contextLabel}>
-        <button ref={menuItem} type="button" role="menuitem" className="project-menu-action focus-ring" onKeyDown={event => {
-          if (event.key === 'Tab') { closeMenu(); menuTrigger.current?.focus() }
-        }} onClick={() => {
-          closeMenu()
-          menuTrigger.current?.focus()
-          const { currentWorkspace, currentSessionId } = useAppStore.getState()
-          if (currentWorkspace?.id === menu.workspaceId && currentSessionId === menu.sessionId) void activate(folder ? 'open-folder' : 'reveal')
-        }}><FolderOpen size={14} aria-hidden="true" />{contextLabel}</button>
+      <div role="menu" aria-label={t('chat.attachmentActions')} onKeyDown={onMenuKeyDown}>
+        {menuEntries.map((entry, index) => (
+          <button key={entry.key} ref={index === 0 ? menuItem : undefined} type="button" role="menuitem"
+            className="project-menu-action focus-ring" onClick={() => runMenuAction(entry)}>
+            {entry.icon}{entry.label}
+          </button>
+        ))}
       </div>
     </MenuPortal>
   return { file, t, pending, error, activate, contextProps, contextMenu }

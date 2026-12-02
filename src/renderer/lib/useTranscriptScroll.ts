@@ -83,6 +83,10 @@ export function useTranscriptScroll(sessionId: string | null) {
       }
     }
     const follow = () => {
+      // 阅读历史（未贴底）时不做 JS 纠正：滚动容器此时恢复原生锚定
+      // （overflow-anchor: auto），浏览器会在绘制前把视口钉回原锚点。
+      // 这里再纠正一次与原生锚定互相拉扯，表现出来的就是弹跳。
+      if (!restoringRef.current && !pinnedRef.current) return
       if (pinnedRef.current && !restoringRef.current) {
         // A ResizeObserver runs before paint. Keep the newest message in place
         // as its layout changes instead of displaying one frame at the old top.
@@ -101,19 +105,34 @@ export function useTranscriptScroll(sessionId: string | null) {
     viewport.addEventListener('touchstart', userInput, { passive: true })
     viewport.addEventListener('pointerdown', userInput)
     viewport.addEventListener('keydown', userInput)
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(follow) : null
+    // 阅读历史（未贴底）时内容增长交给原生锚定（overflow-anchor: auto），
+    // 但滚动容器自身的尺寸变化会抑制原生锚定——窗口/面板缩放后仍要按记住的
+    // 阅读位置重新对齐，否则视口会停在旧 scrollTop 上漂移。
+    let resizeFrame = 0
+    const reanchor = () => {
+      if (resizeFrame) return
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0
+        adjust()
+      })
+    }
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === viewport)) reanchor()
+      else follow()
+    }) : null
     observer?.observe(content)
     observer?.observe(viewport)
-    window.addEventListener('resize', follow)
+    window.addEventListener('resize', reanchor)
     follow()
     return () => {
       observer?.disconnect()
-      window.removeEventListener('resize', follow)
+      window.removeEventListener('resize', reanchor)
       viewport.removeEventListener('wheel', userInput)
       viewport.removeEventListener('touchstart', userInput)
       viewport.removeEventListener('pointerdown', userInput)
       viewport.removeEventListener('keydown', userInput)
       if (frame) cancelAnimationFrame(frame)
+      if (resizeFrame) cancelAnimationFrame(resizeFrame)
       if (captureFrameRef.current) cancelAnimationFrame(captureFrameRef.current)
       captureFrameRef.current = 0
     }

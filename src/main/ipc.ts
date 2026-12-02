@@ -2,7 +2,8 @@ import { isAutoCompactThreshold } from '../shared/compaction'
 import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
-import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { mentionedAttachmentPaths } from './attachmentMentions'
 import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
 import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
 import { adjustConnection } from './integrations/adjust/adjustConnection'
@@ -1868,7 +1869,9 @@ export function registerIpc() {
       }
       const downloads = {
         directory: getWorkspaceSystemPaths().downloads,
-        isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await readMessages(), path, kind)
+        isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await readMessages(), path, kind),
+        // Windows 信任模型用：回复只写文件名时，回到本对话工具调用里找绝对路径。
+        mentionedPaths: async (name: string) => mentionedAttachmentPaths(await readMessages(), name)
       }
       return { workspace, downloads, attachmentSessionScope, readMessages }
     } catch { return undefined }
@@ -1885,6 +1888,13 @@ export function registerIpc() {
     dispatchAttachment(event, grantId, target, action, sessionId, false))
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, (event, grantId, directory, sessionId) =>
     dispatchAttachment(event, grantId, directory, null, sessionId, true))
+  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_PATH, async (event, grantId: unknown, target: unknown, sessionId: unknown) => {
+    const context = await attachmentContext(event, grantId, sessionId)
+    if (!context) return null
+    try {
+      return await resolveChatAttachment(context.workspace.realPath, target, context.downloads) ?? null
+    } catch { return null }
+  })
   ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_GRANT_DROPPED_FILE, (event, trustedPath: unknown) =>
     rememberChatMediaSelection(trustedPath, event.sender.id))
   ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown) => {

@@ -45,7 +45,8 @@ it('opens, reveals and saves attachments separately and opens explicit directori
       remoteButtons: 1, htmlActions: ['在文件夹中显示 · report.html', '另存为 · report.html'],
       folderError: '文件夹不可用', directoryCardName: '在 Finder 中打开文件夹 · results', directoryCardPath: '/synthetic/results', cancelledQuietly: true,
       context: {
-        macMenu: '在 Finder 中显示', windowsMenu: 'Show in File Explorer', windowsDirectoryMenu: 'Open folder in File Explorer',
+        macMenu: '打开附件', windowsMenu: 'Show in File Explorer', windowsDirectoryMenu: 'Open folder in File Explorer',
+        macMenuItems: ['打开附件', '在 Finder 中显示', '另存为', '复制路径'],
         onlyAfterChoice: true, keyboardFocus: true, escaped: true, staleContextIgnored: true, rightClickDefaults: [true, true, true]
       },
       media: { imageOpened: true, imageWrapped: true, videoTile: true, assistantVideoTile: true, overflow: '+1', videoRequested: true, viewerClosed: true },
@@ -53,7 +54,7 @@ it('opens, reveals and saves attachments separately and opens explicit directori
         ['w', 'test%20report.pdf', 'open', 's'], ['w', 'test%20report.pdf', 'reveal', 's'], ['w', 'test%20report.pdf', 'save', 's'],
         ['https://example.org/report.pdf'], ['folder', 'w', '/synthetic/results', 's'], ['folder', 'w', '/synthetic/results', 's'], ['w', 'report.html', 'reveal', 's'],
         ['w', 'sandbox:/mnt/data/example.pdf', 'reveal', 's'], ['w', 'report.html', 'reveal', 's'],
-        ['w', 'test%20report.pdf', 'reveal', 's'], ['folder', 'w', '/synthetic/results', 's']
+        ['w', 'test%20report.pdf', 'open', 's'], ['folder', 'w', '/synthetic/results', 's']
       ]
     })
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
@@ -120,6 +121,7 @@ window.checkActions = async () => {
   const localDefault = contextMenu(open)
   await next()
   const macMenu = menuItem()?.textContent
+  const macMenuItems = [...document.querySelectorAll('[role=menuitem]')].map(item => item.textContent)
   const onlyAfterChoice = !localDefault && calls.length === initialCalls
   await click(menuItem())
   const rightClickDefaults = [buttons('remote')[0], document.querySelector('#remote-mention a'), buttons('sandbox')[0]].map(contextMenu)
@@ -145,7 +147,7 @@ window.checkActions = async () => {
   flushSync(() => useAppStore.setState({ currentSessionId: 'another-session' }))
   await click(menuItem())
   const staleContextIgnored = calls.length === beforeSessionChange
-  const context = { macMenu, windowsMenu, windowsDirectoryMenu, onlyAfterChoice, keyboardFocus, escaped, staleContextIgnored, rightClickDefaults }
+  const context = { macMenu, macMenuItems, windowsMenu, windowsDirectoryMenu, onlyAfterChoice, keyboardFocus, escaped, staleContextIgnored, rightClickDefaults }
   await click(buttons('user-media')[0])
   const imageOpened = !!document.querySelector('dialog[open] img')
   await click(document.querySelector('dialog button[aria-label="Next attachment"]'))

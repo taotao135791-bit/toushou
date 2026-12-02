@@ -15,7 +15,8 @@ function Fixture() {
   }
   ;(window as unknown as { scrollFixture: typeof api }).scrollFixture = api
   return <>
-    <div id="viewport" data-session={session} ref={viewportRef} onScroll={onScroll} style={{ width: 420, height: 240, overflowY: 'auto', overflowAnchor: 'none', border: '1px solid #777' }}>
+    {/* 与 ChatPanel 相同：贴底跟随时关闭原生锚定，阅读历史时交还浏览器。 */}
+    <div id="viewport" data-session={session} ref={viewportRef} onScroll={onScroll} style={{ width: 420, height: 240, overflowY: 'auto', overflowAnchor: showJump ? 'auto' : 'none', border: '1px solid #777' }}>
       <div ref={contentRef} style={{ minHeight: '100%' }}>
         <div data-async-preview style={{ height: growth[session] }} />
         {Array.from({ length: session === 'synthetic-long' ? (longLoaded ? 72 : 0) : 18 }, (_, i) => <div key={`${session}-${i}`} data-chat-turn={`${session}-turn-${i}`}>
