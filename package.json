@@ -1,7 +1,7 @@
 {
   "name": "toushou",
-  "version": "3.1.7",
-  "toushouReleaseTarget": "macos",
+  "version": "3.1.8",
+  "toushouReleaseTarget": "windows",
   "description": "桌面原生广告优化师 Agent",
   "author": "投手团队",
   "private": true,
