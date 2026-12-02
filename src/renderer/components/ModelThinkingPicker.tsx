@@ -273,6 +273,9 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   }, [position])
 
   const effortLabel = thinkingFailed ? t('composer.thinkingFailed') : levelLabel(level, t)
+  const effortTint = thinkingFailed
+    ? 'text-red-500'
+    : level === 'max' ? 'text-[#8841e9] dark:text-[#c19aff]' : 'text-cream-faint'
   const shownModel = modelFailed ? t('composer.modelFailed') : modelLabel
   const closePicker = () => { setOpen(false); setModelListOpen(false); setPreview(null) }
 
@@ -295,12 +298,12 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
             if (isCurrent) void loadRuntimeModels()
           }
         }}
-        className="composer-picker focus-ring inline-flex min-w-0 shrink-0 items-center gap-1.5 rounded-full py-1 pl-2 pr-1.5 text-[12px] font-medium text-cream-dim hover:bg-overlay hover:text-cream"
+        className="composer-picker composer-toolbar-trigger focus-ring inline-flex min-w-0 shrink-0 items-center gap-1.5 rounded-full py-1 pl-2 pr-1.5 text-[12px] font-medium text-[#1b1f22] dark:text-cream"
       >
-        <Zap size={13} aria-hidden="true" className={modelFailed ? 'text-red-500' : ''} />
+        <Zap size={13} fill="currentColor" aria-hidden="true" className={modelFailed ? 'text-red-500' : ''} />
         {!compact && <span className="max-w-36 truncate">{shownModel}</span>}
-        <span className={`whitespace-nowrap ${thinkingFailed ? 'text-red-500' : 'text-cream-faint'}`}>{effortLabel}</span>
-        <ChevronUp size={10} aria-hidden="true" className={`composer-picker-chevron shrink-0 transition ${open ? 'rotate-180' : ''}`} />
+        <span data-model-thinking-effort className={`whitespace-nowrap ${effortTint}`}>{effortLabel}</span>
+        <ChevronUp size={10} aria-hidden="true" className={`composer-picker-chevron shrink-0 text-cream-dim transition ${open ? 'rotate-180' : ''}`} />
       </button>
       <MenuPortal open={open} triggerRef={pickerRef} onClose={closePicker} align="end" width={288}>
         <div id="composer-model-thinking-panel">

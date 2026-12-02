@@ -9,13 +9,16 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   initialize: vi.fn(),
   driverCall: vi.fn(),
+  sessionSnapshot: vi.fn(),
+  sendMessage: vi.fn(),
   session: { cwd: '/fixture' }
 }))
 vi.mock('electron', () => ({
   shell: { openExternal: mocks.openExternal },
   systemPreferences: { isTrustedAccessibilityClient: mocks.accessibility, getMediaAccessStatus: mocks.screen }
 }))
-vi.mock('../computerUse/driver', () => ({
+vi.mock('../computerUse/driver', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../computerUse/driver')>(),
   computerUseBinary: () => '/fixture/driver',
   computerUseHelperApp: () => '/fixture/helper.app',
   computerUseHelperArchive: () => '/fixture/helper.zip',
@@ -30,10 +33,13 @@ vi.mock('../computerUse/driver', () => ({
 }))
 vi.mock('../omp', () => ({
   getSession: () => mocks.session,
-  getSessionBridgeAccess: () => ({ cwd: '/fixture', mode: 'full', remoteReadonly: false })
+  getSessionBridgeAccess: () => ({ cwd: '/fixture', mode: 'full', remoteReadonly: false }),
+  getSessionRuntimeSnapshot: mocks.sessionSnapshot,
+  sendMessage: mocks.sendMessage
 }))
+vi.mock('../store', () => ({ getStore: () => 'zh' }))
 
-import { beginComputerUseTurn, computerUseEnv, endComputerUseTurn, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
+import { beginComputerUseTurn, computerUseEnv, continueComputerUse, endComputerUseTurn, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
 import { inspectChromePage, isCampaignDelete, isCampaignManagementPage, isHighRiskField, isStableChromePage, riskCategory, validateChromeUrl } from '../computerUse/browserTarget'
 import { noteAgentToolCall } from '../agentToolCalls'
 import { currentRunEpoch, stateForTest } from '../computerUse/live'
@@ -162,8 +168,7 @@ describe('computer use bridge input', () => {
     expect(parseComputerUseRequest(click)).toEqual(click)
     const normalized = { action: 'click', ...target, nx: 0.9, ny: 0.5 }
     expect(parseComputerUseRequest(normalized)).toEqual(normalized)
-    const confirmed = { action: 'click', ...target, ref: 120, confirmed: true }
-    expect(parseComputerUseRequest(confirmed)).toEqual(confirmed)
+    expect(parseComputerUseRequest({ ...click, confirmed: true })).toEqual(click)
     expect(parseComputerUseRequest({ action: 'click', ...target, nx: 1.2, ny: 0.5 })).toBeNull()
     expect(parseComputerUseRequest({ action: 'inspect', windowId, screenshot: true, path: '/tmp/ignored' }))
       .toEqual({ action: 'inspect', windowId, screenshot: true })
@@ -307,6 +312,265 @@ describe('computer use run binding and handoff', () => {
     Object.defineProperty(process, 'platform', platform)
   })
 
+  async function startChromeFixture(sessionId: string, focusedLabel?: string) {
+    await initComputerUseBridge()
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    const owner = { isDestroyed: () => false } as WebContents
+    const chrome = { pid: 12995, window_id: 80, app_name: 'Google Chrome', title: 'Synthetic campaign fixture' }
+    const state = {
+      ...chrome, snapshot_id: 's00000001', ui_tree_revision: 1, window_title: chrome.title,
+      ...(focusedLabel && { focused_element: `[9] AXTextField "${focusedLabel}"` }),
+      elements: [
+        { role: 'AXTextField', label: 'Address and search bar', value: 'ads.google.com/aw/overview', element_index: 3 },
+        { role: 'AXButton', label: 'Pause campaign', actions: ['AXPress'], element_token: 's00000001:8', in_web_content: true },
+        { role: 'AXButton', label: 'Delete campaign', actions: ['AXPress'], element_token: 's00000001:10', in_web_content: true },
+        ...(focusedLabel ? [{ role: 'AXTextField', label: focusedLabel, element_index: 9, element_token: 's00000001:9', in_web_content: true }] : [])
+      ]
+    }
+    let observedState: Record<string, unknown> = state
+    mocks.driverCall.mockImplementation(async (name, args) => {
+      if (name === 'get_window_state' && args?.include_screenshot) {
+        return { structuredContent: { ...chrome, capture_id: 'capture-1', screenshot_width: 800, screenshot_height: 600 },
+          content: [{ type: 'image', mimeType: 'image/png', data: 'cG5n' }] }
+      }
+      return { structuredContent: name === 'list_windows' ? { windows: [chrome] } : name === 'get_window_state' ? observedState : { ok: true } }
+    })
+    mocks.sessionSnapshot.mockReturnValue({ state: 'idle', pendingWork: false })
+    mocks.sendMessage.mockImplementation((id, _message, _attachments, _options, sender, resumeEpoch) => {
+      beginComputerUseTurn(id, sender, resumeEpoch)
+      return true
+    })
+    beginComputerUseTurn(sessionId, owner)
+    const request = (body: Record<string, unknown>) => boundRequest(endpoint, sessionId, body)
+    const inspect = async () => {
+      const listed = await request({ action: 'list', app: 'Chrome' })
+      expect(listed).toMatchObject({ ok: true, windows: [{ appName: 'Google Chrome' }] })
+      const windowId = listed.windows[0].windowId
+      const observed = await request({ action: 'inspect', windowId })
+      expect(observed).toMatchObject({ ok: true, snapshotId: expect.any(String) })
+      return { windowId, snapshotId: observed.snapshotId }
+    }
+    return { owner, request, inspect, state, show: (next: Record<string, unknown>) => { observedState = next } }
+  }
+
+  it('accepts only the original owner’s Continue after terminal idle and keeps their approval in later runs', async () => {
+    const sessionId = 'computer-use-risk-approved'
+    const { owner, request, inspect } = await startChromeFixture(sessionId)
+    const other = { isDestroyed: () => false } as WebContents
+    try {
+      await expect(request({ action: 'click', ...await inspect(), ref: 1, confirmed: true }))
+        .resolves.toMatchObject({ ok: false, error: 'confirmation-required' })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+      await expect(request({ action: 'request-user', reason: 'Another handoff' }))
+        .resolves.toMatchObject({ ok: false, error: 'handed-off' })
+      const initialEpoch = currentRunEpoch(sessionId)!
+      endComputerUseTurn(sessionId)
+      beginComputerUseTurn(sessionId, owner)
+      expect(stateForTest(sessionId)).toMatchObject({ runEpoch: initialEpoch, phase: 'handed_off' })
+      await expect(request({ action: 'list' })).resolves.toMatchObject({ ok: false, error: 'handed-off' })
+      await expect(continueComputerUse(sessionId, other, initialEpoch)).resolves.toMatchObject({ ok: false, error: 'owner-mismatch' })
+      await expect(continueComputerUse(sessionId, owner, initialEpoch + 1)).resolves.toMatchObject({ ok: false, error: 'stale-handoff' })
+      expect(mocks.sendMessage).not.toHaveBeenCalled()
+      await expect(continueComputerUse(sessionId, owner, initialEpoch)).resolves.toEqual({ ok: true })
+      expect(mocks.sendMessage).toHaveBeenCalledWith(sessionId, '继续', undefined, undefined, owner, initialEpoch)
+      expect(currentRunEpoch(sessionId)).toBe(initialEpoch + 1)
+      await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: true })
+      endComputerUseTurn(sessionId)
+      beginComputerUseTurn(sessionId, owner)
+      await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: true })
+      await expect(request({ action: 'click', ...await inspect(), ref: 2 })).resolves.toMatchObject({ ok: false, error: 'campaign-delete-forbidden' })
+      endComputerUseTurn(sessionId)
+      beginComputerUseTurn(sessionId, other)
+      await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: false, error: 'confirmation-required' })
+      expect(mocks.driverCall.mock.calls.filter(([name]) => name === 'click')).toHaveLength(2)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('keeps an ordinary login handoff distinct from approval for a risky action', async () => {
+    const sessionId = 'computer-use-ordinary-handoff'
+    const { owner, request, inspect } = await startChromeFixture(sessionId)
+    try {
+      await expect(request({ action: 'request-user', reason: 'Finish signing in' })).resolves.toMatchObject({ ok: true, status: 'needs_user' })
+      endComputerUseTurn(sessionId)
+      await expect(continueComputerUse(sessionId, owner, currentRunEpoch(sessionId)!)).resolves.toEqual({ ok: true })
+      await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: false, error: 'confirmation-required' })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('leaves no approval behind when sending Continue fails', async () => {
+    const sessionId = 'computer-use-continue-send-failure'
+    const { owner, request, inspect } = await startChromeFixture(sessionId)
+    try {
+      await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: false, error: 'confirmation-required' })
+      endComputerUseTurn(sessionId)
+      mocks.sendMessage.mockReturnValueOnce(false)
+      await expect(continueComputerUse(sessionId, owner, currentRunEpoch(sessionId)!)).resolves.toMatchObject({ ok: false, error: 'send-failed' })
+      expect(stateForTest(sessionId)?.phase).toBe('handed_off')
+      endComputerUseTurn(sessionId, 'stopped')
+      beginComputerUseTurn(sessionId, owner)
+      await expect(request({ action: 'click', ...await inspect(), ref: 1 })).resolves.toMatchObject({ ok: false, error: 'confirmation-required' })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('protects no-ref typing into a focused Chrome budget field', async () => {
+    const sessionId = 'computer-use-focused-budget'
+    const { request, inspect } = await startChromeFixture(sessionId, 'Daily budget')
+    try {
+      await expect(request({ action: 'type', ...await inspect(), text: '100', confirmed: true }))
+        .resolves.toMatchObject({ ok: false, error: 'confirmation-required', hint: expect.stringContaining('Daily budget') })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'type_text')).toBe(false)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('accepts updated ad filters and rejects the same table in another account', async () => {
+    const sessionId = 'computer-use-chrome-account'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    const report = (account: string, filter: string) => ({
+      ...state, elements: [
+        { ...state.elements[0], value: `ads.google.com/aw/overview?ocid=${account}&filter=${filter}` },
+        { ...state.elements[1], label: 'Report settings' }
+      ]
+    })
+    try {
+      show(report('123', 'all'))
+      const target = await inspect()
+      show(report('456', 'all'))
+      await expect(request({ action: 'click', ...target, ref: 1 })).resolves.toMatchObject({ error: 'snapshot-stale' })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+      show(report('123', 'active'))
+      await expect(request({ action: 'click', ...target, ref: 1 })).resolves.toMatchObject({ ok: true })
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it.each([
+    { original: ['North', 'South'], updated: ['South', 'North'], forwarded: true },
+    { original: ['North', 'South'], updated: ['South', 'West'], forwarded: false },
+    { original: ['North', 'North'], updated: ['North', 'South'], forwarded: false },
+    { original: ['North', 'South'], updated: ['North', 'North'], forwarded: false }
+  ])('resolves a Chrome row target after a table changes (forwarded: $forwarded, original: $original, updated: $updated)', async ({ original, updated, forwarded }) => {
+    const sessionId = 'computer-use-chrome-row'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    try {
+      const table = (names: string[], snapshotId: string, revision: number) => ({
+        ...state, snapshot_id: snapshotId, ui_tree_revision: revision,
+        elements: [state.elements[0], ...names.flatMap((name, index) => {
+          const row = 8 + index * 3
+          return [
+            { role: 'AXRow', label: name, element_index: row, in_web_content: true },
+            { role: 'AXGroup', label: 'Row actions', element_index: row + 1, parent_index: row, in_web_content: true },
+            { role: 'AXButton', label: 'Edit', actions: ['AXPress'], element_index: row + 2, parent_index: row + 1,
+              element_token: `${snapshotId}:${row + 2}`, in_web_content: true }
+          ]
+        })]
+      })
+      show(table(original, 's00000011', 8))
+      const target = await inspect()
+      show(table(updated, 's00000012', 10))
+      const result = await request({ action: 'click', ...target, ref: 1 })
+      if (forwarded) {
+        expect(result).toMatchObject({ ok: true })
+        expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+          expect.objectContaining({ element_token: 's00000012:13', ui_tree_revision: 10 }), expect.any(AbortSignal))
+      } else {
+        expect(result).toMatchObject({ ok: false, error: 'snapshot-stale', hint: expect.stringContaining('重新查看') })
+        expect(mocks.driverCall.mock.calls.some(([name]) => name === 'click')).toBe(false)
+      }
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('uses row names behind repeated Chrome buttons and ignores the AXColumn copy', async () => {
+    const sessionId = 'computer-use-unnamed-ad-rows'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    const root = { role: 'AXWindow', depth: 0, element_index: 0, frame: { x: 500, y: 200, w: 400, h: 300 } }
+    const table = (snapshotId: string, names: string[], metric: string) => ({
+      ...state, snapshot_id: snapshotId, elements: [root, state.elements[0], ...names.flatMap((label, index) => {
+        const row = 10 + index * 8
+        const position = { x: 680, y: 280 + index * 36, w: 40, h: 20 }
+        return [
+          { role: 'AXRow', element_index: row, in_web_content: true },
+          { role: 'AXCell', element_index: row + 1, parent_index: row, in_web_content: true },
+          { role: 'AXStaticText', label: 'Enabled', element_index: row + 2, parent_index: row + 1, in_web_content: true },
+          { role: 'AXLink', label, url: `https://ads.google.com/aw/overview#${label.split(' ')[0]}`, element_index: row + 3, parent_index: row + 1, in_web_content: true },
+          { role: 'AXStaticText', label: metric, element_index: row + 4, parent_index: row + 1, in_web_content: true },
+          { role: 'AXButton', label: 'Edit', actions: ['AXPress'], element_index: row + 5, parent_index: row,
+            element_token: `${snapshotId}:${row + 5}`, in_web_content: true, frame: position }
+        ]
+      }),
+      { role: 'AXColumn', element_index: 80, in_web_content: true },
+      { role: 'AXButton', label: 'Edit', actions: ['AXPress'], element_index: 81, parent_index: 80,
+        element_token: `${snapshotId}:81`, in_web_content: true }]
+    })
+    try {
+      show(table('s00000011', ['North budget campaign', 'South campaign'], '247'))
+      const target = await inspect()
+      const page = await request({ action: 'inspect', windowId: target.windowId, screenshot: true })
+      expect(page.controls).toMatchObject([{ ref: 1, context: 'North budget campaign' }, { ref: 2, context: 'South campaign' }])
+      expect(page).toMatchObject({ imageWidth: 800, imageHeight: 600, windowWidth: 400, windowHeight: 300 })
+      const shot = { windowId: target.windowId, snapshotId: page.snapshotId }
+      await expect(request({ action: 'click', ...shot, x: 400, y: 180 })).resolves.toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+        expect.objectContaining({ element_token: 's00000011:15' }), expect.any(AbortSignal))
+      await expect(request({ action: 'click', ...shot, x: 400, y: 180 })).resolves.toMatchObject({ error: 'invalid-capture' })
+
+      const old = await inspect()
+      show(table('s00000012', ['South campaign', 'North budget campaign'], '981'))
+      await expect(request({ action: 'click', ...old, ref: 1 })).resolves.toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('click',
+        expect.objectContaining({ element_token: 's00000012:23' }), expect.any(AbortSignal))
+      const beforeMove = await request({ action: 'inspect', windowId: target.windowId, screenshot: true })
+      show(table('s00000013', ['North budget campaign', 'South campaign'], '982'))
+      await expect(request({ action: 'click', windowId: target.windowId, snapshotId: beforeMove.snapshotId, x: 400, y: 180 }))
+        .resolves.toMatchObject({ error: 'snapshot-stale' })
+      expect(mocks.driverCall.mock.calls.filter(([name]) => name === 'click')).toHaveLength(2)
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('rejects a Chrome focus change and sends stable typing to the last observed control', async () => {
+    const sessionId = 'computer-use-chrome-focus-change'
+    const { request, inspect, state, show } = await startChromeFixture(sessionId)
+    try {
+      const page = (snapshotId: string, searchIndex: number, focusedIndex: number) => ({
+        ...state, snapshot_id: snapshotId,
+        focused_element: `[${focusedIndex}] AXTextField "Focused field"`,
+        elements: [state.elements[0],
+          { role: 'AXSearchField', label: 'Search', element_index: searchIndex, element_token: `${snapshotId}:${searchIndex}`, in_web_content: true },
+          { role: 'AXTextField', label: 'Report name', element_index: 9, element_token: `${snapshotId}:9`, in_web_content: true }]
+      })
+      const first = page('s00000011', 8, 8)
+      show(first)
+      const target = await inspect()
+      mocks.driverCall.mockResolvedValueOnce({ structuredContent: first })
+        .mockResolvedValueOnce({ structuredContent: page('s00000012', 8, 9) })
+      await expect(request({ action: 'type', ...target, text: 'Example' })).resolves
+        .toMatchObject({ ok: false, error: 'snapshot-stale', hint: expect.stringContaining('输入框') })
+      expect(mocks.driverCall.mock.calls.some(([name]) => name === 'type_text')).toBe(false)
+
+      mocks.driverCall.mockResolvedValueOnce({ structuredContent: first })
+        .mockResolvedValueOnce({ structuredContent: page('s00000013', 11, 11) })
+      await expect(request({ action: 'type', ...target, text: 'Example' })).resolves.toMatchObject({ ok: true })
+      expect(mocks.driverCall).toHaveBeenLastCalledWith('type_text',
+        expect.objectContaining({ element_token: 's00000013:11', text: 'Example' }), expect.any(AbortSignal))
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
   it('mints a strictly increasing epoch across two ended runs', () => {
     const owner = { isDestroyed: () => false } as WebContents
     beginComputerUseTurn('epoch-fixture', owner)
@@ -364,6 +628,59 @@ describe('computer use run binding and handoff', () => {
       expect(stateForTest(sessionId)?.phase).toBe('handed_off')
       endComputerUseTurn(sessionId, 'stopped')
       expect(stateForTest(sessionId)?.phase).toBe('stopped')
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('retires an idle handoff and its recovery state when the session closes', async () => {
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-closed-handoff'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    const owner = { isDestroyed: () => false, send: vi.fn() } as unknown as WebContents
+    beginComputerUseTurn(sessionId, owner)
+    try {
+      await expect(boundRequest(endpoint, sessionId, { action: 'request-user' })).resolves.toMatchObject({ status: 'needs_user' })
+      endComputerUseTurn(sessionId)
+      const epoch = currentRunEpoch(sessionId)!
+      revokeComputerUseSession(sessionId)
+      expect(owner.send).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ phase: 'stopped' }))
+      expect(stateForTest(sessionId)).toBeNull()
+      await expect(continueComputerUse(sessionId, owner, epoch)).resolves.toMatchObject({ ok: false, error: 'not-handed-off' })
+    } finally {
+      revokeComputerUseSession(sessionId)
+    }
+  })
+
+  it('uses verified Windows window enumeration without macOS permission flags', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    await initComputerUseBridge()
+    const sessionId = 'computer-use-windows-window-check'
+    const endpoint = computerUseEnv(sessionId).TOUSHOU_COMPUTER_USE
+    const owner = { isDestroyed: () => false } as WebContents
+    beginComputerUseTurn(sessionId, owner)
+    try {
+      mocks.getStatus.mockReturnValue({
+        readiness: 'observation-ready', windowsProbe: { driverResponding: true, windowEnumeration: 'verified' }
+      })
+      mocks.driverCall.mockResolvedValue({ structuredContent: { windows: [
+        { pid: 4321, window_id: 21, app_name: 'Fixture', title: 'Fixture window' }
+      ] } })
+      await expect(boundRequest(endpoint, sessionId, { action: 'list' })).resolves.toMatchObject({
+        ok: true, windows: [{ appName: 'Fixture', title: 'Fixture window' }]
+      })
+      expect(mocks.verifyStatus).not.toHaveBeenCalled()
+
+      const unavailable = {
+        readiness: 'driver-unavailable', windowsProbe: { driverResponding: true, windowEnumeration: 'failed' }
+      }
+      mocks.getStatus.mockReturnValue(unavailable)
+      mocks.verifyStatus.mockResolvedValue(unavailable)
+      mocks.driverCall.mockClear()
+      await expect(boundRequest(endpoint, sessionId, { action: 'list' })).resolves.toMatchObject({
+        ok: false, error: 'driver-unavailable', hint: expect.stringContaining('重新检测')
+      })
+      expect(mocks.driverCall).not.toHaveBeenCalled()
     } finally {
       revokeComputerUseSession(sessionId)
     }
@@ -473,7 +790,6 @@ it('operates verified Chrome controls during a local turn without an explicit br
       pageState.elements[0], { ...pageState.elements[1], element_token: 's00000003:8' }
     ] }
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: pageState })
-      .mockResolvedValueOnce({ structuredContent: { ...verified, snapshot_id: 's00000002' } })
       .mockResolvedValueOnce({ structuredContent: latestPageState })
       .mockResolvedValueOnce({ structuredContent: { ok: true } })
     await expect(request({ action: 'click', windowId, snapshotId: page.snapshotId, ref: 1 })).resolves.toMatchObject({ ok: true })
@@ -493,7 +809,6 @@ it('operates verified Chrome controls during a local turn without an explicit br
     // A download popup is a menu; soft unconfirmed means dispatched, not failed.
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage })
       .mockResolvedValueOnce({ structuredContent: protectedPage })
-      .mockResolvedValueOnce({ structuredContent: protectedPage })
       .mockResolvedValueOnce({ structuredContent: { ok: false, error: 'action-unconfirmed' } })
     await expect(request({ action: 'click', windowId, snapshotId: openPage.snapshotId, ref: downloadRef }))
       .resolves.toMatchObject({ ok: true, status: 'dispatched', outcome: 'outcome_unknown' })
@@ -503,7 +818,6 @@ it('operates verified Chrome controls during a local turn without an explicit br
     const pauseRef = again.controls.find((control: { label: string }) => control.label === '暂停广告').ref
     const beforeWrite = mocks.driverCall.mock.calls.length
     mocks.driverCall.mockResolvedValueOnce({ structuredContent: protectedPage })
-      .mockResolvedValueOnce({ structuredContent: protectedPage })
       .mockResolvedValueOnce({ structuredContent: protectedPage })
     await expect(request({ action: 'click', windowId, snapshotId: again.snapshotId, ref: pauseRef }))
       .resolves.toMatchObject({ ok: false, status: 'needs_user', error: 'confirmation-required' })

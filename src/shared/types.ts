@@ -1006,7 +1006,9 @@ export interface PackageActionResult {
 
 // ---------------------------------------------------------------------------
 export interface ComputerUseStatus {
-  readiness: 'ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+  readiness: 'ready' | 'observation-ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+  /** Windows can verify its driver and its window listing without requesting OS permissions. */
+  windowsProbe?: { driverResponding: boolean; windowEnumeration: 'verified' | 'failed' | 'unknown' }
   /** Short, user-facing cause for anything that is not ready. */
   detail?: string
   /** Cua driver version inside the installed helper app. */

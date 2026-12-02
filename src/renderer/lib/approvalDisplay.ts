@@ -1,6 +1,23 @@
 /** A display-only summary. The original request and option values remain authoritative. */
 export interface ApprovalDisplaySummary { title: string; targetLabel: string; target: string }
 
+const computerApprovalTools = new Set([
+  'computer_open_chrome', 'computer_click', 'computer_type', 'computer_press_key', 'computer_scroll',
+  'browser_click', 'browser_type'
+])
+
+/** Match a runtime approval and its exact choices before localizing their display. */
+export function computerApprovalToolName(method: string, title: string, options: readonly string[] | undefined): string | null {
+  if (method !== 'select' || !options) return null
+  const match = /^Allow tool: ([a-z_]+)(?:\r?\n|$)/.exec(title)
+  const name = match?.[1] === 'write'
+    ? /^Allow tool: write\r?\nPath: xd:\/\/([a-z_]+)\r?\nContent:/.exec(title)?.[1]
+    : match?.[1]
+  if (!name || !computerApprovalTools.has(name) || options[0] !== 'Approve' || options.at(-1) !== 'Deny') return null
+  if (options.length === 2 || (options.length === 3 && options[1] === `Approve ${name} for this session`)) return name
+  return null
+}
+
 /** Recognize only the runtime's exact write-approval envelope and known actions. */
 export function approvalDisplaySummary(method: string, title: string, message: string | undefined, language: 'zh' | 'en'): ApprovalDisplaySummary | null {
   if (method !== 'select' && method !== 'confirm') return null

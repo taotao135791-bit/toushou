@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**v3.1.6（macOS）** 高危门禁收窄：只有改预算/出价、上广告/启用广告、暂停广告需要确认一次，报告编辑器保存/应用/创建/发布报告不再逐步确认；删除 campaign 绝对禁止。坐标优先 ref，controls 增加面板 context，面板滚动后坐标点击要求重新 inspect。安装包未公证，首次打开如被拦截请右键打开。Windows 仍为 v3.1.2。[发布说明](docs/releases/v3.1.6.md) · [开发者提交指南](docs/commit-and-release.md)
+**v3.1.7（macOS）** 更新输入框的权限、模型和发送按钮样式。Chrome 电脑控制核对具体控件和所属行，接管时保留排队消息与最后一帧。Windows 渠道为 v3.1.2。[发布说明](docs/releases/v3.1.7.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 

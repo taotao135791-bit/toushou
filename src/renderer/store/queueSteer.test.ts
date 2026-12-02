@@ -18,6 +18,9 @@ beforeEach(() => {
     sessions: [],
     sessionErrors: {},
     checkpointUnavailable: {},
+    computerUseStates: {},
+    computerUseAutoOpened: {},
+    workspacePanel: null,
     messages: {}
   })
   vi.stubGlobal('window', {
@@ -153,6 +156,37 @@ describe('queued Steer ownership', () => {
     expect(useAppStore.getState().queuedMessages[sameProject.id]).toHaveLength(3)
     expect(useAppStore.getState().queuePauseReasons[sameProject.id]).toBe('stopped')
     expect(window.electronAPI.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('holds the queue during computer handoff, drains after Continue, and clears state on closure', async () => {
+    const store = useAppStore.getState()
+    useAppStore.setState({
+      currentSessionId: 'another-session',
+      queuedMessages: { [sessionId]: [message('Q1')] }
+    })
+    store.applySessionEvent({ type: 'status', sessionId, status: 'working' })
+    store.applyComputerUseEvent({
+      sessionId, runEpoch: 1, seq: 3, phase: 'handed_off',
+      target: { kind: 'window', appName: 'Fixture', title: 'A window' },
+      preview: { live: false }, handoff: { reason: 'Complete sign-in', canContinue: true }
+    })
+    expect(useAppStore.getState().workspacePanel).toBeNull()
+    store.applySessionEvent({ type: 'status', sessionId, status: 'idle', isTerminal: true })
+    flushStreamQueueForTest()
+    expect(store.reserveQueuedMessage(sessionId, 'Q1')).toBe(false)
+    expect(store.resumeQueuedMessages(sessionId)).toBe(false)
+    expect(window.electronAPI.sendMessage).not.toHaveBeenCalled()
+
+    store.applyComputerUseEvent({
+      sessionId, runEpoch: 2, seq: 1, phase: 'observing', target: null, preview: { live: false }
+    })
+    store.applySessionEvent({ type: 'status', sessionId, status: 'working' })
+    store.applySessionEvent({ type: 'status', sessionId, status: 'idle', isTerminal: true })
+    flushStreamQueueForTest()
+    await vi.waitFor(() => expect(window.electronAPI.sendMessage).toHaveBeenCalledWith(sessionId, 'Q1', undefined))
+    expect(useAppStore.getState().queuedMessages[sessionId]).toEqual([])
+    store.applySessionEvent({ type: 'closed', sessionId })
+    expect(useAppStore.getState().computerUseStates[sessionId]).toBeUndefined()
   })
 
   it('drains the queued message inside the turn-end barrier without clobbering busy', async () => {

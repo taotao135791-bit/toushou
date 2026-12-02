@@ -257,7 +257,7 @@ export interface ElectronAPI {
   /** Re-read the current state after a renderer reload/re-subscribe. */
   getComputerUseState: (sessionId: string) => Promise<ComputerUseState | null>
   /** Resume a handed-off run in the same conversation (user gesture). */
-  continueComputerUse: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
+  continueComputerUse: (sessionId: string, runEpoch: number) => Promise<{ ok: boolean; error?: string }>
   /** Tell Main whether the preview surface is on screen (throttle hint). */
   setComputerUsePreviewActive: (active: boolean) => void
   getKimiComputerUseStatus: () => Promise<KimiComputerUseStatus>
@@ -869,7 +869,7 @@ const api: ElectronAPI = {
     }
   },
   getComputerUseState: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_STATE, sessionId),
-  continueComputerUse: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_CONTINUE, sessionId),
+  continueComputerUse: (sessionId: string, runEpoch: number) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_CONTINUE, sessionId, runEpoch),
   setComputerUsePreviewActive: (active: boolean) =>
     ipcRenderer.send(IPC_CHANNELS.COMPUTER_USE_PREVIEW_ACTIVE, active),
   getKimiComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_STATUS),

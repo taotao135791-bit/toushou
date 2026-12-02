@@ -105,7 +105,8 @@ function snapshot(session: LiveSession): ComputerUseState {
         seq: session.frame.seq,
         // A capture failure keeps the last frame visible but it is no longer
         // live: never label a stale image as real-time.
-        live: running && !session.unavailable
+        live: running && !session.unavailable,
+        ...(session.unavailable && { unavailable: session.unavailable })
       }
     : { live: false, ...(session.unavailable && { unavailable: session.unavailable }) }
   if (!session.frame && !session.unavailable && running) {
@@ -114,7 +115,7 @@ function snapshot(session: LiveSession): ComputerUseState {
   return {
     sessionId: session.sessionId,
     runEpoch: session.epoch,
-    seq: ++session.seq,
+    seq: session.seq,
     phase: session.phase,
     target: session.target,
     ...(session.detail && { detail: session.detail }),
@@ -132,6 +133,7 @@ function emit(session: LiveSession): void {
     return
   }
   try {
+    session.seq += 1
     owner.send(IPC_CHANNELS.COMPUTER_USE_EVENT, snapshot(session))
   } catch {
     // A destroyed/closing renderer ends the user-facing side; actions are
@@ -147,7 +149,7 @@ function stopTimer(session: LiveSession): void {
 }
 
 function schedule(session: LiveSession): void {
-  if (session.timer || session.capturing) return
+  if (!session.capture || session.timer || session.capturing) return
   if (session.phase !== 'observing' && session.phase !== 'acting') return
   const interval = session.paused ? PAUSED_INTERVAL_MS : FRAME_INTERVAL_MS
   session.timer = setTimeout(() => {
@@ -194,7 +196,7 @@ async function tick(session: LiveSession): Promise<void> {
         // terminal for the preview: keep the reason visible, stop polling.
         if (session.phase !== 'observing' && session.phase !== 'acting') return
         if (/权限|permission|关闭|closed|gone|不可用/i.test(result.unavailable)) {
-          stopTimer(session)
+          session.capture = undefined
           return
         }
       }
@@ -241,6 +243,8 @@ export function endRun(sessionId: string, epoch: number, phase: ComputerUsePhase
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch) return
   stopTimer(session)
+  session.captureGen += 1
+  session.capture = undefined
   session.phase = phase
   session.detail = detail
   session.handoff = undefined
@@ -253,6 +257,8 @@ export function handoff(sessionId: string, epoch: number, reason: string, instru
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch) return
   stopTimer(session)
+  session.captureGen += 1
+  session.capture = undefined
   session.phase = 'handed_off'
   session.cursor = undefined
   session.handoff = { reason: safeText(reason, 300) || '需要在目标应用中手动完成操作', ...(instructions && { instructions: safeText(instructions, 600) }), canContinue: true }
@@ -264,6 +270,7 @@ export function handoff(sessionId: string, epoch: number, reason: string, instru
 export function bindBrowser(sessionId: string, epoch: number, binding: BrowserBinding): void {
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch) return
+  if (session.phase !== 'observing' && session.phase !== 'acting') return
   const target: ComputerUseTarget = {
     kind: 'browser',
     appName: 'TouShou',
@@ -294,6 +301,7 @@ export function bindWindow(
 ): void {
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch) return
+  if (session.phase !== 'observing' && session.phase !== 'acting') return
   const next: ComputerUseTarget = {
     kind: 'window',
     appName: safeText(target.appName, 100) || '应用',
@@ -319,6 +327,7 @@ export function bindWindow(
 export function updateBrowserTarget(sessionId: string, epoch: number, title: string, url: string): void {
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch || session.target?.kind !== 'browser') return
+  if (session.phase !== 'observing' && session.phase !== 'acting') return
   const site = siteOf(url)
   session.target = {
     ...session.target,
@@ -357,6 +366,7 @@ export function noteCursor(
 ): void {
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch) return
+  if (session.phase !== 'observing' && session.phase !== 'acting') return
   const action = safeText(cursor.action, 40) || 'action'
   const at = Date.now()
   let x: number | undefined
@@ -384,6 +394,7 @@ export function noteCursor(
 export function failPreview(sessionId: string, epoch: number, reason: string): void {
   const session = sessions.get(sessionId)
   if (!session || session.epoch !== epoch) return
+  if (session.phase !== 'observing' && session.phase !== 'acting') return
   session.unavailable = safeText(reason, 300)
   emit(session)
 }
@@ -448,13 +459,10 @@ export function isActiveRun(sessionId: string): boolean {
 export const LIVE_CURSOR_VISIBLE_MS = CURSOR_VISIBLE_MS
 
 /** Non-mutating snapshot for state recovery when a renderer re-subscribes. */
-export function peekState(sessionId: string): ComputerUseState | null {
+export function peekState(sessionId: string, owner?: WebContents): ComputerUseState | null {
   const session = sessions.get(sessionId)
-  if (!session) return null
-  const previous = session.seq
-  const state = snapshot(session)
-  session.seq = previous
-  return state
+  if (!session || session.owner.isDestroyed() || (owner && session.owner !== owner)) return null
+  return snapshot(session)
 }
 
 /** Test/diagnostics snapshot without mutating sequence counters. */
