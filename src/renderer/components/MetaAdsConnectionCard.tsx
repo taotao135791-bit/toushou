@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CheckCircle2, LoaderCircle, RefreshCw, Unplug } from 'lucide-react'
-import type { MetaAdsConnectionSnapshot } from '@shared/connections'
+import { META_ADS_MCP_URL, type MetaAdsConnectionSnapshot, type MetaAdsPluginSetupResult } from '@shared/connections'
 import { useT, type I18nKey } from '../i18n'
 import BrandIcon from './BrandIcon'
 import type { ConnectionOverviewReport, ConnectionOverviewStatus } from './connectionOverviewStatus'
@@ -18,10 +18,21 @@ const errorLabels: Record<Operation | 'bridge', I18nKey> = {
 
 let lastSnapshot: MetaAdsConnectionSnapshot | null = null
 
-export default function MetaAdsConnectionCard({ reportOverviewStatus }: { reportOverviewStatus?: ConnectionOverviewReport } = {}) {
+const guideLabels: Record<MetaAdsPluginSetupResult | 'preparing', I18nKey> = {
+  preparing: 'connections.metaAdsGuideChecking',
+  'ready-for-confirmation': 'connections.metaAdsGuideReady',
+  'needs-user': 'connections.metaAdsGuideNeedsUser',
+  unavailable: 'connections.metaAdsGuideUnavailable'
+}
+
+export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartReading }: {
+  reportOverviewStatus?: ConnectionOverviewReport
+  onStartReading?: () => void
+} = {}) {
   const t = useT()
   const [snapshot, setSnapshot] = useState<MetaAdsConnectionSnapshot | null>(() => lastSnapshot)
   const [busy, setBusy] = useState<Operation | null>(() => lastSnapshot ? null : 'status')
+  const [pluginSetup, setPluginSetup] = useState<MetaAdsPluginSetupResult | 'preparing' | null>(null)
   const [error, setError] = useState<Operation | 'bridge' | null>(null)
   const sequence = useRef(0)
   const eventVersion = useRef(0)
@@ -30,6 +41,7 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
   const remember = (value: MetaAdsConnectionSnapshot | null) => {
     lastSnapshot = value
     setSnapshot(value)
+    if (value?.setup !== 'meta_settings') setPluginSetup(null)
   }
   const failure = (cause: unknown, fallback: Operation) =>
     cause instanceof Error && /No handler registered|is not a function/.test(cause.message) ? 'bridge' as const : fallback
@@ -56,10 +68,23 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
     return () => { active = false; mounted.current = false; unsubscribe() }
   }, [])
 
+  const preparePlugin = async () => {
+    const current = ++sequence.current
+    setPluginSetup('preparing')
+    setError(null)
+    try {
+      const result = await window.electronAPI.metaAdsPreparePlugin()
+      if (mounted.current && current === sequence.current) setPluginSetup(result)
+    } catch {
+      if (mounted.current && current === sequence.current) setPluginSetup('unavailable')
+    }
+  }
+
   const run = async (action: Exclude<Operation, 'open'>) => {
     const current = ++sequence.current
     const eventsAtStart = eventVersion.current
     setBusy(action)
+    if (action === 'cancel') setPluginSetup(null)
     setError(null)
     try {
       const api = window.electronAPI
@@ -95,6 +120,9 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
   const hasConnection = snapshot?.connected && !waiting && !connecting && !failed
   const canCancel = (waiting || connecting) && busy !== 'cancel'
   const metaSettings = snapshot?.setup === 'meta_settings'
+  const preparing = pluginSetup === 'preparing'
+  const usesChrome = window.electronAPI.platform === 'darwin'
+  const canPrepare = usesChrome && !snapshot?.connected && (!waiting || metaSettings) && !connecting
   const waitingForMeta = waiting && (snapshot?.setup === 'meta' || metaSettings)
   const waitingMessage = !waiting ? 'connections.metaAdsConnecting' : metaSettings ? 'connections.metaAdsWaitingSettings'
     : snapshot?.setup === 'chatgpt' ? 'connections.metaAdsWaitingChatGpt' : 'connections.metaAdsWaiting'
@@ -102,17 +130,17 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
   const tokenExpired = status !== 'disconnected' && !waiting && !connecting
     && typeof tokenExpiresAt === 'number' && tokenExpiresAt > 0 && tokenExpiresAt <= Date.now()
   useEffect(() => {
-    if (!waitingForMeta || busy !== null) return
+    if (!waitingForMeta || busy !== null || preparing) return
     const check = () => { void run('status') }
     window.addEventListener('focus', check)
     return () => window.removeEventListener('focus', check)
-  }, [waitingForMeta, busy])
+  }, [waitingForMeta, busy, preparing])
   const overviewStatus: ConnectionOverviewStatus = error ? 'failed' : tokenExpired ? 'expired' : status ?? 'checking'
   useLayoutEffect(() => { reportOverviewStatus?.('meta', overviewStatus) }, [reportOverviewStatus, overviewStatus])
   const date = (value?: number) => value && Number.isFinite(value) ? new Date(value).toLocaleString() : '—'
 
   return (
-    <section className="rounded-2xl border border-line bg-ink-850 p-5 shadow-card" aria-labelledby="meta-ads-heading" aria-busy={busy !== null}>
+    <section className="rounded-2xl border border-line bg-ink-850 p-5 shadow-card" aria-labelledby="meta-ads-heading" aria-busy={busy !== null || preparing}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1 basis-[260px]">
           <div className="flex min-h-10 items-center gap-3">
@@ -123,18 +151,41 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
           </div>
           <p className="mt-3 max-w-[560px] text-[12px] leading-5 text-cream-dim">{t('connections.metaAdsDescription')}</p>
         </div>
-        {!snapshot?.connected && !waiting && !connecting && !failed && (
-          <button type="button" onClick={() => void run('begin')} disabled={busy !== null} className="focus-ring shrink-0 rounded-full bg-accent px-4 py-2 text-[13px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright disabled:opacity-50">{t('connections.metaAdsConnect')}</button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {canPrepare && (
+            <button type="button" onClick={() => void preparePlugin()} disabled={busy !== null || preparing} className="focus-ring shrink-0 rounded-full bg-accent px-4 py-2 text-[13px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright disabled:opacity-50">
+              {t('connections.metaAdsGuideUseComputer')}
+            </button>
+          )}
+          {!snapshot?.connected && !waiting && !connecting && !failed && (
+            <button type="button" onClick={() => void run('begin')} disabled={busy !== null || preparing} className="focus-ring shrink-0 rounded-full border border-line px-4 py-2 text-[13px] font-medium text-cream hover:bg-overlay disabled:opacity-50">{t('connections.metaAdsConnect')}</button>
+          )}
+        </div>
       </div>
 
+      {!metaSettings && !hasConnection && pluginSetup === 'unavailable' && <p role="alert" className="mt-3 text-[12px] text-cream-dim">{t(guideLabels.unavailable)}</p>}
       {!snapshot && !error && <div role="status" className="mt-4 flex items-center gap-2 text-[12px] text-cream-faint"><LoaderCircle size={14} className="animate-spin" />{t('connections.metaAdsLoading')}</div>}
       {(waiting || connecting) && <div className="mt-4">
-        <div role="status" className="flex items-center gap-2 text-[13px] text-cream-dim"><LoaderCircle size={14} className="animate-spin" />{t(waitingMessage)}</div>
-        {metaSettings && <p className="mt-2 text-[12px] leading-5 text-cream-dim">{t('connections.metaAdsSettingsInstructions')}</p>}
+        <div role="status" className="flex items-center gap-2 text-[13px] text-cream-dim">
+          {(connecting || busy === 'status') && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+          {t(busy === 'status' ? 'connections.metaAdsLoading' : waitingMessage)}
+        </div>
+        {waiting && metaSettings && (
+          <div className="mt-3 rounded-xl bg-overlay px-3 py-2.5 text-[12px] leading-5 text-cream-dim">
+            {pluginSetup && <p role="status" className="mb-2 font-medium text-cream">{t(guideLabels[pluginSetup])}</p>}
+            {pluginSetup !== 'ready-for-confirmation' && (
+              <ol className="list-decimal space-y-1 pl-4">
+                <li>{t('connections.metaAdsGuideFind')}</li>
+                <li>{t('connections.metaAdsGuideFields')} <code className="select-all">{META_ADS_MCP_URL}</code></li>
+                <li>{t('connections.metaAdsGuideAuthorize')}</li>
+              </ol>
+            )}
+            <p className="mt-1">{t('connections.metaAdsGuideReturn')}</p>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-2">
-          {waiting && snapshot?.authorizationUrl && <button type="button" onClick={() => void open()} disabled={busy !== null && busy !== 'begin'} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50"><ArrowUpRight size={12} />{t(metaSettings ? 'connections.metaAdsOpenSettings' : 'connections.metaAdsOpen')}</button>}
-          {waitingForMeta && <button type="button" onClick={() => void run('status')} disabled={busy !== null} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.metaAdsVerify')}</button>}
+          {waiting && snapshot?.authorizationUrl && <button type="button" onClick={() => void open()} disabled={preparing || (busy !== null && busy !== 'begin')} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50"><ArrowUpRight size={12} />{t(metaSettings ? 'connections.metaAdsOpenSettings' : 'connections.metaAdsOpen')}</button>}
+          {waitingForMeta && <button type="button" onClick={() => void run('status')} disabled={busy !== null || preparing} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.metaAdsVerify')}</button>}
           <button type="button" onClick={() => void run('cancel')} disabled={!canCancel} className="focus-ring rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:text-cream disabled:opacity-50">{t('connections.cancel')}</button>
         </div>
       </div>}
@@ -156,6 +207,9 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus }: { report
       {failed && !tokenExpired && !snapshot?.lastError && <p className="mt-2 text-[12px] leading-5 text-cream-faint">{t('connections.connectionVerifyFailed')}</p>}
       {error && <p role="alert" className="mt-3 text-[12px] text-red-600 dark:text-red-400">{t(errorLabels[error])}</p>}
       {(failed || hasConnection || tokenExpired || (error && !waiting && !connecting)) && <div className="mt-3 flex flex-wrap gap-2">
+        {hasConnection && !tokenExpired && !error && onStartReading && (
+          <button type="button" onClick={onStartReading} className="focus-ring rounded-full bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright">{t('connections.metaAdsStartReading')}</button>
+        )}
         <button type="button" onClick={() => void run(snapshot ? 'begin' : 'status')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{t(snapshot?.setup === 'install' ? 'connections.metaAdsInstall' : snapshot?.setup === 'update' ? 'connections.metaAdsUpdate' : hasConnection && snapshot?.source === 'codex' ? 'connections.metaAdsVerify' : hasConnection || tokenExpired ? 'connections.tiktokReauthorize' : 'connections.retry')}</button>
         {(snapshot?.connected || failed) && <button type="button" onClick={() => void run('disconnect')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-red-500/20 px-3 py-1.5 text-[12px] text-red-600 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"><Unplug size={12} />{t('connections.disconnect')}</button>}
       </div>}

@@ -123,7 +123,7 @@ function frameFrom(row: Node): { x: number; y: number; w: number; h: number } | 
   return { x: Number(frame.x), y: Number(frame.y), w: Number(frame.w), h: Number(frame.h) }
 }
 
-function chromeControls(elements: Node[], origin: string): ChromeControl[] {
+function chromeControls(elements: Node[], origin: string, include?: (label: string) => boolean): ChromeControl[] {
   const controls: ChromeControl[] = []
   const indexed = new Map<number, Node>()
   for (const row of elements) if (typeof row.element_index === 'number') indexed.set(row.element_index, row)
@@ -155,6 +155,7 @@ function chromeControls(elements: Node[], origin: string): ChromeControl[] {
         .map(value => text(value, 180))
         .find(value => value && (!fieldValue || !value.includes(fieldValue))) ?? ''
       : text(row.label, 180)
+    if (include && !include(label)) continue
     const href = role === 'AXLink' ? validateChromeUrl(row.url, 'open') : undefined
     if (href && 'error' in href && typeof row.url === 'string') continue
     // Chrome can advertise AXShowMenu on an ordinary button because it has
@@ -180,7 +181,7 @@ function isEditableContent(row: Node, indexed: Map<number, Node>): boolean {
 }
 
 /** Cua's exact native window observation, without browser UI or editable values going to the model. */
-export function inspectChromePage(state: Node): {
+export function inspectChromePage(state: Node, includeControl?: (label: string) => boolean): {
   url: URL
   addressIndex: number
   elements: Array<{ role: string; label: string; value?: string; href?: string }>
@@ -212,7 +213,7 @@ export function inspectChromePage(state: Node): {
     .filter(row => row.label || row.value)
     .slice(0, 120)
   return { url: result.url, addressIndex: Number(addresses[0].element_index), elements: readable,
-    controls: chromeControls(elements, result.url.origin) }
+    controls: chromeControls(elements, result.url.origin, includeControl) }
 }
 
 export function isStableChromePage(state: Node, verified: Node, addressIndex: number): boolean {

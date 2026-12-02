@@ -286,6 +286,7 @@ export const IPC_CHANNELS = {
   META_ADS_CANCEL: 'meta-ads:cancel',
   META_ADS_DISCONNECT: 'meta-ads:disconnect',
   META_ADS_OPEN_URL: 'meta-ads:open-url',
+  META_ADS_PREPARE_PLUGIN: 'meta-ads:prepare-plugin',
   APPSFLYER_STATUS: 'appsflyer:status',
   APPSFLYER_BEGIN: 'appsflyer:begin',
   APPSFLYER_CANCEL: 'appsflyer:cancel',

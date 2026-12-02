@@ -29,7 +29,7 @@ describe('MetaAds connection card in Electron', () => {
       expect(line, result.stderr).toBeDefined()
       const data = JSON.parse(line!.slice('E2E_RESULT '.length))
       expect(data, `${result.stdout}\n${result.stderr}`).not.toHaveProperty('fatal')
-      expect(data).toEqual({ staleInitialIgnored: true, cancelledPendingBegin: true, lateBeginIgnored: true, failureReleased: true, retryConnected: true, expiredDoesNotShowReady: true, failedDisconnectRetry: true, disconnected: true, noDeveloperForm: true, statusFailureRecoverable: true, staleMainExplained: true })
+      expect(data).toEqual({ staleInitialIgnored: true, cancelledPendingBegin: true, lateBeginIgnored: true, failureReleased: true, retryConnected: true, expiredDoesNotShowReady: true, failedDisconnectRetry: true, disconnected: true, noDeveloperForm: true, statusFailureRecoverable: true, staleMainExplained: true, guidedRecheck: true, windowsManualFlow: true })
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })
@@ -43,6 +43,11 @@ const fixture: any = { listener: null, initial: null, beginResolve: null, beginF
  emit(status: string, tokenExpiresAt?: number) { fixture.listener({ ...snap(status), tokenExpiresAt }) } }
 ;(window as any).cardFixture = fixture
 ;(window as any).electronAPI = {
+ platform: 'darwin',
+ metaAdsPreparePlugin: async () => {
+   fixture.listener({ status:'waiting_for_user', setup:'meta_settings', connected:false, authorizationUrl:'https://chatgpt.com/plugins' })
+   return fixture.guideResult
+ },
  onMetaAdsStatus: (listener: any) => { fixture.listener = listener; return () => { fixture.listener = null } },
  metaAdsStatus: () => new Promise((resolve, reject) => { fixture.initial = resolve; fixture.initialReject = reject }),
  metaAdsBegin: () => { fixture.begins++; if (fixture.beginFails) return Promise.reject(new Error('synthetic')); return new Promise(resolve => { fixture.beginResolve = resolve }) },
@@ -53,7 +58,7 @@ const fixture: any = { listener: null, initial: null, beginResolve: null, beginF
 useAppStore.setState({ language: 'en' })
 const root = createRoot(document.getElementById('root')!)
 let mount = 0
-fixture.remount = () => { fixture.initial = null; fixture.listener = null; root.render(<MetaAdsConnectionCard key={++mount} reportOverviewStatus={(_id, status) => { fixture.overviewStatus = status }} />) }
+fixture.remount = () => { fixture.initial = null; fixture.listener = null; root.render(<MetaAdsConnectionCard key={++mount} onStartReading={() => { fixture.startedReading = true }} reportOverviewStatus={(_id, status) => { fixture.overviewStatus = status }} />) }
 fixture.remount()
 `
 
@@ -134,7 +139,28 @@ app.whenReady().then(async () => {
   await js('window.cardFixture.initialReject(new Error("No handler registered for meta-ads:status"))')
   await wait('document.body.textContent.includes("Restart the updated app")')
   const staleMainExplained = true
-  console.log('E2E_RESULT '+JSON.stringify({staleInitialIgnored,cancelledPendingBegin,lateBeginIgnored,failureReleased,retryConnected,expiredDoesNotShowReady,failedDisconnectRetry,disconnected,noDeveloperForm,statusFailureRecoverable,staleMainExplained}))
+  await js("window.cardFixture.emit('waiting_for_user')")
+  await wait('document.body.textContent.includes("Complete Meta authorization")')
+  if (await js('document.body.textContent.includes("Set up Meta MCP with computer control")')) throw new Error('Direct authorization offered desktop inspection')
+  await js("window.cardFixture.listener({...{status:'waiting_for_user',setup:'meta_settings',connected:false,authorizationUrl:'https://chatgpt.com/plugins'}})")
+  await wait('document.body.textContent.includes("Set up Meta MCP with computer control") && document.querySelectorAll("ol li").length === 3')
+  await js('window.cardFixture.guideResult = "unavailable"')
+  await click('Set up Meta MCP with computer control')
+  await wait('document.body.textContent.includes("Computer control is unavailable") && document.querySelectorAll("ol li").length === 3')
+  await js('window.cardFixture.guideResult = "ready-for-confirmation"')
+  await click('Set up Meta MCP with computer control')
+  await wait('document.body.textContent.includes("The form is ready in Chrome") && !document.body.textContent.includes("Start querying")')
+  await js('window.cardFixture.initial = null; window.dispatchEvent(new Event("focus"))')
+  await wait('!!window.cardFixture.initial')
+  await js("window.cardFixture.initial({ status:'connected',connected:true,source:'codex',accountCount:1 })")
+  await wait('document.body.textContent.includes("Start querying") && !document.body.textContent.includes("The form is ready in Chrome")')
+  await click('Start querying')
+  const guidedRecheck = await js('window.cardFixture.startedReading === true')
+
+  await js("window.electronAPI.platform = 'win32'; window.cardFixture.listener({status:'waiting_for_user',setup:'meta_settings',connected:false,authorizationUrl:'https://chatgpt.com/plugins'})")
+  await wait('document.body.textContent.includes("Open ChatGPT Plugins") && document.querySelectorAll("ol li").length === 3')
+  const windowsManualFlow = !await js('document.body.textContent.includes("Set up Meta MCP with computer control")')
+  console.log('E2E_RESULT '+JSON.stringify({staleInitialIgnored,cancelledPendingBegin,lateBeginIgnored,failureReleased,retryConnected,expiredDoesNotShowReady,failedDisconnectRetry,disconnected,noDeveloperForm,statusFailureRecoverable,staleMainExplained,guidedRecheck,windowsManualFlow}))
  } catch (error) { console.log('E2E_RESULT '+JSON.stringify({fatal:String(error)})); process.exitCode=1 }
  finally { win?.destroy(); app.quit() }
 })

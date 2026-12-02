@@ -343,6 +343,11 @@ export default function ConnectionsPage() {
     navigate('/')
   }
 
+  const startMetaReading = () => {
+    useAppStore.getState().setCurrentSessionId(null)
+    navigate('/')
+  }
+
   const expiredRegistration = !isLive && isFailed && (feishuActionError ?? snapshot.lastError)?.includes('二维码已过期')
   const feishuStatus: ConnectionOverviewStatus = statusUnavailable ? 'failed'
     : expiredRegistration ? 'expired'
@@ -613,7 +618,7 @@ export default function ConnectionsPage() {
           </div>
           <div hidden={selected !== 'dingtalk'} data-connection-detail="dingtalk"><DingTalkConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'tiktok'} data-connection-detail="tiktok"><TikTokAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
-          <div hidden={selected !== 'meta'} data-connection-detail="meta"><MetaAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
+          <div hidden={selected !== 'meta'} data-connection-detail="meta"><MetaAdsConnectionCard reportOverviewStatus={reportOverviewStatus} onStartReading={startMetaReading} /></div>
           <div hidden={selected !== 'appsflyer'} data-connection-detail="appsflyer"><AppsFlyerConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'adjust'} data-connection-detail="adjust"><AdjustConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'figma'} data-connection-detail="figma"><FigmaConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>

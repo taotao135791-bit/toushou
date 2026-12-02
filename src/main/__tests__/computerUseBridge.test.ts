@@ -7,9 +7,14 @@ const mocks = vi.hoisted(() => ({
   accessibility: vi.fn(),
   screen: vi.fn(),
   openExternal: vi.fn(),
+  openChrome: vi.fn(),
   initialize: vi.fn(),
   driverCall: vi.fn(),
   session: { cwd: '/fixture' }
+}))
+vi.mock('node:child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  execFile: mocks.openChrome
 }))
 vi.mock('electron', () => ({
   shell: { openExternal: mocks.openExternal },
@@ -33,7 +38,7 @@ vi.mock('../omp', () => ({
   getSessionBridgeAccess: () => ({ cwd: '/fixture', mode: 'full', remoteReadonly: false })
 }))
 
-import { beginComputerUseTurn, computerUseEnv, endComputerUseTurn, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
+import { beginComputerUseTurn, computerUseEnv, endComputerUseTurn, prepareMetaAdsPluginInChrome, initComputerUseBridge, parseComputerUseRequest, revokeComputerUseSession, setupComputerUsePermission } from '../computerUseBridge'
 import { inspectChromePage, isCampaignDelete, isCampaignManagementPage, isHighRiskField, isStableChromePage, riskCategory, validateChromeUrl } from '../computerUse/browserTarget'
 import { noteAgentToolCall } from '../agentToolCalls'
 import { currentRunEpoch, stateForTest } from '../computerUse/live'
@@ -61,6 +66,66 @@ describe('computer use system permissions', () => {
   })
   afterEach(() => {
     Object.defineProperty(process, 'platform', platform)
+  })
+
+  it('opens the ChatGPT plugins page, prepares Meta Ads with verified controls and leaves creation to the user', async () => {
+    const url = 'https://chatgpt.com/plugins'
+    const mcp = 'https://mcp.facebook.com/ads'
+    const chrome = { pid: 1_000_000_000, window_id: 80, app_name: 'Google Chrome', title: '', bounds: { width: 1280, height: 800 } }
+    const signal = new AbortController().signal
+    mocks.verifyStatus.mockResolvedValueOnce({ accessibilityGranted: false })
+    await expect(prepareMetaAdsPluginInChrome(signal)).resolves.toBe('unavailable')
+    expect(mocks.driverCall).not.toHaveBeenCalled()
+    expect(mocks.openChrome).not.toHaveBeenCalled()
+
+    mocks.verifyStatus.mockResolvedValue({ accessibilityGranted: true, screenRecordingGranted: false })
+    mocks.openChrome.mockImplementation((_bin, _args, _options, done) => done(null, '', ''))
+    const ax = (role: string, index: number, label: string, value?: string) => ({
+      role, label, value, in_web_content: true, actions: ['AXPress'], element_index: index, element_token: 's00000001:' + index
+    })
+    const add = ax('AXPopUpButton', 4, '添加')
+    const catalog = Array.from({ length: 150 }, (_, index) => ax('AXButton', 20 + index, 'Catalog plugin ' + index))
+    const menu = ax('AXMenuItem', 5, '添加自定义 MCP 服务器')
+    const form = (name: string, server: string, auth: string) => [
+      ax('AXHeading', 6, '添加自定义 MCP 服务器'),
+      { ...ax('AXTextField', 7, '名称', name || '自定义工具'), placeholder: '自定义工具' },
+      { ...ax('AXTextField', 8, '服务器 URL', server || 'https://example.com/mcp'), placeholder: 'https://example.com/mcp' },
+      ax('AXPopUpButton', 9, '身份验证', auth),
+      ax('AXCheckBox', 10, '我已了解，并希望继续'),
+      ax('AXButton', 11, '创建为插件')
+    ]
+    const observation = (elements: object[]) => ({ structuredContent: {
+      ...chrome, snapshot_id: 's00000001', ui_tree_revision: 2,
+      elements: [{ role: 'AXTextField', label: 'Address and search bar', element_index: 3, value: url }, ...elements]
+    } })
+    const observe = (elements: object[]) => {
+      mocks.driverCall.mockResolvedValueOnce(observation(elements)).mockResolvedValueOnce(observation(elements))
+    }
+    const delivered = () => mocks.driverCall.mockResolvedValueOnce({ structuredContent: { ok: true } })
+    mocks.driverCall.mockResolvedValueOnce({ structuredContent: { windows: [chrome] } })
+    observe([add]); delivered()
+    observe([add, ...catalog, menu]); delivered()
+    observe(form('', '', 'No authentication')); delivered()
+    observe(form('Meta Ads', '', 'No authentication')); delivered()
+    observe(form('Meta Ads', mcp, 'No authentication')); delivered()
+    observe([...form('Meta Ads', mcp, 'No authentication'), ax('AXMenuItem', 12, 'OAuth')]); delivered()
+    observe(form('Meta Ads', mcp, 'OAuth'))
+    await expect(prepareMetaAdsPluginInChrome(signal)).resolves.toBe('ready-for-confirmation')
+    expect(mocks.openChrome).toHaveBeenCalledWith('/usr/bin/open', ['-b', 'com.google.Chrome', url], expect.any(Object), expect.any(Function))
+    const actions = mocks.driverCall.mock.calls.filter(([method]) => method === 'type_text' || method === 'click')
+    expect(actions.every(([, args]) => args.delivery_mode === 'foreground')).toBe(true)
+    expect(actions.map(([method, { element_token, text }]) => [method, element_token, text])).toEqual([
+      ['click', 's00000001:4', undefined], ['click', 's00000001:5', undefined],
+      ['type_text', 's00000001:7', 'Meta Ads'], ['type_text', 's00000001:8', mcp],
+      ['click', 's00000001:9', undefined], ['click', 's00000001:12', undefined]
+    ])
+    expect(mocks.driverCall.mock.calls.filter(([method]) => method === 'get_window_state')
+      .every(([, args]) => args.include_screenshot === false && args.max_elements >= 800)).toBe(true)
+
+    mocks.driverCall.mockClear().mockResolvedValueOnce({ structuredContent: { windows: [chrome] } })
+    observe(form('A different plugin', '', 'OAuth'))
+    await expect(prepareMetaAdsPluginInChrome(signal)).resolves.toBe('needs-user')
+    expect(mocks.driverCall.mock.calls.some(([method]) => method === 'type_text' || method === 'click')).toBe(false)
   })
 
   it('requests Accessibility only through explicit setup and returns the verified status', async () => {

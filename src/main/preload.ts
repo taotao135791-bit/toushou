@@ -39,6 +39,7 @@ import {
   TikTokAdsConnectionSnapshot,
   AppsFlyerConnectionSnapshot,
   MetaAdsConnectionSnapshot,
+  MetaAdsPluginSetupResult,
   FigmaConnectionSnapshot
 } from '../shared/connections'
 import type {
@@ -665,6 +666,7 @@ export interface ElectronAPI {
   metaAdsCancel: () => Promise<MetaAdsConnectionSnapshot>
   metaAdsDisconnect: () => Promise<MetaAdsConnectionSnapshot>
   metaAdsOpenUrl: (url: string) => Promise<boolean>
+  metaAdsPreparePlugin: () => Promise<MetaAdsPluginSetupResult>
   onMetaAdsStatus: (callback: (snapshot: MetaAdsConnectionSnapshot) => void) => () => void
 
   /** AppsFlyer official connection; only secret-free snapshots cross IPC. */
@@ -1249,6 +1251,7 @@ const api: ElectronAPI = {
   metaAdsDisconnect: () => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_DISCONNECT),
   metaAdsOpenUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_OPEN_URL,
     typeof url === 'string' && url.length <= 16384 ? url : null),
+  metaAdsPreparePlugin: () => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN),
   onMetaAdsStatus: (callback: (snapshot: MetaAdsConnectionSnapshot) => void) => {
     const handler = (_event: IpcRendererEvent, snapshot: MetaAdsConnectionSnapshot) => callback(snapshot)
     ipcRenderer.on(IPC_CHANNELS.META_ADS_STATUS, handler)

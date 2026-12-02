@@ -2,9 +2,11 @@ import { existsSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { shell, type WebContents } from 'electron'
 import type { ComputerUsePermission, ComputerUseStatus } from '../shared/types'
+import { CHATGPT_PLUGINS_URL, META_ADS_MCP_URL, type MetaAdsPluginSetupResult } from '../shared/connections'
 import {
   ComputerUseDriver,
   computerUseBinary,
@@ -101,6 +103,7 @@ let ready: Promise<void> | undefined
 /** Keep the blocking first-launch helper extraction to one attempt per app run. */
 let autoInstallAttempted = false
 let activeRequest: Turn | undefined
+let pluginSetupActive = false
 const MAX_BODY = 32 * 1024
 const MAX_IMAGE = 1_300_000
 const openBrowser = promisify(execFile)
@@ -463,7 +466,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method !== 'POST' || !sessionId || req.headers['content-type'] !== 'application/json') return send(res, 403, fail('forbidden'))
   const turn = turns.get(sessionId)
   if (!turn || turn.owner.isDestroyed() || turn.controller.signal.aborted) return send(res, 403, fail('local-turn-required'))
-  if (turn.busy || activeRequest) return send(res, 200, fail('computer-busy'))
+  if (turn.busy || activeRequest || pluginSetupActive) return send(res, 200, fail('computer-busy'))
   req.setTimeout(5000, () => req.destroy())
   turn.busy = true
   activeRequest = turn
@@ -611,9 +614,9 @@ function bindNativePreview(turn: Turn, sessionId: string, target: WindowTarget, 
 }
 
 async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget, signal: AbortSignal,
-  live: () => unknown, { tabs = false, screenshot = false, freshControls = false } = {}) {
+  live: () => unknown, { tabs = false, screenshot = false, freshControls = false, expectedUrl }: { tabs?: boolean; screenshot?: boolean; freshControls?: boolean; expectedUrl?: string } = {}) {
   const args = { pid: target.pid, window_id: target.nativeId, include_accessibility_tree: true, include_screenshot: false,
-    max_elements: tabs ? 400 : 320, max_depth: tabs ? 6 : 22, tree_format: 'elements', ...(tabs && { timeout_ms: 15_000 }) }
+    max_elements: expectedUrl ? 1400 : tabs ? 400 : 320, max_depth: tabs ? 6 : 22, tree_format: 'elements', ...(tabs && { timeout_ms: 15_000 }) }
   const result = await driver.call('get_window_state', args, signal)
   const state = resultData(result)
   if (!live()) return fail('local-turn-required')
@@ -621,8 +624,10 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
   if (tabs) return { ok: true as const, state, result, page: undefined }
-  const page = inspectChromePage(state)
+  const controlFilter = expectedUrl ? isMetaPluginControl : undefined
+  const page = inspectChromePage(state, controlFilter)
   if ('error' in page) return fail(page.error, chromeErrors[page.error])
+  if (expectedUrl && page.url.href !== expectedUrl) return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   // Stable identity is proven by a SECOND FULL read, not an unchanged-page
   // differential: live counters change constantly, but the committed URL,
   // address control and window identity must still agree. This also keeps the
@@ -633,14 +638,14 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
   if (verification.isError === true || !isStableChromePage(state, verified, page.addressIndex)) {
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
-  const verifiedPage = inspectChromePage(verified)
+  const verifiedPage = inspectChromePage(verified, controlFilter)
   if ('error' in verifiedPage || chromePageKey(verifiedPage.url) !== chromePageKey(page.url) ||
-      verifiedPage.addressIndex !== page.addressIndex) {
+      verifiedPage.addressIndex !== page.addressIndex || (expectedUrl && verifiedPage.url.href !== expectedUrl)) {
     return fail('chrome-page-unverified', chromeErrors['chrome-page-unverified'])
   }
-  let finalState = state
-  let finalResult = result
-  let finalPage = page
+  let finalState = expectedUrl ? verified : state
+  let finalResult = expectedUrl ? verification : result
+  let finalPage = expectedUrl ? verifiedPage : page
   if (freshControls) {
     // Dispatch only with tokens issued by the final full observation.
     const latestResult = await driver.call('get_window_state', args, signal)
@@ -675,6 +680,163 @@ async function readNativeChrome(driver: ComputerUseDriver, target: WindowTarget,
     finalResult = shot
   }
   return { ok: true as const, state: finalState, result: finalResult, page: finalPage }
+}
+
+type PluginPage = Extract<Awaited<ReturnType<typeof readNativeChrome>>, { ok: true }>
+const pluginName = 'Meta Ads'
+const addPluginLabel = /^(?:Add(?: plugin)?|添加(?:插件)?)$/i
+const customMcpLabel = /^(?:Add custom MCP server|添加自定义\s*MCP\s*服务器)$/i
+const pluginNameLabel = /^(?:Name|名称|Custom tool|自定义工具)$/i
+const pluginUrlLabel = /^(?:Server URL|服务器\s*URL|https:\/\/example\.com\/mcp)$/i
+const authLabel = /^(?:Authentication|身份验证|身份认证)$/i
+const otherAuthLabel = /^(?:No authentication|OAuth or no authentication|无身份验证|OAuth 或无身份验证)$/i
+
+function isMetaPluginControl(label: string) {
+  return [addPluginLabel, customMcpLabel, pluginNameLabel, pluginUrlLabel, authLabel, otherAuthLabel].some(pattern => pattern.test(label))
+}
+
+function pluginControl(page: PluginPage, label: RegExp, capability: 'canPress' | 'canType') {
+  const matches = page.page?.controls.filter(control => control[capability] && label.test(control.label))
+  return matches?.length === 1 ? matches[0] : undefined
+}
+
+function pluginRows(page: PluginPage) {
+  return (Array.isArray(page.state.elements) ? page.state.elements.map(record) : [])
+    .filter(row => row.in_web_content === true && row.enabled !== false && row.is_password !== true)
+}
+
+function pluginFieldValue(page: PluginPage, control: ChromeControl): string | undefined {
+  const field = pluginRows(page).find(row => row.element_token === control.token)
+  if (!field) return
+  if (field.value == null || field.value === field.placeholder) return ''
+  return typeof field.value === 'string' ? field.value : undefined
+}
+
+/** A fixed-purpose entry point for the Meta card. It never grants OAuth or creates a plugin. */
+export async function prepareMetaAdsPluginInChrome(requestSignal: AbortSignal): Promise<MetaAdsPluginSetupResult> {
+  if (process.platform !== 'darwin' || requestSignal.aborted || activeRequest || pluginSetupActive) return 'unavailable'
+  const binary = computerUseBinary()
+  if (!binary) return 'unavailable'
+  pluginSetupActive = true
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(20_000)])
+  const driver = new ComputerUseDriver(binary)
+  try {
+    const permissions = await verifyComputerUseStatus()
+    if (signal.aborted || !permissions.accessibilityGranted) return 'unavailable'
+    await driver.initialize(signal)
+    await openBrowser('/usr/bin/open', ['-b', 'com.google.Chrome', CHATGPT_PLUGINS_URL], { signal, timeout: 5_000 })
+    let target: WindowTarget | undefined
+    const readPage = async (ready: (page: PluginPage) => boolean) => {
+      const deadline = Date.now() + 7_000
+      while (!signal.aborted && Date.now() < deadline) {
+        if (target) {
+          const result = await readNativeChrome(driver, target, signal, () => !signal.aborted, { expectedUrl: CHATGPT_PLUGINS_URL })
+          if (result.ok && ready(result)) return { page: result, target }
+        } else {
+          const list = await driver.call('list_windows', { on_screen_only: true }, signal)
+          if (list.isError === true) return
+          // Window titles may be absent without screen recording. The two AX
+          // address reads below identify the exact page before any action.
+          const windows = windowTargets(resultData(list), true)
+            .filter(window => window.chrome).slice(0, 3)
+          const matches: Array<{ page: PluginPage; target: WindowTarget }> = []
+          for (const window of windows) {
+            const result = await readNativeChrome(driver, window, signal, () => !signal.aborted, { expectedUrl: CHATGPT_PLUGINS_URL })
+            if (result.ok) matches.push({ page: result, target: window })
+          }
+          if (matches.length > 1) return
+          const match = matches[0]
+          if (match && ready(match.page)) {
+            target = match.target
+            return match
+          }
+        }
+        await delay(200, undefined, { signal })
+      }
+    }
+    const form = (page: PluginPage) =>
+      pluginRows(page).some(row => ['AXHeading', 'AXDialog', 'AXGroup'].includes(String(row.role)) &&
+        [row.label, row.title].some(label => typeof label === 'string' && customMcpLabel.test(label.trim()))) &&
+      !!pluginControl(page, pluginNameLabel, 'canType') && !!pluginControl(page, pluginUrlLabel, 'canType')
+    const act = async ({ page, target }: { page: PluginPage; target: WindowTarget }, token: string, text?: string) => {
+      if (signal.aborted || !token.startsWith(`${page.state.snapshot_id}:`)) return false
+      const result = await driver.call(text === undefined ? 'click' : 'type_text', {
+        target: { kind: 'window', pid: target.pid, window_id: target.nativeId },
+        // Chrome's native popup won't open in background mode.
+        delivery_mode: 'foreground', ui_tree_revision: page.state.ui_tree_revision, element_token: token,
+        ...(text === undefined ? {} : { text })
+      }, signal)
+      // An unconfirmed action can already have been delivered. Observe again and never replay it.
+      const data = resultData(result)
+      const unconfirmed = /action-unconfirmed/i.test(JSON.stringify(result))
+      return !signal.aborted && (unconfirmed || (result.isError !== true && !data.error))
+    }
+    let view = await readPage(page => form(page) || !!pluginControl(page, addPluginLabel, 'canPress') ||
+      !!pluginControl(page, customMcpLabel, 'canPress'))
+    if (!view) return 'needs-user'
+    if (!form(view.page)) {
+      if (!pluginControl(view.page, customMcpLabel, 'canPress')) {
+        const add = pluginControl(view.page, addPluginLabel, 'canPress')
+        if (!add || !await act(view, add.token)) return 'needs-user'
+        view = await readPage(page => !!pluginControl(page, customMcpLabel, 'canPress'))
+      }
+      const custom = view && pluginControl(view.page, customMcpLabel, 'canPress')
+      if (!view || !custom || !await act(view, custom.token)) return 'needs-user'
+      view = await readPage(form)
+    }
+    const fields = [[pluginNameLabel, pluginName], [pluginUrlLabel, META_ADS_MCP_URL]] as const
+    if (!view) return 'needs-user'
+    const initialPage = view.page
+    if (fields.some(([label, expected]) => {
+      const field = pluginControl(initialPage, label, 'canType')
+      const current = field && pluginFieldValue(initialPage, field)
+      return current !== '' && current !== expected
+    })) return 'needs-user'
+    for (const [label, value] of fields) {
+      const field = view && pluginControl(view.page, label, 'canType')
+      if (!view || !field) return 'needs-user'
+      const original = pluginFieldValue(view.page, field)
+      if (original === value) continue
+      if (original !== '') return 'needs-user'
+      if (!await act(view, field.token, value)) return 'needs-user'
+      view = await readPage(page => {
+        const updated = form(page) && pluginControl(page, label, 'canType')
+        return !!updated && pluginFieldValue(page, updated) === value
+      })
+    }
+    const oauthSelected = (page: PluginPage) => pluginRows(page).some(row => {
+      if (!['AXPopUpButton', 'AXComboBox', 'AXButton'].includes(String(row.role))) return false
+      const labels = [row.label, row.title].filter((label): label is string => typeof label === 'string').map(label => label.trim())
+      return (labels.some(label => authLabel.test(label)) && row.value === 'OAuth') ||
+        labels.some(label => /^OAuth$/i.test(label))
+    })
+    if (!view) return 'needs-user'
+    if (!oauthSelected(view.page)) {
+      const authentication = pluginControl(view.page, authLabel, 'canPress') ??
+        pluginControl(view.page, otherAuthLabel, 'canPress')
+      if (!authentication || !await act(view, authentication.token)) return 'needs-user'
+      const oauthOption = (page: PluginPage) => {
+        const matches = pluginRows(page).filter(row =>
+          ['AXMenuItem', 'AXListBoxOption', 'AXOption', 'AXRadioButton'].includes(String(row.role)) &&
+          Array.isArray(row.actions) && row.actions.includes('AXPress') && row.label === 'OAuth' &&
+          typeof row.element_token === 'string')
+        return matches.length === 1 ? String(matches[0].element_token) : undefined
+      }
+      view = await readPage(page => !!oauthOption(page))
+      const option = view && oauthOption(view.page)
+      if (!view || !option || !await act(view, option)) return 'needs-user'
+      view = await readPage(page => form(page) && oauthSelected(page))
+    }
+    if (!view || !form(view.page) || !oauthSelected(view.page)) return 'needs-user'
+    const name = pluginControl(view.page, pluginNameLabel, 'canType')
+    const url = pluginControl(view.page, pluginUrlLabel, 'canType')
+    return name && url && pluginFieldValue(view.page, name) === pluginName &&
+      pluginFieldValue(view.page, url) === META_ADS_MCP_URL ? 'ready-for-confirmation' : 'needs-user'
+  } catch {
+    return requestSignal.aborted ? 'unavailable' : 'needs-user'
+  } finally {
+    try { driver.close() } finally { pluginSetupActive = false }
+  }
 }
 
 function chromePageKey(url: URL): string {

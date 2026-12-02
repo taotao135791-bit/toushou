@@ -10,6 +10,8 @@ const open = vi.hoisted(() => vi.fn(async (_url: string) => {}))
 vi.mock('electron', () => ({ app: { getPath: () => dir }, BrowserWindow: { getAllWindows: () => [] }, shell: { openExternal: open } }))
 vi.mock('./CodexMetaClient', async original => ({ ...await original<typeof import('./CodexMetaClient')>(), withCodexAppServer: vi.fn(), withCodexMetaReader: vi.fn() }))
 vi.mock('./CodexMetaReporting', () => ({ readCodexMetaReport: vi.fn() }))
+const guide = vi.hoisted(() => vi.fn())
+vi.mock('../../computerUseBridge', () => ({ prepareMetaAdsPluginInChrome: guide }))
 vi.mock('../../boardRefresh', () => ({ invalidateBoardRefreshSource: vi.fn() }))
 
 beforeEach(() => {
@@ -60,8 +62,34 @@ it('guides missing components and requires a successful recheck after Meta autho
   vi.mocked(withCodexAppServer).mockImplementation(run => run(async () => ({ account: { type: 'chatgpt' } }), dir))
   vi.mocked(withCodexMetaReader).mockResolvedValueOnce(failure('connection_unavailable'))
   expect(await m.beginCodexMetaConnection()).toMatchObject({ connected: false, setup: 'meta_settings', status: 'waiting_for_user' })
-  expect(open).toHaveBeenLastCalledWith('https://chatgpt.com/#settings/Apps')
+  expect(open).toHaveBeenCalledTimes(1) // Only the CLI update link, until the user opens settings.
   expect(await m.openCodexMetaAuthorizationUrl('https://example.com')).toBe(false)
+  expect(await m.openCodexMetaAuthorizationUrl('https://chatgpt.com/plugins')).toBe(true)
+  expect(open).toHaveBeenLastCalledWith('https://chatgpt.com/plugins')
+  expect(guide).not.toHaveBeenCalled()
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...original, value: 'darwin' })
+  try {
+    guide.mockImplementationOnce((signal: AbortSignal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve('unavailable'), { once: true })
+    }))
+    const setup = m.prepareCodexMetaPlugin()
+    expect(m.prepareCodexMetaPlugin()).toBe(setup)
+    expect(guide).toHaveBeenCalledWith(expect.any(AbortSignal))
+    expect(await m.getCodexMetaConnectionStatus()).toMatchObject({ status: 'waiting_for_user', connected: false })
+    m.cancelCodexMetaConnection()
+    await expect(setup).resolves.toBe('unavailable')
+    expect(guide).toHaveBeenCalledOnce()
+
+    guide.mockResolvedValueOnce('ready-for-confirmation')
+    await expect(m.prepareCodexMetaPlugin()).resolves.toBe('ready-for-confirmation')
+    mockConnectedCodex()
+    expect(await m.getCodexMetaConnectionStatus()).toMatchObject({ status: 'connected', accountCount: 1 })
+    await expect(m.prepareCodexMetaPlugin()).resolves.toBe('unavailable')
+    expect(guide).toHaveBeenCalledTimes(2)
+  } finally {
+    Object.defineProperty(process, 'platform', original)
+  }
 })
 
 it('uses the same daily Codex report for native board refresh and preserves missing values', async () => {
@@ -97,6 +125,8 @@ it('opens the Meta authorization supplied by the connector and rechecks on retur
   expect(await m.beginCodexMetaConnection()).toMatchObject({ status: 'waiting_for_user', setup: 'meta', authorizationUrl: url })
   expect(open).toHaveBeenCalledOnce()
   expect(open).toHaveBeenCalledWith(url)
+  await expect(m.prepareCodexMetaPlugin()).resolves.toBe('unavailable')
+  expect(guide).not.toHaveBeenCalled()
   expect(await m.getCodexMetaConnectionStatus()).toMatchObject({ status: 'connected' })
 })
 

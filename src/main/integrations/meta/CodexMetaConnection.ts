@@ -3,13 +3,13 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { IPC_CHANNELS } from '../../../shared/constants'
-import type { MetaAdsConnectionSnapshot } from '../../../shared/connections'
+import { CHATGPT_PLUGINS_URL, type MetaAdsConnectionSnapshot, type MetaAdsPluginSetupResult } from '../../../shared/connections'
+import { prepareMetaAdsPluginInChrome } from '../../computerUseBridge'
 import { fetchCodexMetaAccounts } from './CodexMetaAccounts'
 import { failure, isFailure, object, readMetaPayload, withCodexAppServer, withCodexMetaReader } from './CodexMetaClient'
 import { invalidateBoardRefreshSource } from '../../boardRefresh'
 
 const META_ADS_DEFINITION = { id: 'meta-ads', kind: 'oauth' as const, label: 'Meta Ads', description: '通过 Meta 官方 Ads MCP 只读查询广告账户和表现。', capabilities: ['mcp'] }
-const META_SETTINGS = 'https://chatgpt.com/#settings/Apps'
 const CLI_SETUP = 'https://developers.openai.com/codex/cli'
 const marker = () => path.join(app.getPath('userData'), 'codex-meta-link')
 const initial = (): MetaAdsConnectionSnapshot => ({ definition: META_ADS_DEFINITION, connected: false, status: 'disconnected', source: 'codex' })
@@ -17,6 +17,7 @@ let snapshot = initial()
 let operation: { controller: AbortController; promise: Promise<MetaAdsConnectionSnapshot> } | undefined
 let checkedAt = 0
 let readAccess = new AbortController()
+let pluginSetup: { controller: AbortController; promise: Promise<MetaAdsPluginSetupResult> } | undefined
 const STATUS_RECHECK_INTERVAL = 5 * 60_000
 
 function linkage(): string | null {
@@ -47,6 +48,10 @@ export async function withCodexMetaReadAccess<T>(
 function publish(value: Partial<MetaAdsConnectionSnapshot>) {
   const previouslyConnected = snapshot.connected
   snapshot = { ...initial(), ...value }
+  if (snapshot.status !== 'waiting_for_user' || snapshot.setup !== 'meta_settings' || snapshot.authorizationUrl !== CHATGPT_PLUGINS_URL) {
+    pluginSetup?.controller.abort()
+    pluginSetup = undefined
+  }
   if (previouslyConnected && !snapshot.connected) invalidateReadAccess()
   for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC_CHANNELS.META_ADS_STATUS, snapshot)
   return snapshot
@@ -165,9 +170,10 @@ function verify(interactive: boolean) {
         if (!interactive && pendingMeta) return pendingMeta
         const installUrl = interactive ? await findMetaInstallUrl(signal) : undefined
         if (signal.aborted) return snapshot
-        const url = installUrl ?? META_SETTINGS
+        const url = installUrl ?? CHATGPT_PLUGINS_URL
         const value = publish({ status: 'waiting_for_user', setup: installUrl ? 'meta' : 'meta_settings', authorizationUrl: url })
-        if (interactive) void shell.openExternal(url).catch(() => {})
+        // Generic settings need instructions first. The card opens them on demand.
+        if (installUrl) void shell.openExternal(installUrl).catch(() => {})
         return value
       }
       return publish({ status: 'needs_attention', lastError: '暂时无法验证 Meta 账户，请检查网络和授权后重试。' })
@@ -188,6 +194,7 @@ function verify(interactive: boolean) {
 }
 
 export function getCodexMetaConnectionStatus() {
+  if (pluginSetup) return Promise.resolve(snapshot)
   if (operation) return snapshot.connected || snapshot.status === 'waiting_for_user' ? Promise.resolve(snapshot) : operation.promise
   if (snapshot.setup === 'meta' || snapshot.setup === 'meta_settings') return verify(false)
   if (linkage() === 'connected' && Date.now() - checkedAt >= STATUS_RECHECK_INTERVAL) {
@@ -198,7 +205,7 @@ export function getCodexMetaConnectionStatus() {
   return Promise.resolve(snapshot)
 }
 
-export function beginCodexMetaConnection() { return verify(true) }
+export function beginCodexMetaConnection() { return pluginSetup ? Promise.resolve(snapshot) : verify(true) }
 
 export function cancelCodexMetaConnection() {
   operation?.controller.abort()
@@ -212,8 +219,21 @@ export function disconnectCodexMetaConnection() {
   return cancelCodexMetaConnection()
 }
 
+export function prepareCodexMetaPlugin(): Promise<MetaAdsPluginSetupResult> {
+  if (pluginSetup) return pluginSetup.promise
+  if (process.platform !== 'darwin' || snapshot.connected || operation || snapshot.status === 'connecting' ||
+      (snapshot.status === 'waiting_for_user' && snapshot.setup !== 'meta_settings')) return Promise.resolve('unavailable')
+  publish({ status: 'waiting_for_user', setup: 'meta_settings', authorizationUrl: CHATGPT_PLUGINS_URL })
+  const controller = new AbortController()
+  const promise = prepareMetaAdsPluginInChrome(controller.signal).finally(() => {
+    if (pluginSetup?.controller === controller) pluginSetup = undefined
+  })
+  pluginSetup = { controller, promise }
+  return promise
+}
+
 export async function openCodexMetaAuthorizationUrl(url: string) {
-  if (snapshot.authorizationUrl !== url || (url !== META_SETTINGS && !authorizationUrl(url) && !metaAuthorizationUrl(url))) return false
+  if (snapshot.authorizationUrl !== url || (url !== CHATGPT_PLUGINS_URL && !authorizationUrl(url) && !metaAuthorizationUrl(url))) return false
   await shell.openExternal(url)
   return true
 }

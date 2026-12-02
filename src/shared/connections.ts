@@ -227,6 +227,10 @@ export interface TikTokAdsConnectionSnapshot {
   authorizationUrl?: string
 }
 
+export const CHATGPT_PLUGINS_URL = 'https://chatgpt.com/plugins'
+export const META_ADS_MCP_URL = 'https://mcp.facebook.com/ads'
+export type MetaAdsPluginSetupResult = 'ready-for-confirmation' | 'needs-user' | 'unavailable'
+
 /** Official Meta Ads connection. Credentials remain in Main. */
 export interface MetaAdsConnectionSnapshot {
   definition: ConnectionDefinition
