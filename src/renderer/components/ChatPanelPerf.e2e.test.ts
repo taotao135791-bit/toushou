@@ -36,6 +36,11 @@ describe('ChatPanel background metadata rendering', () => {
         resumes: [{ sessionId: 'idle-transcript', runEpoch: 41 }],
         stops: ['idle-transcript']
       })
+      expect(data.toolbarAppearance).toEqual({
+        flatAtRest: true, fullAccessRed: true, solidBolt: true, blackModelName: true,
+        disabledSend: true, enabledSend: true, lowEffortGray: true, highEffortGray: true,
+        maxEffortPurple: true
+      })
       expect(data.chatMenuWithinViewport).toBe(true)
       expect(data.effortInteraction).toEqual({
         insetMenu: true, themed: true, hiddenAuto: true, blueDrifts: true, peakDrifts: true,

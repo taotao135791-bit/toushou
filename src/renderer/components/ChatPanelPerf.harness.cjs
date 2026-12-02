@@ -71,6 +71,10 @@ app.whenReady().then(async () => {
     phase = 'open a picked image before and after an image-only send'
     const imageButton = `document.querySelector('button[aria-label^="View image"]')`
     const lightboxImage = `document.querySelector('dialog[open] img')`
+    const sendTrigger = `document.querySelector('.composer-send')`
+    const sendColor = `getComputedStyle(${sendTrigger}).backgroundColor`
+    const mutedSend = `${sendTrigger}?.getAttribute('aria-disabled') === 'true' && ${sendColor} === 'rgb(84, 126, 158)'`
+    const disabledSend = await js(`${mutedSend} && getComputedStyle(${sendTrigger}).color === 'rgb(255, 255, 255)'`)
     const viewImage = async () => {
       await waitFor(imageButton)
       await js(imageButton + '.click()')
@@ -82,6 +86,8 @@ app.whenReady().then(async () => {
     }
     await js(`document.querySelector('button[aria-label="Add content"]').click()`)
     await js("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Attach file').click()")
+    await waitFor(`${sendColor} === 'rgb(0, 118, 204)'`)
+    const enabledSend = await js(`getComputedStyle(${sendTrigger}).color === 'rgb(255, 255, 255)'`)
     const stagedImage = await viewImage()
     await js(`document.querySelector('button[aria-label="Send"]').click()`)
     await waitFor('window.chatPerfFixture.sentImages.length === 1')
@@ -91,6 +97,7 @@ app.whenReady().then(async () => {
     }
     phase = 'chat footer and context compaction'
     await js('window.chatPerfFixture.finishTurn()')
+    await waitFor(mutedSend)
     const usageButton = `document.querySelector('button[aria-label="Context usage and compaction"]')`
     const usageDialog = `document.querySelector('[role="dialog"][aria-label="Context usage and compaction"]')`
     await waitFor(`${usageButton}?.textContent.trim() === '358.5k tokens'`)
@@ -134,6 +141,45 @@ app.whenReady().then(async () => {
       await js(`[...(${thinkingMenu}).querySelectorAll('[data-thinking-choice]')].find(button => button.textContent.trim() === ${JSON.stringify(label)})?.click()`)
       await waitFor(`${thinkingTrigger}.dataset.effortLabel === ${JSON.stringify(label)}`)
     }
+    phase = 'composer toolbar colors and interaction shadows'
+    const permissionTrigger = `document.querySelector('button[aria-label="Permissions"]')`
+    const shadow = trigger => `getComputedStyle(${trigger}).boxShadow`
+    const clearBackground = trigger => `getComputedStyle(${trigger}).backgroundColor === 'rgba(0, 0, 0, 0)'`
+    wc.sendInputEvent({ type: 'mouseMove', x: 20, y: 100 })
+    const flatAtRest = await js(`${shadow(permissionTrigger)} === 'none' && ${shadow(modelTrigger)} === 'none' &&
+      ${clearBackground(permissionTrigger)} && ${clearBackground(modelTrigger)} && ${clearBackground(modelTrigger + '.parentElement')}`)
+    const fullAccessRed = await js(`${permissionTrigger}.textContent.trim() === 'Full access' &&
+      getComputedStyle(${permissionTrigger}.querySelector('span')).color === 'rgb(156, 56, 24)'`)
+    const solidBolt = await js(`${modelTrigger}.querySelector('svg').getAttribute('fill') === 'currentColor'`)
+    const blackModelName = await js(`getComputedStyle(${modelTrigger}.querySelector('.truncate')).color === 'rgb(27, 31, 34)'`)
+    for (const trigger of [permissionTrigger, modelTrigger]) {
+      const point = await js(`(() => { const { left, width, top, height } = ${trigger}.getBoundingClientRect()
+        return { x: Math.round(left + width / 2), y: Math.round(top + height / 2) } })()`)
+      wc.sendInputEvent({ type: 'mouseMove', ...point })
+      await waitFor(`${trigger}.matches(':hover') && ${shadow(trigger)} !== 'none'`)
+      wc.sendInputEvent({ type: 'mouseMove', x: 20, y: 100 })
+      await waitFor(`${shadow(trigger)} === 'none'`)
+      await js(`${trigger}.click()`)
+      await waitFor(`${trigger}.getAttribute('aria-expanded') === 'true' && ${shadow(trigger)} !== 'none'`)
+      await js(`${trigger}.click()`)
+      await waitFor(`${trigger}.getAttribute('aria-expanded') === 'false'`)
+    }
+    const effortColor = `getComputedStyle(${modelTrigger}.querySelector('[data-model-thinking-effort]')).color`
+    const checkGrayEffort = async () => {
+      const colors = await js(`(() => {
+        const trigger = ${modelTrigger}
+        const probe = document.createElement('span')
+        probe.style.cssText = 'color: rgb(var(--text-faint) / 1); display: none'
+        trigger.append(probe)
+        const expected = getComputedStyle(probe).color
+        probe.remove()
+        return { level: trigger.dataset.effortLabel, actual: ${effortColor}, expected }
+      })()`)
+      if (colors.actual !== colors.expected) console.log('TOOLBAR_EFFORT_COLORS ' + JSON.stringify(colors))
+      return colors.actual === colors.expected
+    }
+    const toolbarAppearance = { flatAtRest, fullAccessRed, solidBolt, blackModelName, disabledSend, enabledSend }
+    phase = 'DeepSeek session thinking selector'
     await showThinkingMenu()
     const deepSeekThinking = await thinkingLabels()
     // 合并调整器：弹窗含模型列表+强度区，更高；矮窗口下允许覆盖触发行，
@@ -241,10 +287,12 @@ app.whenReady().then(async () => {
       await checkMenu()
     }
     await drag(0, 1 / 3, 'Low')
+    toolbarAppearance.lowEffortGray = await checkGrayEffort()
     const lowPalette = await palette()
     const lowMorph = await morphAt()
     const blueDrifts = await particlesMoveLeft()
     await drag(1 / 3, 2 / 3, 'High')
+    toolbarAppearance.highEffortGray = await checkGrayEffort()
     const highPalette = await palette()
     const highMorph = await morphAt()
     await js(`(${slider}).focus()`)
@@ -252,6 +300,7 @@ app.whenReady().then(async () => {
     wc.sendInputEvent({ type: 'keyUp', keyCode: 'End' })
     await waitFor(`${thinkingTrigger}.dataset.effortLabel === 'Max'`)
     await checkMenu()
+    toolbarAppearance.maxEffortPurple = await js(`${effortColor} === 'rgb(136, 65, 233)'`)
     const peakPalette = await palette()
     const peakDrifts = await particlesMoveLeft()
     await setMotionPreference('reduce')
@@ -695,7 +744,7 @@ app.whenReady().then(async () => {
       resumes: await js('window.chatPerfFixture.computerUseContinues'),
       stops: await js('window.chatPerfFixture.computerUseStops')
     }
-    console.log('E2E_RESULT ' + JSON.stringify({ idleRecovery, taskProgress, computerUse, chatMenuWithinViewport, menuHeight: menuPlacement.height, effortInteraction, homeMenusBelow, deepSeekThinking, mediumOnlyThinking, plainThinking, thinkingSelections, background, renamed, status, permission, content, busyError, restoredThinking, activeThinking, interruptedThinking, boardStream: { shortReasoning, longReasoning, collapsedReasoning, processAutoOpened, processManuallyOpened, punctuation, afterPunctuation }, inlineActivity, projectionWork: { noAgent, closedAgent, openAgent, completedElapsed }, defaultRecovery, defaultRecovered, homeTray, trayConnections, plusGroup, expiredAdjust, mentionLabels, pickerAutoFocus, pickerUndo, mentionUndo, composerSwitch }))
+    console.log('E2E_RESULT ' + JSON.stringify({ idleRecovery, taskProgress, computerUse, toolbarAppearance, chatMenuWithinViewport, menuHeight: menuPlacement.height, effortInteraction, homeMenusBelow, deepSeekThinking, mediumOnlyThinking, plainThinking, thinkingSelections, background, renamed, status, permission, content, busyError, restoredThinking, activeThinking, interruptedThinking, boardStream: { shortReasoning, longReasoning, collapsedReasoning, processAutoOpened, processManuallyOpened, punctuation, afterPunctuation }, inlineActivity, projectionWork: { noAgent, closedAgent, openAgent, completedElapsed }, defaultRecovery, defaultRecovered, homeTray, trayConnections, plusGroup, expiredAdjust, mentionLabels, pickerAutoFocus, pickerUndo, mentionUndo, composerSwitch }))
   } catch (error) { console.log('E2E_RESULT ' + JSON.stringify({ fatal: String(error), phase, dimensions: await dimensions() })); process.exitCode = 1 }
   finally { clearTimeout(deadline); win?.destroy(); app.quit() }
 })

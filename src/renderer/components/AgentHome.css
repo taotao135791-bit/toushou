@@ -93,22 +93,12 @@
 
 .agent-home-composer .composer-permission-picker {
   padding-inline: 12px;
-  background: rgb(var(--bg-sunken));
-}
-
-.agent-home-composer .composer-permission-picker:hover {
-  background: rgb(var(--bg-selected));
 }
 
 .agent-home-composer .composer-send {
   width: 38px;
   height: 38px;
   margin-inline-start: clamp(6px, 2.3vw, 34px);
-}
-
-.agent-home-composer .composer-send:disabled {
-  background: color-mix(in srgb, rgb(var(--bg-sunken)), rgb(var(--bg-selected)) 55%);
-  color: rgb(var(--text-faint) / 0.72);
 }
 
 .agent-home-composer .composer-tray {
@@ -161,7 +151,18 @@
   gap: 0;
   min-width: 0;
   border-radius: 999px;
-  background: rgb(var(--bg-sunken) / 0.65);
+}
+
+.composer-toolbar-trigger {
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.composer-toolbar-trigger:enabled:is(:hover, :active, [aria-expanded='true']) {
+  background-color: rgb(var(--bg-sunken));
+}
+
+.composer-toolbar-trigger:enabled:is(:hover, :active, [aria-expanded='true']):not(:focus-visible) {
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.12), 0 0 0 1px var(--line);
 }
 
 .composer-model-control .composer-picker {
@@ -287,6 +288,7 @@
   to { transform: scale(1); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .composer-toolbar-trigger { transition: none; }
   .effort-fill::before, .effort-fill::after, .effort-glow,
   .picker-check-pop { animation: none; }
 }

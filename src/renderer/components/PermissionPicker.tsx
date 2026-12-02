@@ -5,10 +5,12 @@ import { useAppStore } from '../store'
 import { I18nKey, useT } from '../i18n'
 import MenuPortal from './MenuPortal'
 
+const FULL_ACCESS_TINT = 'text-[#9c3818] dark:text-[#ff9a78]'
+
 /**
  * Anchor color per mode — fixed semantics, not theme tokens, so raw Tailwind
  * palette classes work on both light and dark. Neutral for ask, cool colors
- * for restricted modes, orange for full access so elevated permission reads
+ * for restricted modes, warm red for full access so elevated permission reads
  * at a glance (the safety anchor).
  */
 const MODES: {
@@ -22,7 +24,7 @@ const MODES: {
   labelClass?: string
 }[] = [
   { value: 'ask', labelKey: 'settings.permissions.ask', descKey: 'permission.ask.desc', iconClass: 'text-cream-dim' },
-  { value: 'full', labelKey: 'settings.permissions.full', descKey: 'permission.full.desc', iconClass: 'text-orange-500', labelClass: 'text-orange-500' },
+  { value: 'full', labelKey: 'settings.permissions.full', descKey: 'permission.full.desc', iconClass: FULL_ACCESS_TINT, labelClass: FULL_ACCESS_TINT },
   // No short plain-language label key exists for no-bash, so its description
   // doubles as the label — the menu never shows the jargon "Bash".
   { value: 'no-bash', labelKey: 'permission.noBash.short', descKey: 'permission.noBash.desc', noteKey: 'composer.permissionNewSession', iconClass: 'text-sky-500' },
@@ -84,9 +86,10 @@ export default function PermissionPicker({ compact = false }: { compact?: boolea
           if (!locked) setOpen((v) => !v)
         }}
         disabled={locked || updating}
-        className="composer-picker composer-permission-picker focus-ring flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium whitespace-nowrap text-cream-dim transition-colors hover:bg-overlay hover:text-cream disabled:cursor-not-allowed disabled:opacity-60"
+        className="composer-picker composer-permission-picker composer-toolbar-trigger focus-ring flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium whitespace-nowrap text-cream-dim hover:text-cream disabled:cursor-not-allowed disabled:opacity-60"
         title={title}
         aria-label={t('composer.permissions')}
+        aria-expanded={open}
         aria-description={currentSessionId ? title : undefined}
       >
         <Shield size={12} className={`shrink-0 ${current?.iconClass ?? 'text-cream-dim'}`} />

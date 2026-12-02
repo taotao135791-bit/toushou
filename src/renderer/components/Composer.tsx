@@ -1571,10 +1571,10 @@ export default memo(function Composer({
                   disabled={!canSend}
                   title={t('composer.send')}
                   aria-label={t('composer.send')}
-                  className={`composer-send focus-ring h-[36px] w-[36px] shrink-0 rounded-full transition-colors duration-150 ${
+                  className={`composer-send focus-ring h-[36px] w-[36px] shrink-0 rounded-full text-white transition-colors duration-150 ${
                     canSend
-                      ? 'bg-accent text-[rgb(var(--bg-app))] hover:bg-accent-bright'
-                      : 'cursor-not-allowed bg-overlay-strong text-cream-faint'
+                      ? 'bg-[#0076cc] hover:bg-[#006ab9]'
+                      : 'cursor-not-allowed bg-[#547e9e]'
                   }`}
                 >
                   <ArrowUp size={16} strokeWidth={2.5} />
