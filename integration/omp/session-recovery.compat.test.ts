@@ -6,13 +6,13 @@ import YAML from 'yaml'
 import { spawnCommand } from '../../src/main/command'
 import { OmpSession, type OmpProcessLike } from '../../src/main/omp/OmpSession'
 import { configPath, makeExecRunner } from '../../src/main/omp/settings/OmpConfigCli'
-import type { RuntimeModelInfo } from '../../src/shared/types'
+import type { ProjectRecord, RuntimeModelInfo } from '../../src/shared/types'
 import { binaryAvailable, createIsolatedOmpEnvironment, requireBinary } from './isolated-runtime'
 
 vi.mock('../../src/main/omp', () => ({ detectCli: () => ({ command: 'omp' }) }))
 import { defaultPiAgentDir } from '../../src/main/piSettings'
 import { SessionRecovery } from '../../src/main/sessionRecovery'
-import { sessionDirCandidatesFor } from '../../src/main/sessionHistory'
+import { listSessionHistory, sessionDirCandidatesFor } from '../../src/main/sessionHistory'
 
 it.each([
   { configuration: 'independent default profile', namedProfile: false },
@@ -54,11 +54,14 @@ it.each([
     res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model: body.model, created: 1, choices: [choice] }) + '\n\ndata: [DONE]\n\n')
   })
   try {
-    const project = namedProfile
-      ? path.join(iso.homeDir, ...Array.from({ length: 6 }, (_, i) => `client-${i}-${'x'.repeat(48)}`), '项目 with spaces')
-      : path.join(iso.homeDir, '项目 with spaces')
+    const longWindowsSource = namedProfile && process.platform === 'win32'
+    const longProject = path.join(iso.homeDir, ...Array.from({ length: 6 }, (_, i) => `client-${i}-${'x'.repeat(48)}`), '项目 with spaces')
+    const shortProject = path.join(iso.homeDir, '项目 with spaces')
+    const project = namedProfile && !longWindowsSource ? longProject : shortProject
     await mkdir(project, { recursive: true })
     const workspace = await realpath(project)
+    if (longWindowsSource) await mkdir(longProject, { recursive: true })
+    const sourceWorkspace = longWindowsSource ? await realpath(longProject) : workspace
     for (const key of ['HOME', 'USERPROFILE', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR',
       'PI_CODING_AGENT_SESSION_DIR']) vi.stubEnv(key, iso.env[key])
     const agentDir = defaultPiAgentDir('omp')
@@ -78,12 +81,12 @@ it.each([
     await writeFile(path.join(agentDir, 'models.yml'), YAML.stringify({ providers: {
       localtest: localProvider('openai-completions', 'first'), otherlocal: localProvider('anthropic-messages', 'second')
     } }))
-    const [old] = sessionDirCandidatesFor(workspace, agentDir)
+    const [old] = sessionDirCandidatesFor(sourceWorkspace, agentDir)
     await mkdir(old, { recursive: true })
     const sourceFile = path.join(await realpath(old), 'fixture.jsonl')
     const sourceUuid = 'a6bc87c8-19a7-4da1-b14c-af30ecb2559a'
     const original = [
-      JSON.stringify({ type: 'session', version: 2, id: sourceUuid, cwd: namedProfile ? 'C:\\Old Workspace\\示例' : workspace }),
+      JSON.stringify({ type: 'session', version: 2, id: sourceUuid, cwd: namedProfile && !longWindowsSource ? 'C:\\Old Workspace\\示例' : sourceWorkspace }),
       JSON.stringify({ type: 'model_change', role: 'default', model: 'missing-provider/old-model', id: 'm', parentId: null }),
       JSON.stringify({ type: 'message', id: 'q', parentId: 'm', message: { role: 'user', content: 'Original question.' } }),
       JSON.stringify({ type: 'message', id: 'a', parentId: 'q', message: { role: 'assistant', provider: 'missing-provider', model: 'old-model', content: 'Original answer.' } }),
@@ -110,12 +113,30 @@ it.each([
     const models: RuntimeModelInfo[] = [['localtest', 'first'], ['otherlocal', 'second']].map(([provider, id]) => ({
       provider, id, selector: `${provider}/${id}`, name: id, reasoning: false, thinking: []
     }))
+    const projects: ProjectRecord[] = [workspace, ...(longWindowsSource ? [sourceWorkspace] : [])].map((target, index) => ({
+      id: 'fixture-' + index, name: 'Fixture ' + index, path: target, archived: false, missing: false, isDefault: index === 0, createdAt: 0
+    }))
     const recovery = new SessionRecovery({
-      agentDir: () => agentDir, projects: () => [], project: () => null, models: async () => models,
-      titles: () => () => undefined
+      agentDir: () => agentDir, projects: () => projects, project: id => projects.find(item => item.id === id) ?? null,
+      models: async () => models, titles: () => () => undefined
     })
-    const copy = await recovery.repairHistory(sourceFile, sourceUuid, workspace, models[0].selector)
-    if (!copy.ok) throw new Error(copy.error)
+    let copy: { uuid: string; filePath: string }
+    if (longWindowsSource) {
+      const owner = {}
+      const scan = await recovery.scan(owner)
+      if (!scan.ok) throw new Error(scan.error)
+      expect(scan.candidates).toHaveLength(1)
+      const restored = await recovery.restore(owner, [scan.candidates[0].id], models[0].selector)
+      if (!restored.ok) throw new Error(restored.error)
+      expect(restored.items[0]).toMatchObject({ status: 'restored', cwd: workspace, detail: '已放入默认工作区' })
+      const saved = (await listSessionHistory(workspace, agentDir)).find(item => item.uuid === restored.items[0].uuid)
+      if (!saved?.uuid) throw new Error('No restored conversation in the default workspace')
+      copy = { uuid: saved.uuid, filePath: saved.filePath }
+    } else {
+      const result = await recovery.repairHistory(sourceFile, sourceUuid, workspace, models[0].selector)
+      if (!result.ok) throw new Error(result.error)
+      copy = result
+    }
     for (const expectedModel of ['first', 'second']) {
       // Reopen with the file and its directory. No model override may mask a broken journal.
       const child = launch(copy.filePath)

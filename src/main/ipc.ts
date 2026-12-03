@@ -183,7 +183,7 @@ import { createSessionDeletionLocks } from './sessionDeletionLocks'
 import { readSessionTranscript, readSessionFileTranscript } from './sessionTranscript'
 import { defaultImportSourceDirectory, importSessionHistory } from './sessionImport'
 import type { SessionImportResult } from '../shared/sessionImport'
-import { SessionRecovery } from './sessionRecovery'
+import { isRecoveryWorkspacePathTooLong, SessionRecovery } from './sessionRecovery'
 import { HistorySessionGrantManager } from './historySessionGrant'
 import { forkNumberedSessionFile, forkSessionFile } from './sessionFork'
 import { applyWindowTheme, setThemeSourceMode } from './windowTheme'
@@ -1476,6 +1476,7 @@ export function registerIpc() {
           ownerWebContentsId: event.sender.id
         },
         async (filePath) => {
+          if (isRecoveryWorkspacePathTooLong(resolved.realPath)) return { error: 'workspace_path_too_long' }
           await runtimeSettings().waitForModelDiscovery()
           const isRepair = modelSelector !== undefined
           const repaired = isRepair

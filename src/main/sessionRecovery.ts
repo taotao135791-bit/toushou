@@ -15,6 +15,11 @@ interface RecoveryDependencies {
   titles: () => (filePath: string) => string | undefined
 }
 
+/** Windows cannot start OMP with a working directory over the Win32 limit. */
+export function isRecoveryWorkspacePathTooLong(workspace: string): boolean {
+  return process.platform === 'win32' && workspace.length >= 260
+}
+
 function recoveryError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code
   if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return '没有读取源文件或写入恢复副本的权限。'
@@ -191,12 +196,16 @@ export class SessionRecovery {
         try {
           const id = source.cwd && projectByPath.get(source.cwd)
           if (id) workspace = this.deps.project(id)
-          if (!workspace || workspace.archived || workspace.missing || workspace.path !== source.cwd) {
+          if (!workspace || workspace.archived || workspace.missing || workspace.path !== source.cwd || isRecoveryWorkspacePathTooLong(workspace.path)) {
             workspace = defaultId ? this.deps.project(defaultId) : null
           }
         } catch { workspace = null }
         if (!workspace || workspace.archived || workspace.missing || isProjectDeletionInProgress(workspace.path)) {
           items.push({ id, status: 'failed', detail: '目标工作区暂不可用，请稍后重试。' })
+          continue
+        }
+        if (isRecoveryWorkspacePathTooLong(workspace.path)) {
+          items.push({ id, status: 'failed', detail: '默认工作区路径太长，Windows 无法启动 Oh My Pi。请先在设置中更换默认工作区。' })
           continue
         }
         try {

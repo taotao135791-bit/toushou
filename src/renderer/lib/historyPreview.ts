@@ -44,6 +44,7 @@ export function historyResumeError(error: string | undefined): I18nKey {
   if (error === 'transcript_unavailable') return 'history.transcriptUnavailable'
   if (error === 'recovery_model_unavailable') return 'chat.previewModelUnavailable'
   if (error === 'saved_model_unavailable') return 'chat.previewSavedModelUnavailable'
+  if (error === 'workspace_path_too_long') return 'chat.previewWorkspacePathTooLong'
   if (error === 'recovery_copy_failed') return 'chat.previewCopyFailed'
   return 'history.restoreFailed'
 }
