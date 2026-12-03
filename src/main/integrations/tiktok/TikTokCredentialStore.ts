@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
-import { renameSync } from 'node:fs'
+import { lstatSync, renameSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { TikTokCredentialStorageError } from './tiktokCredentialStorageError'
 import { credentialStorage, type SecretBackend } from '../credentialStorage'
@@ -36,6 +36,7 @@ export interface TikTokStoredCredentials {
  */
 export class TikTokCredentialStore {
   readonly filePath: string
+  private readonly legacyFilePath?: string
   private readonly backend: SecretBackend
   private readonly coordinator: SecureStorageCoordinator
   private retryNativePending = false
@@ -46,10 +47,26 @@ export class TikTokCredentialStore {
   private verifiedEnvelope: string | null = null
 
   constructor(options: { filePath?: string; backend?: SecretBackend; coordinator?: SecureStorageCoordinator } = {}) {
-    const storage = credentialStorage(options.filePath ?? path.join(app.getPath('userData'), 'tiktok-ads-credentials.bin'), options.backend)
+    const oldPath = options.filePath ?? path.join(app.getPath('userData'), 'tiktok-ads-credentials.bin')
+    const storage = credentialStorage(oldPath, options.backend)
     this.filePath = storage.filePath
+    if (storage.filePath !== oldPath) this.legacyFilePath = oldPath
     this.backend = storage.backend
     this.coordinator = options.coordinator ?? (options.backend || process.platform === 'darwin' ? new SecureStorageCoordinator() : secureStorageCoordinator)
+  }
+
+  /** Probe file metadata without reading or unlocking the legacy Keychain envelope. */
+  hasUnmigratedKeychainEnvelope(): boolean {
+    if (!this.legacyFilePath) return false
+    try {
+      if (!lstatSync(this.legacyFilePath).isFile()) return false
+    } catch { return false }
+    try {
+      lstatSync(this.filePath)
+      return false
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    }
   }
 
   /** Snapshot the shared failure at the start of an explicit user action. */
