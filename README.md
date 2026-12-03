@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**v3.2.1（macOS）** 可从「设置 → 数据 → 恢复会话」找回旧会话，选择任意已配置的可用模型接着聊。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.2.1.md) · [开发者提交指南](docs/commit-and-release.md)
+**v3.2.2（macOS）** 旧会话可在只读预览中换模型续聊，受影响的连接和文案模型凭据改为本机加密保存。首次升级需重新配置相关凭据。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.2.2.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 
