@@ -842,8 +842,8 @@ export async function resumeSession(
   opts?: {
     /** A recovered copy may select the configured model explicitly at startup. */
     modelSelector?: string
-    /** Check known saved models before the CLI can migrate or write the journal. */
-    canRestoreModel?: (selector: string) => Promise<boolean>
+    /** GUI history opens share a live runtime for an already opened journal. */
+    reuseExisting?: boolean
     /** Remote channels must keep their downgraded access across resumes. */
     permissionMode?: PermissionMode
     origin?: 'feishu' | 'task'
@@ -855,12 +855,23 @@ export async function resumeSession(
   if (!isSessionFilePath(filePath)) return null
   const uuid = await readSessionUuid(filePath)
   if (!isSessionUuid(uuid) || isSessionMoving(uuid) || !existsSync(filePath)) return null
-  const { turns: metadata, currentModel, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
-  if (!opts?.modelSelector && opts?.canRestoreModel && currentModel && !await opts.canRestoreModel(currentModel)) {
-    throw new ResumeModelUnavailableError()
-  }
+  const { turns: metadata, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
   if (isSessionMoving(uuid) || !existsSync(filePath)) return null
-  const session = createSession(cwd, onEvent, {
+  const existing = opts?.reuseExisting ? listSessions().find(session =>
+    session.status !== 'error' && !session.remoteReadonly && path.relative(cwd, session.cwd) === '' &&
+    [session.sessionFile, session.resumeFrom].some(journal => journal && path.relative(filePath, journal) === '')
+  ) : undefined
+
+  let modelRestoreFailed = false
+  let restoring = true
+  const session = existing ?? createSession(cwd, event => {
+    if (restoring && event.type === 'error' && event.recoverable !== true &&
+        /Could not restore model |SessionModelRestoreError/.test(event.message)) {
+      modelRestoreFailed = true
+      return
+    }
+    onEvent(event)
+  }, {
     resumeSessionPath: filePath,
     draftSessionUuid: uuid,
     ...(opts?.modelSelector ? { modelSelector: opts.modelSelector } : {}),
@@ -882,10 +893,13 @@ export async function resumeSession(
     // unavailable — but never present an empty chat for a file that has turns.
     messages = await getSessionMessages(session.id, history)
     if (!messages || (messages.length === 0 && metadata.length > 0)) {
-      killSession(session.id)
+      restoring = false
+      if (!existing) killSession(session.id)
+      if (modelRestoreFailed) throw new ResumeModelUnavailableError()
       throw new ResumeTranscriptError()
     }
   }
+  restoring = false
   let metaIndex = 0
   for (const message of messages) {
     if (message.role !== 'user') continue

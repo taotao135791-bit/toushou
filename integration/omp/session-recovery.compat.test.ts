@@ -60,7 +60,9 @@ it.each([
     for (const key of ['HOME', 'USERPROFILE', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR',
       'PI_CODING_AGENT_SESSION_DIR']) vi.stubEnv(key, iso.env[key])
     const agentDir = defaultPiAgentDir('omp')
-    expect(await configPath(makeExecRunner(bin, { env: iso.env, envMode: 'replace', cwd: workspace }))).toBe(agentDir)
+    const runtimeConfigDir = await configPath(makeExecRunner(bin, { env: iso.env, envMode: 'replace', cwd: workspace }))
+    if (!runtimeConfigDir) throw new Error('OMP returned no config directory')
+    expect(path.relative(agentDir, runtimeConfigDir)).toBe('')
     await mkdir(agentDir, { recursive: true })
     const launch = (file: string) => spawnCommand(bin,
       ['--mode', 'rpc', '--session', file, '--no-tools', '--no-skills', '--no-extensions', '--no-rules', '--no-title'],
@@ -97,6 +99,7 @@ it.each([
     unavailable.stderr?.on('data', chunk => { failure += String(chunk) })
     try {
       await vi.waitFor(() => expect(unavailable.exitCode).toBe(1), { timeout: 15000 })
+      await unavailableClosed
       expect(failure).toContain('Could not restore model missing-provider/old-model')
     } finally {
       if (unavailable.exitCode === null) unavailable.kill()

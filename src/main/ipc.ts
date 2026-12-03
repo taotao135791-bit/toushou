@@ -184,7 +184,6 @@ import { readSessionTranscript, readSessionFileTranscript } from './sessionTrans
 import { defaultImportSourceDirectory, importSessionHistory } from './sessionImport'
 import type { SessionImportResult } from '../shared/sessionImport'
 import { SessionRecovery } from './sessionRecovery'
-import { parseModelSelector } from '../shared/modelSelector'
 import { HistorySessionGrantManager } from './historySessionGrant'
 import { forkNumberedSessionFile, forkSessionFile } from './sessionFork'
 import { applyWindowTheme, setThemeSourceMode } from './windowTheme'
@@ -1501,13 +1500,8 @@ export function registerIpc() {
           let resumed: Awaited<ReturnType<typeof resumeSession>>
           try {
             resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, journal, {
-              ...(typeof modelSelector === 'string' ? { modelSelector } : {
-                canRestoreModel: async selector => {
-                  if (!isValidModelSelector(selector)) return true
-                  const savedModel = parseModelSelector(selector)?.modelSelector ?? selector
-                  return (await runtimeSettings().listModels()).some(model => model.selector === savedModel)
-                }
-              }),
+              reuseExisting: true,
+              ...(typeof modelSelector === 'string' ? { modelSelector } : {}),
               ...(origin ? { origin } : {}),
               ...(initialTitle ? { initialTitle } : {}),
               ...(overlay?.metadata ? { initialTitleMetadata: overlay.metadata } : {})

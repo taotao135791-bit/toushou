@@ -167,15 +167,18 @@ export async function recoverSessionFile({ source, agentDir, workspace, model, t
   await mkdir(sessions, { recursive: true, mode: 0o700 })
   if (!(await lstat(sessions)).isDirectory() || path.relative(sessions, await realpath(sessions)) !== '') throw new Error('invalid-recovery-destination')
   const [preferred, hashed] = ompSessionDirCandidatesFor(workspace, agentDir, canonicalExistingPath)
-  let destination = path.join(sessions, path.basename(preferred))
+  const preferredName = path.basename(preferred)
+  const hashedDestination = path.join(sessions, path.basename(hashed))
+  // The flat name can exceed the volume's single component limit even when
+  // the nested project is valid. Windows can report that case as ENOENT.
+  const overComponentLimit = (process.platform === 'win32' ? preferredName.length : Buffer.byteLength(preferredName)) > 255
+  let destination = overComponentLimit ? hashedDestination : path.join(sessions, preferredName)
   try {
     await mkdir(destination, { recursive: true, mode: 0o700 })
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') throw error
-    // A valid nested project path can exceed a volume's single directory
-    // name limit once flattened. OMP and the history scanner also know the
-    // bounded hashed layout. Keep existing preferred-layout copies in place.
-    destination = path.join(sessions, path.basename(hashed))
+    const code = (error as NodeJS.ErrnoException).code
+    if (destination === hashedDestination || (code !== 'ENAMETOOLONG' && !(process.platform === 'win32' && code === 'ENOENT'))) throw error
+    destination = hashedDestination
     await mkdir(destination, { recursive: true, mode: 0o700 })
   }
   const assertDestination = async () => {

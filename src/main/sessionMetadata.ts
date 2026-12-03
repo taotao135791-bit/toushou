@@ -59,18 +59,17 @@ export function parseSessionEntries(content: string): SessionEntry[] {
   return entries
 }
 
-/**
- * Resolve the active path (leaf -> root, reversed) with cycle protection.
- * The active leaf is the LAST entry — matching OMP's session index, which sets
- * the leaf to the last inserted entry on rebuild.
- */
+/** Resolve the active path (leaf -> root, reversed) with cycle protection. */
 export function resolveActivePath(entries: SessionEntry[]): SessionEntry[] {
   const byId = new Map<string, SessionEntry>()
+  let leaf: SessionEntry | undefined
   for (const entry of entries) {
-    if (typeof entry.id === 'string') byId.set(entry.id, entry)
+    if (typeof entry.id !== 'string') continue
+    byId.set(entry.id, entry)
+    // OMP defaults to the last indexed row and records explicit branch switches.
+    if (entry.activeLeafId === null) leaf = undefined
+    else leaf = (typeof entry.activeLeafId === 'string' && byId.get(entry.activeLeafId)) || entry
   }
-  let leaf = entries[entries.length - 1]
-  for (let i = entries.length - 1; leaf && typeof leaf.id !== 'string' && i > 0; i--) leaf = entries[i - 1]
   if (!leaf) return []
 
   const active: SessionEntry[] = []
@@ -86,7 +85,7 @@ export function resolveActivePath(entries: SessionEntry[]): SessionEntry[] {
 }
 
 /** Reconstruct per-turn model/thinking from the active path only. */
-export async function reconstructSessionMetadata(sessionFile: string): Promise<{ turns: TurnExecutionMetadata[]; autoThinking?: boolean; currentModel?: string; promptImages?: ChatPromptImageRefs }> {
+export async function reconstructSessionMetadata(sessionFile: string): Promise<{ turns: TurnExecutionMetadata[]; autoThinking?: boolean; promptImages?: ChatPromptImageRefs }> {
   let text: string
   try {
     text = await readFile(sessionFile, 'utf8')
@@ -122,7 +121,7 @@ export async function reconstructSessionMetadata(sessionFile: string): Promise<{
     }
   }
 
-  return { turns: out, autoThinking, ...(currentModel && { currentModel }), ...(promptImages.size && { promptImages }) }
+  return { turns: out, autoThinking, ...(promptImages.size && { promptImages }) }
 }
 
 function asFiniteNumber(value: unknown): number | undefined {

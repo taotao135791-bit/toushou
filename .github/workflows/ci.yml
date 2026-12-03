@@ -85,6 +85,8 @@ jobs:
           pnpm exec vitest run
           src/main/sessionRecoverySources.test.ts
           src/main/__tests__/sessionDirLayout.test.ts
+          src/main/__tests__/sessionMetadata.test.ts
+          src/main/__tests__/sessionTranscript.test.ts
           src/main/sessionRecovery.test.ts
           src/main/recoverSessionFile.test.ts
           src/renderer/lib/historyResume.test.ts
