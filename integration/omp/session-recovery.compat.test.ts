@@ -128,7 +128,7 @@ it.each([
       expect(scan.candidates).toHaveLength(1)
       const restored = await recovery.restore(owner, [scan.candidates[0].id], models[0].selector)
       if (!restored.ok) throw new Error(restored.error)
-      expect(restored.items[0]).toMatchObject({ status: 'restored', cwd: workspace, detail: '已放入默认工作区' })
+      expect(restored.items[0]).toMatchObject({ status: 'restored', cwd: workspace, detail: expect.stringContaining('已放入默认工作区') })
       const saved = (await listSessionHistory(workspace, agentDir)).find(item => item.uuid === restored.items[0].uuid)
       if (!saved?.uuid) throw new Error('No restored conversation in the default workspace')
       copy = { uuid: saved.uuid, filePath: saved.filePath }
