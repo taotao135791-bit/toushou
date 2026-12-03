@@ -46,8 +46,13 @@ export class MetaAdsConnectionManager {
   private pendingVerification: { token: string; generation: number; promise: Promise<boolean> } | null = null
   constructor(options: { callbackPort?: number; credentialStore?: Store; fetchImpl?: Fetcher; openExternal?: (url: string) => Promise<void>; onChange?: (snapshot: MetaAdsConnectionSnapshot) => void; now?: () => number; probe?: (token: string) => Promise<ToolDescription[]> } = {}) {
     this.callbackPort = options.callbackPort ?? Number(new URL(META_ADS_REDIRECT_URI).port)
-    this.filePath = options.credentialStore ? undefined : path.join(app.getPath('userData'), 'meta-ads-pipeboard-credentials.bin')
-    this.store = options.credentialStore ?? new TikTokCredentialStore({ filePath: this.filePath })
+    if (options.credentialStore) {
+      this.store = options.credentialStore
+    } else {
+      const store = new TikTokCredentialStore({ filePath: path.join(app.getPath('userData'), 'meta-ads-pipeboard-credentials.bin') })
+      this.store = store
+      this.filePath = store.filePath
+    }
     this.fetcher = options.fetchImpl ?? proxyFetch
     this.open = options.openExternal ?? ((url) => shell.openExternal(url))
     this.onChange = options.onChange ?? (() => {})

@@ -885,7 +885,7 @@ export class FeishuConnectionManager {
 function friendlyError(error: unknown): string {
   const value = error instanceof Error ? error.message : String(error)
   if (/timeout|network|fetch|ECONN|ENOTFOUND/i.test(value)) return '暂时无法连接飞书服务，请检查网络后重试。'
-  if (/secure credential storage/i.test(value)) return '系统安全存储暂不可用，请完成系统钥匙串解锁后重试。'
+  if (/secure credential storage/i.test(value)) return '暂时无法访问本机凭据，请在连接页重试。'
   return value.replace(/[\r\n]+/g, ' ').slice(0, 240) || '飞书连接失败，请重试。'
 }
 

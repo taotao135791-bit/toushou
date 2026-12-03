@@ -167,6 +167,14 @@ The GUI does not store Current OMP credentials. Provider auth goes through the
 runtime's native login flow; keys live in the runtime's own store. GUI metadata
 (`electron-store`) never contains API keys, OAuth tokens, or credentials.
 
+On macOS, GUI connections that previously used Electron's Keychain-backed
+storage use the `local-credentials` folder in the app's data directory.
+The folder has mode `0700`. The AES-GCM key and encrypted credential files
+have mode `0600`. Programs running as the same macOS account can read both
+the key and the encrypted records. On the first upgrade, reconnect affected
+providers and re-add dedicated copywriting models. The prior credential files
+stay available to the old version.
+
 ## RPC capability semantics
 
 A capability is a runtime fact, not a UI guess:

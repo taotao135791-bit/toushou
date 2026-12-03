@@ -235,6 +235,9 @@ export default function AdsCopyModelsSection() {
         <h2 className="text-[14px] font-semibold text-cream">{t('adsCopy.section.title')}</h2>
       </div>
       <p className="mb-3 text-[12px] leading-5 text-cream-faint">{t('adsCopy.section.subtitle')}</p>
+      {rows?.length === 0 && window.electronAPI.platform === 'darwin' && (
+        <p className="mb-3 text-[12px] leading-5 text-cream-dim">{t('adsCopy.localReconnectNote')}</p>
+      )}
 
       <div className="mb-3 inline-flex rounded-full border border-line bg-ink-850 p-0.5 text-[12px]">
         {(['chat', 'pool'] as const).map((option) => (

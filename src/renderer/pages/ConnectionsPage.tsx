@@ -357,6 +357,11 @@ export default function ConnectionsPage() {
     ?? (isFailed ? snapshot.lastError || t('connections.errorHint') : null)
     ?? (snapshot.status === 'needs_attention' ? snapshot.lastError || t('connections.feishuAdminApprovalRequired') : null)
   const feishuBadge = statusBadges[feishuStatus]
+  const showReconnectNote = window.electronAPI.platform === 'darwin' && (
+    (selected === 'feishu' && feishuStatus === 'disconnected') ||
+    ((selected === 'tiktok' || selected === 'appsflyer' || selected === 'adjust') &&
+      overviewStatuses[selected] === 'disconnected')
+  )
   const badgeFor = (id: ConnectionOverviewId) => statusBadges[overviewStatuses[id] ?? 'checking']
   const overview: OverviewEntry[] = [
     { id: 'feishu', title: t('connections.feishu'), description: 'connections.overview.feishu', icon: <BrandIcon brand="feishu" size={25} />, badge: feishuBadge },
@@ -395,6 +400,9 @@ export default function ConnectionsPage() {
             <div className="mt-4"><UpcomingMeasurementPartners /></div>
           </div>
           <div ref={detailPane} hidden={!selected} tabIndex={-1} role="region" aria-label={detailTitle} className="outline-none">
+          {showReconnectNote && <p className="mb-3 px-1 text-[12px] leading-5 text-cream-dim">
+            {t(selected === 'feishu' ? 'connections.feishuLocalReconnectNote' : 'connections.localReconnectNote')}
+          </p>}
           {/* Keep the existing authorization and edit state mounted when returning to the overview. */}
           <div hidden={selected !== 'feishu'} data-connection-detail="feishu">
           <section className="overflow-hidden rounded-2xl border border-line bg-ink-850" aria-labelledby="feishu-connection-heading">

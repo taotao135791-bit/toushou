@@ -1,12 +1,12 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { renameSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { TikTokCredentialStorageError } from './tiktokCredentialStorageError'
+import { credentialStorage, type SecretBackend } from '../credentialStorage'
 import { SecureStorageCoordinator, secureStorageCoordinator } from '../secureStorageCoordinator'
 import path from 'node:path'
 import { normalizeTikTokAdvertiserIds } from '../../../shared/tiktokReport'
-import type { SecretBackend } from '../feishu/FeishuCredentialStore'
 
 export interface TikTokStoredCredentials {
   /** Dynamic-client-registration client id (RFC 7591). */
@@ -29,19 +29,13 @@ export interface TikTokStoredCredentials {
   savedAt: number
 }
 
-const electronBackend: SecretBackend = {
-  isAvailable: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (value) => safeStorage.encryptString(value),
-  decrypt: (value) => safeStorage.decryptString(value)
-}
-
 /**
  * Main-only credential storage for the TikTok Ads MCP connection — the same
  * encrypted-envelope pattern as the Feishu store: the plaintext client secret
  * and OAuth tokens never enter electron-store or the renderer process.
  */
 export class TikTokCredentialStore {
-  private readonly filePath: string
+  readonly filePath: string
   private readonly backend: SecretBackend
   private readonly coordinator: SecureStorageCoordinator
   private retryNativePending = false
@@ -52,9 +46,10 @@ export class TikTokCredentialStore {
   private verifiedEnvelope: string | null = null
 
   constructor(options: { filePath?: string; backend?: SecretBackend; coordinator?: SecureStorageCoordinator } = {}) {
-    this.filePath = options.filePath ?? path.join(app.getPath('userData'), 'tiktok-ads-credentials.bin')
-    this.backend = options.backend ?? electronBackend
-    this.coordinator = options.coordinator ?? (options.backend ? new SecureStorageCoordinator() : secureStorageCoordinator)
+    const storage = credentialStorage(options.filePath ?? path.join(app.getPath('userData'), 'tiktok-ads-credentials.bin'), options.backend)
+    this.filePath = storage.filePath
+    this.backend = storage.backend
+    this.coordinator = options.coordinator ?? (options.backend || process.platform === 'darwin' ? new SecureStorageCoordinator() : secureStorageCoordinator)
   }
 
   /** Snapshot the shared failure at the start of an explicit user action. */
