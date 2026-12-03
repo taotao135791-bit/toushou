@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { pipeline, Readable } from 'node:stream'
 import { constants as zlibConstants, createGunzip } from 'node:zlib'
-import { defaultPiAgentDir } from './piSettings'
+import { defaultPiAgentDir, ompConfigRoot } from './piSettings'
 import { indexRecoveryTar, readTarRange, type RecoveryTar } from './sessionRecoveryTar'
 
 /** Main-only descriptors, obtained from native-picked directories or a runtime session root. */
@@ -45,11 +45,20 @@ const METADATA_TYPES = new Set(['session', 'title', 'title_change', 'model_chang
 
 /** OMP and Pi have independent homes. A deliberately isolated agent must stay isolated. */
 export async function defaultRecoveryRoots(agentDir = defaultPiAgentDir(), home = homedir()): Promise<string[]> {
-  const omp = path.join(home, '.omp')
-  const standard = [path.join(omp, 'agent'), path.join(home, '.pi', 'agent')]
+  const standardOmp = path.join(home, '.omp')
+  const legacy = path.join(home, '.pi', 'agent')
   const agents = new Set([agentDir])
-  if (standard.some(directory => path.relative(directory, agentDir) === '')) {
-    for (const dir of standard) agents.add(dir)
+  const omp = path.relative(legacy, agentDir) === '' ? standardOmp :
+    [ompConfigRoot(home), standardOmp].find(root => {
+      if (path.relative(path.join(root, 'agent'), agentDir) === '') return true
+      const relativeProfile = path.relative(path.join(root, 'profiles'), agentDir)
+      const profileParts = relativeProfile.split(path.sep)
+      return !path.isAbsolute(relativeProfile) && profileParts.length === 2 &&
+        profileParts[0] !== '..' && profileParts[1] === 'agent'
+    })
+  if (omp) {
+    agents.add(path.join(omp, 'agent'))
+    if (omp === standardOmp) agents.add(legacy)
     const profiles = path.join(omp, 'profiles')
     try {
       if ((await lstat(profiles)).isDirectory()) {
@@ -189,11 +198,20 @@ async function* sourceChunks(source: RecoverySource, byteLimit?: number, onTrunc
   }
 }
 
-// Native journals are UTF-8. Windows editors/PowerShell can save a backup as BOM-marked UTF-16.
+// Native journals are UTF-8. Windows editors can save backups as UTF-16
+// without a BOM. Literal NULs in two consecutive ASCII JSON code units
+// distinguish this from UTF-8 and from one damaged byte in the first line.
 function decoderFor(bytes: Buffer): TextDecoder {
-  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
-    : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8'
-  return new TextDecoder(encoding)
+  const [first, second, third, fourth] = bytes.subarray(0, 4)
+  const jsonStart = (byte: number) => byte === 0x7b || byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d
+  const ascii = (byte: number) => byte > 0 && byte < 0x80
+  if ((first === 0xff && second === 0xfe) || (jsonStart(first) && second === 0 && ascii(third) && fourth === 0)) {
+    return new TextDecoder('utf-16le')
+  }
+  if ((first === 0xfe && second === 0xff) || (first === 0 && jsonStart(second) && third === 0 && ascii(fourth))) {
+    return new TextDecoder('utf-16be')
+  }
+  return new TextDecoder('utf-8')
 }
 
 async function* decodedText(chunks: AsyncIterable<Buffer>): AsyncGenerator<string> {
@@ -202,7 +220,7 @@ async function* decodedText(chunks: AsyncIterable<Buffer>): AsyncGenerator<strin
   for await (let chunk of chunks) {
     if (!decoder) {
       if (first.length) chunk = Buffer.concat([first, chunk])
-      if (chunk.length < 2) { first = chunk; continue }
+      if (chunk.length < 4) { first = chunk; continue }
       decoder = decoderFor(chunk)
     }
     yield decoder.decode(chunk, { stream: true })
@@ -247,7 +265,9 @@ function shortTitle(value: unknown): string | undefined {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 80) || undefined : undefined
 }
 
-async function sourceInfo(root: string, filePath: string): Promise<RecoverySource | undefined> {
+/** Take a verified snapshot of a file selected by Main within an authorized root. */
+export async function inspectRecoverySource(root: string, filePath: string): Promise<RecoverySource | undefined> {
+  if (!within(root, filePath)) return
   const info = await lstat(filePath, { bigint: true })
   if (!info.isFile()) return
   const source: RecoverySource = {
@@ -372,7 +392,7 @@ export async function discoverRecoverySources(roots: readonly string[], profileR
           if (item.isDirectory()) pending.push(candidate)
           if (!item.isFile() || !(SOURCE_NAME.test(item.name) || TAR_NAME.test(item.name) || MOVE_STAGING_NAME.test(item.name))) continue
           try {
-            const source = await sourceInfo(root, candidate)
+            const source = await inspectRecoverySource(root, candidate)
             if (source) {
               if (blobRoot) source.blobRoot = blobRoot
               sources.push(source)

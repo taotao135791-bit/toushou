@@ -91,6 +91,7 @@ import {
   getSessionStats,
   listSessionCommands,
   compactSession,
+  ResumeModelUnavailableError,
   ResumeTranscriptError,
   steer,
   followUp,
@@ -183,6 +184,7 @@ import { readSessionTranscript, readSessionFileTranscript } from './sessionTrans
 import { defaultImportSourceDirectory, importSessionHistory } from './sessionImport'
 import type { SessionImportResult } from '../shared/sessionImport'
 import { SessionRecovery } from './sessionRecovery'
+import { parseModelSelector } from '../shared/modelSelector'
 import { HistorySessionGrantManager } from './historySessionGrant'
 import { forkNumberedSessionFile, forkSessionFile } from './sessionFork'
 import { applyWindowTheme, setThemeSourceMode } from './windowTheme'
@@ -1463,8 +1465,7 @@ export function registerIpc() {
 
   ipcMain.handle(
     IPC_CHANNELS.OMP_RESUME_SESSION,
-    async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown) => {
-      await runtimeSettings().waitForModelDiscovery()
+    async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown, modelSelector?: unknown) => {
       const resolved = requireGrant(grantId)
       if (!resolved || typeof historyId !== 'string') return null
       bindHistorySessionGrantOwnerCleanup(event)
@@ -1476,12 +1477,19 @@ export function registerIpc() {
           ownerWebContentsId: event.sender.id
         },
         async (filePath) => {
+          await runtimeSettings().waitForModelDiscovery()
+          const isRepair = modelSelector !== undefined
+          const repaired = isRepair
+            ? await sessionRecovery.repairHistory(filePath, historySessionGrantManager.descriptorUuid(historyId) ?? undefined, resolved.realPath, modelSelector)
+            : null
+          if (repaired && !repaired.ok) return { error: repaired.error }
+          const journal = repaired?.filePath ?? filePath
           await sessionOriginIndex.ready()
           // Provenance survives the restart through the origin index: pass it
           // back into the resumed session so the live row regains its badge,
           // and refresh the recording (the file may have been re-created).
           const origin = sessionOriginIndex.lookup(filePath)
-          if (origin) sessionOriginIndex.record(filePath, origin)
+          if (origin) sessionOriginIndex.record(journal, origin)
           // The session must be BORN with its durable overlay title: the
           // renderer pulls the live registry on the 'connected' event, seconds
           // before this handler's response arrives — a title patched after
@@ -1489,10 +1497,17 @@ export function registerIpc() {
           const overlay = sessionTitleOverlays().get(normalizeSessionTitleFile(filePath))
           const overlayTitle = overlay?.title
           const disk = overlayTitle ? null : await readSessionHistoryMetadata(filePath)
-          const initialTitle = overlayTitle ?? disk?.title
+          const initialTitle = repaired?.title ?? overlayTitle ?? disk?.title
           let resumed: Awaited<ReturnType<typeof resumeSession>>
           try {
-            resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, filePath, {
+            resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, journal, {
+              ...(typeof modelSelector === 'string' ? { modelSelector } : {
+                canRestoreModel: async selector => {
+                  if (!isValidModelSelector(selector)) return true
+                  const savedModel = parseModelSelector(selector)?.modelSelector ?? selector
+                  return (await runtimeSettings().listModels()).some(model => model.selector === savedModel)
+                }
+              }),
               ...(origin ? { origin } : {}),
               ...(initialTitle ? { initialTitle } : {}),
               ...(overlay?.metadata ? { initialTitleMetadata: overlay.metadata } : {})
@@ -1502,9 +1517,10 @@ export function registerIpc() {
             // Report this distinctly so the GUI keeps the row and tells the
             // user, instead of opening a blank chat that reads as data loss.
             if (error instanceof ResumeTranscriptError) return { error: 'transcript_unavailable' }
-            throw error
+            if (error instanceof ResumeModelUnavailableError) return { error: 'saved_model_unavailable' }
+            return { error: 'resume_failed' }
           }
-          if (!resumed) return null
+          if (!resumed) return { error: 'resume_failed' }
           const metadata = overlay?.metadata
           const source = metadata?.source ?? (overlayTitle ? 'manual' : undefined)
           if (source) {
@@ -1517,7 +1533,7 @@ export function registerIpc() {
           const { resumeFrom: _resumeFrom, sessionFile: _sessionFile, ...session } = resumed.session
           return {
             ...resumed,
-            session: { ...session, resumedHistoryId: historyId }
+            session: isRepair ? session : { ...session, resumedHistoryId: historyId }
           }
         }
       )

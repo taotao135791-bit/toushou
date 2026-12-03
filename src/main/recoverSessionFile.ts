@@ -166,9 +166,18 @@ export async function recoverSessionFile({ source, agentDir, workspace, model, t
   const sessions = sessionsRoot(profile)
   await mkdir(sessions, { recursive: true, mode: 0o700 })
   if (!(await lstat(sessions)).isDirectory() || path.relative(sessions, await realpath(sessions)) !== '') throw new Error('invalid-recovery-destination')
-  const [preferred] = ompSessionDirCandidatesFor(workspace, agentDir, canonicalExistingPath)
-  const destination = path.join(sessions, path.basename(preferred))
-  await mkdir(destination, { recursive: true, mode: 0o700 })
+  const [preferred, hashed] = ompSessionDirCandidatesFor(workspace, agentDir, canonicalExistingPath)
+  let destination = path.join(sessions, path.basename(preferred))
+  try {
+    await mkdir(destination, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') throw error
+    // A valid nested project path can exceed a volume's single directory
+    // name limit once flattened. OMP and the history scanner also know the
+    // bounded hashed layout. Keep existing preferred-layout copies in place.
+    destination = path.join(sessions, path.basename(hashed))
+    await mkdir(destination, { recursive: true, mode: 0o700 })
+  }
   const assertDestination = async () => {
     if (!(await lstat(destination)).isDirectory() || path.relative(destination, await realpath(destination)) !== '') throw new Error('invalid-recovery-destination')
   }

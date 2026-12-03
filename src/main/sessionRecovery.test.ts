@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -97,4 +97,24 @@ it('uses a registered source project, and rechecks it before restoring after the
   expect(await recovery.restore(owner, [file.id], model.selector)).toMatchObject({ items: [{ status: 'restored', cwd: original.path }] })
   original.archived = true
   expect(await recovery.restore(owner, [file.id], model.selector)).toMatchObject({ items: [{ status: 'restored', cwd: workspace }] })
+})
+
+it('repairs only the authorized history identity with a configured model and keeps the source', async () => {
+  const file = path.join(backup, 'original.jsonl')
+  const uuid = '3a269fb2-b559-4783-b93e-2110bebddac9'
+  const original = [
+    { type: 'session', id: uuid, cwd: '/retired-project' },
+    { type: 'model_change', role: 'default', model: 'retired-provider/old' },
+    { type: 'message', message: { role: 'user', content: 'Recoverable history' } }
+  ].map(row => JSON.stringify(row)).join('\n')
+  await writeFile(file, original)
+
+  expect(await recovery.repairHistory(file, uuid, workspace, 'unknown/model')).toEqual({ ok: false, error: 'recovery_model_unavailable' })
+  expect(await recovery.repairHistory(file, 'different-source', workspace, model.selector)).toEqual({ ok: false, error: 'recovery_copy_failed' })
+  const result = await recovery.repairHistory(file, uuid, workspace, model.selector)
+  if (!result.ok) throw Error(result.error)
+  expect(result.uuid).not.toBe(uuid)
+  expect(await readFile(file, 'utf8')).toBe(original)
+  expect(await recovery.repairHistory(file, uuid, workspace, model.selector)).toEqual(result)
+  expect(await listSessionHistory(workspace, agentDir)).toContainEqual(expect.objectContaining({ uuid: result.uuid }))
 })

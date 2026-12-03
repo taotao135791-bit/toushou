@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/mock/userData' } }))
 
-import { hashedSessionDirCandidatesFor, sessionDirCandidatesFor } from '../sessionHistory'
+import { hashedSessionDirCandidatesFor, ompSessionDirCandidatesFor, sessionDirCandidatesFor } from '../sessionHistory'
 import { homedir, tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -48,4 +48,15 @@ describe('hashed session dir layout (OMP 17.2+)', () => {
     expect(candidates).toHaveLength(2)
     expect(path.basename(candidates[1])).toBe(`home-project-${hash}`)
   })
+})
+
+it('finds the temporary-session slug when the OMP home is itself under TMPDIR', () => {
+  const home = path.join(path.resolve('synthetic-root'), 'home')
+  const temp = path.dirname(home)
+  const project = path.join(home, 'Documents', '投手工作区')
+  const sessionDir = path.resolve('synthetic-agent')
+  const resolve = (name: string) => name === homedir() ? home : name === tmpdir() ? temp : name
+  const candidates = ompSessionDirCandidatesFor(project, sessionDir, resolve).map(directory => path.basename(directory))
+  expect(candidates).toContain('-Documents-投手工作区')
+  expect(candidates).toContain('-tmp-home-Documents-投手工作区')
 })

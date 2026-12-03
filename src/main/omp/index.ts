@@ -823,6 +823,13 @@ export class ResumeTranscriptError extends Error {
   }
 }
 
+export class ResumeModelUnavailableError extends Error {
+  constructor() {
+    super('saved session model is unavailable')
+    this.name = 'ResumeModelUnavailableError'
+  }
+}
+
 /**
  * Resume a persisted session file as a new live session and return it together
  * with its transcript in one round-trip. Returns null when the path is not a
@@ -833,6 +840,10 @@ export async function resumeSession(
   onEvent: (event: SessionEvent) => void,
   filePath: string,
   opts?: {
+    /** A recovered copy may select the configured model explicitly at startup. */
+    modelSelector?: string
+    /** Check known saved models before the CLI can migrate or write the journal. */
+    canRestoreModel?: (selector: string) => Promise<boolean>
     /** Remote channels must keep their downgraded access across resumes. */
     permissionMode?: PermissionMode
     origin?: 'feishu' | 'task'
@@ -844,9 +855,15 @@ export async function resumeSession(
   if (!isSessionFilePath(filePath)) return null
   const uuid = await readSessionUuid(filePath)
   if (!isSessionUuid(uuid) || isSessionMoving(uuid) || !existsSync(filePath)) return null
+  const { turns: metadata, currentModel, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
+  if (!opts?.modelSelector && opts?.canRestoreModel && currentModel && !await opts.canRestoreModel(currentModel)) {
+    throw new ResumeModelUnavailableError()
+  }
+  if (isSessionMoving(uuid) || !existsSync(filePath)) return null
   const session = createSession(cwd, onEvent, {
     resumeSessionPath: filePath,
     draftSessionUuid: uuid,
+    ...(opts?.modelSelector ? { modelSelector: opts.modelSelector } : {}),
     ...(opts?.initialTitle ? { initialTitle: opts.initialTitle } : {}),
     ...(opts?.initialTitleMetadata ? { initialTitleMetadata: opts.initialTitleMetadata } : {}),
     ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
@@ -856,7 +873,6 @@ export async function resumeSession(
   // Reconstruct per-turn model/thinking from the durable session JSONL and tag
   // each user message. Steer kind is already set by mapAgentMessages from the
   // `steering` flag. Unknown (unrecorded) metadata stays unknown — never guessed.
-  const { turns: metadata, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
   const history = { filePath, promptImages }
   let messages = await getSessionMessages(session.id, history)
   session.autoThinking ??= autoThinking

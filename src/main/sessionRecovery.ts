@@ -5,7 +5,7 @@ import type { ProjectRecord, RuntimeModelInfo } from '../shared/types'
 import { isValidModelSelector } from './omp/settings/modelSelector'
 import { isProjectDeletionInProgress } from './projectDeletionGate'
 import { recoverSessionFile } from './recoverSessionFile'
-import { defaultRecoveryRoots, discoverRecoverySources, readRecoverySource, type RecoverySource } from './sessionRecoverySources'
+import { defaultRecoveryRoots, discoverRecoverySources, inspectRecoverySource, readRecoverySource, type RecoverySource } from './sessionRecoverySources'
 
 interface RecoveryDependencies {
   agentDir: () => string
@@ -60,6 +60,40 @@ export class SessionRecovery {
   constructor(private readonly deps: RecoveryDependencies) {}
 
   writingTo(workspace: string): boolean { return this.writes.has(workspace) }
+
+  /** Main supplies the path and UUID from a resolved history capability. */
+  async repairHistory(filePath: string, sourceUuid: string | undefined, workspace: string, selector: unknown): Promise<
+    | { ok: true; filePath: string; uuid: string; title: string }
+    | { ok: false; error: 'recovery_model_unavailable' | 'recovery_copy_failed' }
+  > {
+    if (typeof selector !== 'string' || !isValidModelSelector(selector)) {
+      return { ok: false, error: 'recovery_model_unavailable' }
+    }
+    const model = (await this.deps.models().catch(() => [])).find(candidate => candidate.selector === selector)
+    if (!model) return { ok: false, error: 'recovery_model_unavailable' }
+    try {
+      const source = await inspectRecoverySource(path.dirname(filePath), filePath)
+      if (!source || !sourceUuid || source.uuid !== sourceUuid || unavailableSource(source)) {
+        return { ok: false, error: 'recovery_copy_failed' }
+      }
+      const copy = await this.writeCopy(source, workspace, model, this.deps.titles()(filePath), this.deps.agentDir())
+      return { ok: true, filePath: copy.filePath, uuid: copy.uuid, title: copy.title }
+    } catch {
+      return { ok: false, error: 'recovery_copy_failed' }
+    }
+  }
+
+  private async writeCopy(source: RecoverySource, workspace: string, model: RuntimeModelInfo, title: string | undefined, agentDir: string) {
+    if (isProjectDeletionInProgress(workspace)) throw new Error('project-deletion-in-progress')
+    this.writes.set(workspace, (this.writes.get(workspace) ?? 0) + 1)
+    try {
+      return await recoverSessionFile({ source, agentDir, workspace, title, model: { provider: model.provider, modelId: model.id } })
+    } finally {
+      const remaining = this.writes.get(workspace)! - 1
+      if (remaining) this.writes.set(workspace, remaining)
+      else this.writes.delete(workspace)
+    }
+  }
 
   async preview(owner: object, id: unknown): Promise<RecoveryPreviewResult> {
     const source = typeof id === 'string' && this.inventories.get(owner)?.get(id)
@@ -165,12 +199,8 @@ export class SessionRecovery {
           items.push({ id, status: 'failed', detail: '目标工作区暂不可用，请稍后重试。' })
           continue
         }
-        this.writes.set(workspace.path, (this.writes.get(workspace.path) ?? 0) + 1)
         try {
-          const copy = await recoverSessionFile({
-            source, agentDir, workspace: workspace.path, title: title(source.filePath),
-            model: { provider: model.provider, modelId: model.id }
-          })
+          const copy = await this.writeCopy(source, workspace.path, model, title(source.filePath), agentDir)
           const notes = []
           if (workspace.isDefault && source.cwd !== workspace.path) notes.push('已放入默认工作区')
           if (copy.skippedRows) notes.push(`有 ${copy.skippedRows} 处记录或附件不完整，已保留可读内容`)
@@ -178,10 +208,6 @@ export class SessionRecovery {
             ...(notes.length ? { detail: notes.join(' · ') } : {}) })
         } catch (error) {
           items.push({ id, status: 'failed', detail: recoveryError(error) })
-        } finally {
-          const remaining = this.writes.get(workspace.path)! - 1
-          if (remaining) this.writes.set(workspace.path, remaining)
-          else this.writes.delete(workspace.path)
         }
       }
       return { ok: true, items }

@@ -50,7 +50,8 @@ export function parseSessionEntries(content: string): SessionEntry[] {
   for (const line of content.split('\n')) {
     if (!line.trim()) continue
     try {
-      entries.push(JSON.parse(line) as SessionEntry)
+      const entry: unknown = JSON.parse(line)
+      if (isRecord(entry) && !Array.isArray(entry)) entries.push(entry as SessionEntry)
     } catch {
       // skip malformed line
     }
@@ -68,7 +69,8 @@ export function resolveActivePath(entries: SessionEntry[]): SessionEntry[] {
   for (const entry of entries) {
     if (typeof entry.id === 'string') byId.set(entry.id, entry)
   }
-  const leaf = entries.length > 0 ? entries[entries.length - 1] : undefined
+  let leaf = entries[entries.length - 1]
+  for (let i = entries.length - 1; leaf && typeof leaf.id !== 'string' && i > 0; i--) leaf = entries[i - 1]
   if (!leaf) return []
 
   const active: SessionEntry[] = []
@@ -84,7 +86,7 @@ export function resolveActivePath(entries: SessionEntry[]): SessionEntry[] {
 }
 
 /** Reconstruct per-turn model/thinking from the active path only. */
-export async function reconstructSessionMetadata(sessionFile: string): Promise<{ turns: TurnExecutionMetadata[]; autoThinking?: boolean; promptImages?: ChatPromptImageRefs }> {
+export async function reconstructSessionMetadata(sessionFile: string): Promise<{ turns: TurnExecutionMetadata[]; autoThinking?: boolean; currentModel?: string; promptImages?: ChatPromptImageRefs }> {
   let text: string
   try {
     text = await readFile(sessionFile, 'utf8')
@@ -120,7 +122,7 @@ export async function reconstructSessionMetadata(sessionFile: string): Promise<{
     }
   }
 
-  return { turns: out, autoThinking, ...(promptImages.size && { promptImages }) }
+  return { turns: out, autoThinking, ...(currentModel && { currentModel }), ...(promptImages.size && { promptImages }) }
 }
 
 function asFiniteNumber(value: unknown): number | undefined {

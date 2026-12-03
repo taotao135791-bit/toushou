@@ -89,6 +89,21 @@ describe('recoverSessionFile', () => {
     expect(change.parentId).toBe('b')
   })
 
+  it('reopens a copy saved for a deeply nested project after falling back to the bounded directory name', async () => {
+    const { opts, original, oldFile } = await sample([{ type: 'message', message: user('Previous machine question') }])
+    const deepWorkspace = path.join(root, ...Array.from({ length: 6 }, (_, n) => `client-${n}-${'x'.repeat(48)}`))
+    await mkdir(deepWorkspace, { recursive: true })
+    const realWorkspace = canonicalExistingPath(deepWorkspace)
+    const [preferred, hashed] = ompSessionDirCandidatesFor(realWorkspace, agentDir, canonicalExistingPath)
+    expect(path.basename(preferred).length).toBeGreaterThan(255)
+    const request = { ...opts, workspace: realWorkspace }
+    const copy = await recoverSessionFile(request)
+    expect(path.dirname(copy.filePath)).toBe(hashed)
+    expect((await listSessionHistory(realWorkspace, agentDir)).map(entry => entry.uuid)).toContain(copy.uuid)
+    expect((await recoverSessionFile(request))).toMatchObject({ uuid: copy.uuid, filePath: copy.filePath, reused: true })
+    expect(await readFile(oldFile, 'utf8')).toBe(original)
+  })
+
   it.each([
     { type: 'title', title: 'Only surviving name' },
     { type: 'title_change', title: 'Only surviving name' },

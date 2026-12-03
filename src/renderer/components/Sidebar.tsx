@@ -40,6 +40,7 @@ import { useNotice, showNotice } from '../lib/notice'
 import { cleanSessionName } from '@shared/promptTitle'
 import { useModalBoundary } from '../lib/modalBoundary'
 import { finishHistoryResume, historyResumeGrant, openGlobalHistory } from '../lib/historyResume'
+import { discardStaleHistoryPreview, historyResumeError, markHistoryPreviewFailed, showHistoryPreview } from '../lib/historyPreview'
 import { ConfirmDialog } from './ConfirmDialog'
 import { UndoableDeleteBanner, useUndoableDelete } from './UndoableDelete'
 import { runThemeTransition } from '../lib/themeTransition'
@@ -450,44 +451,24 @@ export default function Sidebar() {
     // conversation renders in milliseconds while the real resume continues.
     // A failed or slow resume then degrades to a readable preview instead
     // of a blank chat.
-    const previewId = `preview:${info.id}`
-    const preview = { title: info.title, cwd: grant.realPath, uuid: info.uuid }
-    // Seed the stable recency BEFORE any registry push can land: the runtime's
-    // 'connected' sync adds the row with createdAt = spawn time, which sorted
-    // it to the top for one frame before the resume response repositioned it
-    // (the visible bounce). Seeded by durable uuid, matched via resumeFrom.
+    // Seed recency before the runtime registry can show the resumed row.
     useAppStore.getState().seedResumeRecency(info.uuid, info.timestamp)
-    let previewShown = false
+    const previewId = await showHistoryPreview(info, grant, epoch, () => navigate('/', { state: historyPreviewRouteState }))
     try {
-      const peek = await window.electronAPI.peekSession(grant.id, info.id)
-      if (peek?.ok && isCurrentNavigationIntent(epoch)) {
-        const store = useAppStore.getState()
-        store.setMessages(previewId, peek.messages)
-        store.setSessionPreview(previewId, { ...preview, failed: false })
-        store.setCurrentSessionId(previewId, epoch)
-        navigate('/', { state: historyPreviewRouteState })
-        previewShown = true
-      }
-    } catch {
-      // Peek is best-effort: fall through to the plain (slow) resume path.
-    }
-    try {
+      if (!isCurrentNavigationIntent(epoch)) return false
       const result = await window.electronAPI.resumeSession(grant.id, info.id)
       if (result && 'error' in result) {
-        // The session opened but its transcript could not be loaded. Keep the
-        // row (it is NOT dead) and tell the user instead of showing a blank
-        // chat that reads as data loss. The peeked preview (if any) stays
-        // readable with a failed marker.
+        // Keep the durable row and any preview when the runtime cannot resume.
         if (isCurrentNavigationIntent(epoch)) {
-          if (previewShown) useAppStore.getState().setSessionPreview(previewId, { ...preview, failed: true })
+          markHistoryPreviewFailed(previewId, epoch)
           setRestoreFailedHistoryId(info.id)
-          showNotice('history.transcriptUnavailable')
+          showNotice(historyResumeError(result.error))
         }
         return false
       }
       if (!result) {
         if (!isCurrentNavigationIntent(epoch)) return false
-        if (previewShown) useAppStore.getState().setSessionPreview(previewId, { ...preview, failed: true })
+        markHistoryPreviewFailed(previewId, epoch)
         setRestoreFailedHistoryId(info.id)
         showNotice('history.restoreFailed')
         // A dead row (file rewritten in place or removed) must not linger as
@@ -511,14 +492,14 @@ export default function Sidebar() {
           addSession({ ...session, title, lastActivityAt: info.timestamp }, false)
           setMessages(session.id, restored)
           // The live row replaces the old opaque history capability.
-          removeHistorySession(info.id)
+          if (session.resumedHistoryId === info.id) removeHistorySession(info.id)
           useAppStore.getState().applyHistoricalAgents(session.id, historicalAgents ?? [])
         },
         currentWorkspace: () => isCurrentNavigationIntent(epoch) ? useAppStore.getState().currentWorkspace : null,
         select: () => {
           setCurrentSessionId(session.id, epoch)
-          if (previewShown) useAppStore.getState().clearSessionPreview(previewId)
-          if (!previewShown) navigate('/')
+          if (previewId) useAppStore.getState().clearSessionPreview(previewId)
+          else navigate('/')
           onSelected?.({ ...session, title })
         }
       })
@@ -526,19 +507,13 @@ export default function Sidebar() {
       return selected
     } catch {
       if (isCurrentNavigationIntent(epoch)) {
-        if (previewShown && useAppStore.getState().currentSessionId === previewId) {
-          useAppStore.getState().setSessionPreview(previewId, { ...preview, failed: true })
-        }
+        markHistoryPreviewFailed(previewId, epoch)
         setRestoreFailedHistoryId(info.id)
         showNotice('history.restoreFailed')
       }
       return false
     } finally {
-      if (previewShown && !isCurrentNavigationIntent(epoch)) {
-        const store = useAppStore.getState()
-        if (store.currentSessionId === previewId) store.setCurrentSessionId(null, currentNavigationIntent())
-        store.clearSessionPreview(previewId)
-      }
+      discardStaleHistoryPreview(previewId, epoch)
       resumingHistoryRef.current = false
       setResumingHistoryId(null)
       flushQueuedOpen()

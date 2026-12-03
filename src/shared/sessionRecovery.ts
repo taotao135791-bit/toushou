@@ -22,6 +22,13 @@ export type RecoveryResult =
   | { ok: true; items: RecoveryItem[] }
   | { ok: false; error: string }
 
+export type HistoryResumeError =
+  | 'transcript_unavailable'
+  | 'resume_failed'
+  | 'saved_model_unavailable'
+  | 'recovery_model_unavailable'
+  | 'recovery_copy_failed'
+
 export type RecoveryPreviewResult =
   | { ok: true; lines: string[]; truncated: boolean }
   | { ok: false; error: string }
