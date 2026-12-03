@@ -46,7 +46,8 @@ describe('native board handoff in Electron', () => {
       expect(result.rich).toEqual({ body: '<p>Verified Static presentation</p>', sandbox: '', count: 1 })
       expect(result.selected).toEqual({ body: '<p>Verified Saved spend</p>', sandbox: '', count: 1 })
       expect(result.queries.filter((query: { widgetId?: string }) => query.widgetId).map((query: { widgetId: string }) => query.widgetId)).toEqual(['html-view', 'module-view'])
-      expect(result.expandedPreview.height).toBe(result.collapsedPreview.height + 280)
+      // Chrome 对布局做亚像素取整，两个测量值可能相差 1e-5 量级，按容差比较。
+      expect(Math.abs(result.expandedPreview.height - (result.collapsedPreview.height + 280))).toBeLessThan(0.01)
       const expandedHeight = result.expandedPreview.height
       expect(result.loadingPreview).toMatchObject({ height: expandedHeight, expanded: 'true', status: 'Loading saved component…' })
       expect(result.loadingPreview.frame).toBeUndefined()
