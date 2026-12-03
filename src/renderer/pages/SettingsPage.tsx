@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   FolderCog,
+  Globe,
   Info,
   Languages,
   Lightbulb,
@@ -31,6 +32,7 @@ import { runLanguageTransition, runThemeTransition } from '../lib/themeTransitio
 import CurrentOmpSettings from '../components/CurrentOmpSettings'
 import LegacyPiSettings from '../components/LegacyPiSettings'
 import MemorySection from '../components/MemorySection'
+import ChromeBridgeSection from '../components/ChromeBridgeSection'
 import OmpInstallProgress from '../components/OmpInstallProgress'
 import JellyToggle from '../components/effects/JellyToggle'
 
@@ -52,6 +54,7 @@ const SETTINGS_NAV = [
   { id: 'settings-nav-runtime', label: 'Oh My Pi' as const, icon: Cpu },
   { id: 'settings-nav-permissions', label: 'settings.permissions' as const, icon: ShieldCheck },
   { id: 'settings-nav-memory', label: 'settings.memory.title' as const, icon: Brain },
+  { id: 'settings-nav-chrome-bridge', label: 'settings.chromeBridge.title' as const, icon: Globe },
   { id: 'settings-nav-appearance', label: 'settings.appearance' as const, icon: Palette },
   { id: 'settings-nav-notifications', label: 'settings.notifications' as const, icon: Bell },
   { id: 'settings-nav-thinking', label: 'settings.thinkingDisplay' as const, icon: Lightbulb },
@@ -595,6 +598,10 @@ export default function SettingsPage() {
           </Section>
 
           <div id="settings-nav-memory"><MemorySection /></div>
+
+          <Section navId="settings-nav-chrome-bridge" title={t('settings.chromeBridge.title')}>
+            <ChromeBridgeSection />
+          </Section>
 
           <Section navId="settings-nav-appearance" title={t('settings.appearance')}>
             <Row label={`${t('settings.language')} / ${language === 'zh' ? 'Language' : '语言'}`}>
