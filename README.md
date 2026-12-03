@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**v3.1.9（macOS）** 更新模型目录，加入 Step 5，并简化第三方 API 接入。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.1.9.md) · [开发者提交指南](docs/commit-and-release.md)
+**v3.2.0（macOS）** 加入阶跃国内站、国内 Step Plan 和 Kimi 国内开放平台，支持第三方 API 思考配置并修复模型档位。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.2.0.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 
