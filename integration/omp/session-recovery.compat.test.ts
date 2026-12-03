@@ -54,8 +54,10 @@ it.each([
     res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model: body.model, created: 1, choices: [choice] }) + '\n\ndata: [DONE]\n\n')
   })
   try {
-    const project = path.join(iso.homeDir, '项目 with spaces')
-    await mkdir(project)
+    const project = namedProfile
+      ? path.join(iso.homeDir, ...Array.from({ length: 6 }, (_, i) => `client-${i}-${'x'.repeat(48)}`), '项目 with spaces')
+      : path.join(iso.homeDir, '项目 with spaces')
+    await mkdir(project, { recursive: true })
     const workspace = await realpath(project)
     for (const key of ['HOME', 'USERPROFILE', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR',
       'PI_CODING_AGENT_SESSION_DIR']) vi.stubEnv(key, iso.env[key])
@@ -65,7 +67,7 @@ it.each([
     expect(path.relative(agentDir, runtimeConfigDir)).toBe('')
     await mkdir(agentDir, { recursive: true })
     const launch = (file: string) => spawnCommand(bin,
-      ['--mode', 'rpc', '--session', file, '--no-tools', '--no-skills', '--no-extensions', '--no-rules', '--no-title'],
+      ['--mode', 'rpc', '--session-dir', path.dirname(file), '--session', file, '--no-tools', '--no-skills', '--no-extensions', '--no-rules', '--no-title'],
       { cwd: workspace, env: iso.env, stdio: ['pipe', 'pipe', 'pipe'] })
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
     const address = server.address()
@@ -115,7 +117,7 @@ it.each([
     const copy = await recovery.repairHistory(sourceFile, sourceUuid, workspace, models[0].selector)
     if (!copy.ok) throw new Error(copy.error)
     for (const expectedModel of ['first', 'second']) {
-      // The app's normal resume path passes only the file. No --model override may mask a broken journal.
+      // Reopen with the file and its directory. No model override may mask a broken journal.
       const child = launch(copy.filePath)
       const closed = new Promise(resolve => child.once('close', resolve))
       child.stderr?.resume()

@@ -191,6 +191,7 @@ export function createSession(
   onEvent: (event: SessionEvent) => void,
   opts?: {
     resumeSessionPath?: string
+    resumeSessionDir?: string
     draftSessionUuid?: string
     /** Durable overlay title for resumes — see the title comment below. */
     initialTitle?: string
@@ -251,6 +252,7 @@ export function createSession(
     permissionMode,
     language: getStore('language'),
     resumeSessionPath: opts?.resumeSessionPath,
+    resumeSessionDir: opts?.resumeSessionDir,
     modelSelector: opts?.modelSelector,
     thinkingLevel: opts?.thinkingLevel,
     skillSystemPrompt: [opts?.skillSystemPrompt, knowledgePrompt].filter(Boolean).join('\n\n') || undefined
@@ -842,8 +844,8 @@ export async function resumeSession(
   opts?: {
     /** A recovered copy may select the configured model explicitly at startup. */
     modelSelector?: string
-    /** GUI history opens share a live runtime for an already opened journal. */
-    reuseExisting?: boolean
+    /** GUI history opens stay in the verified journal directory and reuse a matching runtime. */
+    inPlace?: boolean
     /** Remote channels must keep their downgraded access across resumes. */
     permissionMode?: PermissionMode
     origin?: 'feishu' | 'task'
@@ -857,7 +859,7 @@ export async function resumeSession(
   if (!isSessionUuid(uuid) || isSessionMoving(uuid) || !existsSync(filePath)) return null
   const { turns: metadata, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
   if (isSessionMoving(uuid) || !existsSync(filePath)) return null
-  const existing = opts?.reuseExisting ? listSessions().find(session =>
+  const existing = opts?.inPlace ? listSessions().find(session =>
     session.status !== 'error' && !session.remoteReadonly && path.relative(cwd, session.cwd) === '' &&
     [session.sessionFile, session.resumeFrom].some(journal => journal && path.relative(filePath, journal) === '')
   ) : undefined
@@ -873,6 +875,7 @@ export async function resumeSession(
     onEvent(event)
   }, {
     resumeSessionPath: filePath,
+    ...(opts?.inPlace ? { resumeSessionDir: path.dirname(filePath) } : {}),
     draftSessionUuid: uuid,
     ...(opts?.modelSelector ? { modelSelector: opts.modelSelector } : {}),
     ...(opts?.initialTitle ? { initialTitle: opts.initialTitle } : {}),

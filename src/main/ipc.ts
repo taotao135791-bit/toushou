@@ -1500,7 +1500,7 @@ export function registerIpc() {
           let resumed: Awaited<ReturnType<typeof resumeSession>>
           try {
             resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, journal, {
-              reuseExisting: true,
+              inPlace: true,
               ...(typeof modelSelector === 'string' ? { modelSelector } : {}),
               ...(origin ? { origin } : {}),
               ...(initialTitle ? { initialTitle } : {}),
