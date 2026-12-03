@@ -162,8 +162,10 @@ export function sessionDirCandidatesFor(
  * GUI's candidates match runtime-written directories for non-ASCII projects.
  */
 function hashLabelCandidates(rawLabel: string): string[] {
-  const sanitized = rawLabel.replace(/[^\w.-]/g, '')
-  return sanitized ? [rawLabel, sanitized] : [rawLabel, 'project']
+  const sanitized = rawLabel.replace(/[^\w.-]/g, '') || 'project'
+  // A non-HOME project can leave separators or a drive prefix in the raw
+  // relative hint. Runtime hashes use a single storage directory component.
+  return path.basename(rawLabel) === rawLabel && !rawLabel.includes(':') ? [rawLabel, sanitized] : [sanitized]
 }
 
 /**

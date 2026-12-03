@@ -12,7 +12,9 @@ import { binaryAvailable, createIsolatedOmpEnvironment, requireBinary } from './
 vi.mock('../../src/main/omp', () => ({ detectCli: () => ({ command: 'omp' }) }))
 import { defaultPiAgentDir } from '../../src/main/piSettings'
 import { SessionRecovery } from '../../src/main/sessionRecovery'
-import { listSessionHistory, sessionDirCandidatesFor } from '../../src/main/sessionHistory'
+import { listSessionHistory, ompSessionDirCandidatesFor } from '../../src/main/sessionHistory'
+import { canonicalExistingPath } from '../../src/main/canonicalPath'
+import { defaultRecoveryRoots, discoverRecoverySources } from '../../src/main/sessionRecoverySources'
 
 it.each([
   { configuration: 'independent default profile', namedProfile: false },
@@ -81,7 +83,7 @@ it.each([
     await writeFile(path.join(agentDir, 'models.yml'), YAML.stringify({ providers: {
       localtest: localProvider('openai-completions', 'first'), otherlocal: localProvider('anthropic-messages', 'second')
     } }))
-    const [old] = sessionDirCandidatesFor(sourceWorkspace, agentDir)
+    const [, old] = ompSessionDirCandidatesFor(sourceWorkspace, agentDir, canonicalExistingPath)
     await mkdir(old, { recursive: true })
     const sourceFile = path.join(await realpath(old), 'fixture.jsonl')
     const sourceUuid = 'a6bc87c8-19a7-4da1-b14c-af30ecb2559a'
@@ -130,7 +132,15 @@ it.each([
       const owner = {}
       const scan = await recovery.scan(owner)
       if (!scan.ok) throw new Error(scan.error)
-      expect(scan.candidates, scan.warnings.join(' · ')).toHaveLength(1)
+      if (scan.candidates.length !== 1) {
+        const roots = await defaultRecoveryRoots(agentDir)
+        const direct = await discoverRecoverySources([path.dirname(sourceFile)])
+        const auto = await discoverRecoverySources(roots, roots)
+        throw new Error(JSON.stringify({
+          sourceDirectory: path.relative(agentDir, path.dirname(sourceFile)), roots: roots.map(root => path.relative(agentDir, root)),
+          direct: direct.sources.length, automatic: auto.sources.length, unreadable: auto.unreadableDirectories, warnings: scan.warnings
+        }))
+      }
       const restored = await recovery.restore(owner, [scan.candidates[0].id], models[0].selector)
       if (!restored.ok) throw new Error(restored.error)
       expect(restored.items[0]).toMatchObject({ status: 'restored', cwd: workspace, detail: expect.stringContaining('已放入默认工作区') })
