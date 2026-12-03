@@ -1781,6 +1781,12 @@ export interface AppSettings {
   feishuExperimentalPersonalAgentRegistration: boolean
   /** Show developer chrome in the chat header (Git branch chip). Default off. */
   showDevChrome: boolean
+  /** Chrome 桥总开关：关闭时停止命名管道监听并拒绝一切桥接动作。 */
+  chromeBridgeEnabled: boolean
+  /** Chrome 桥站点白名单（空数组 = 不启用白名单）。 */
+  chromeBridgeAllowedHosts: string[]
+  /** Chrome 桥站点黑名单（优先于白名单）。 */
+  chromeBridgeBlockedHosts: string[]
   /** User-defined scheduled task definitions. */
   scheduledTasks: ScheduledTask[]
   /**
@@ -1962,6 +1968,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bundledPackages: {},
   feishuExperimentalPersonalAgentRegistration: true,
   showDevChrome: false,
+  chromeBridgeEnabled: true,
+  chromeBridgeAllowedHosts: [],
+  chromeBridgeBlockedHosts: [],
   scheduledTasks: [],
   tiktokAutoRefresh: false,
   sessionTitles: {},

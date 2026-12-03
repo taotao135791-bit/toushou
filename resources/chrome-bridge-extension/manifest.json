@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "投手 Chrome 桥",
+  "version": "0.1.4",
+  "description": "投手桌面版通过原生消息控制你现有的 Chrome：列标签页、读页面、点击、输入、截图。",
+  "permissions": [
+    "tabs",
+    "debugger",
+    "nativeMessaging",
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "投手 Chrome 桥"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr5Lq6MB4W5QLSkigqT8QFmw0ntIHrA6vi8kAjtJMf9l0UdzbnEoPm6K2lDiWuwQJg0Xc//KunBGhWUoyq579oVVfpD0vVWwI/JwznaJlgNsnolJQGrYTEMD9oSiIFtxwwOW5t/oitVvVETVNZ7A+6FHY6zvszWIq1R4kVARdLquglOUZfuRgat2A+0jrHYM23PEsrUltDjiC/wINWq3uUWBPSYQt2x16EwEavv3NhErTPADP7x+eSB3gGvCARDPuLsriP4e8j5X8SX6KlXlSMtu3G+OSeQTQmeQ0q8HMWHihQuDYKlaVniSF2+sZNrp3KpSn379nUYFSZerZrZ0NZQIDAQAB"
+}

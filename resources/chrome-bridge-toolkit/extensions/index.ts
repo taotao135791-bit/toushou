@@ -1,0 +1,182 @@
+/**
+ * 投手 浏览器桥接工具。只调用 Main 拥有的回环桥（TOUSHOU_CHROME_BRIDGE）：
+ * 浏览器动作全部由 Main 经原生消息主机转给用户浏览器里的扩展执行，
+ * 工具层拿不到管道本身，也看不到别的会话的连接。
+ *
+ * 多浏览器：扩展连接时会带浏览器标识（chrome/edge/opera/brave/vivaldi/firefox）。
+ * 只连了一个浏览器时可以省略 browser；连了多个时必须指定，
+ * 先用 toushou_bridge_browsers 查看。
+ *
+ * 后台语义：操作通过扩展的调试协议在标签页里执行，不抢窗口焦点；
+ * 用户仍可以随时手动接管同一个标签页。
+ */
+
+interface ToolHostApi {
+  registerTool(tool: {
+    name: string
+    label: string
+    description: string
+    parameters: unknown
+    approval?: 'read' | 'write' | 'exec'
+    execute: (toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: Array<{ type: 'text'; text: string }> }>
+  }): void
+}
+
+const bridge = process.env.TOUSHOU_CHROME_BRIDGE
+const tabIdSchema = { type: 'integer', minimum: 1, description: 'toushou_bridge_tabs 返回的标签页 id' }
+const browserSchema = {
+  type: 'string',
+  enum: ['chrome', 'edge', 'opera', 'brave', 'vivaldi', 'firefox'],
+  description: '已连接的浏览器标识。只有一个浏览器连接时可省略；多个连接时先用 toushou_bridge_browsers 查看再指定。'
+}
+
+async function call(action: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<string> {
+  if (!bridge) return JSON.stringify({ ok: false, error: '浏览器桥接只在投手桌面端内可用' })
+  if (signal?.aborted) return JSON.stringify({ ok: false, error: 'cancelled' })
+  try {
+    const response = await fetch(bridge, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ...params }),
+      signal
+    })
+    return JSON.stringify(await response.json())
+  } catch {
+    return JSON.stringify({ ok: false, error: '浏览器桥接暂时不可用' })
+  }
+}
+
+function text(value: string) {
+  return { content: [{ type: 'text' as const, text: value }] }
+}
+
+function withBrowser(params: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  return { ...extra, ...(typeof params.browser === 'string' && params.browser ? { browser: params.browser } : {}) }
+}
+
+export default function chromeBridgeTools(api: ToolHostApi): void {
+  api.registerTool({
+    name: 'toushou_bridge_status',
+    label: '浏览器桥接状态',
+    description: '检查投手连上了哪些浏览器（扩展 + 原生消息），以及每个浏览器的标识。连接断开时先让用户打开浏览器或检查扩展，不要自己改用别的浏览器工具。',
+    parameters: { type: 'object', properties: {} },
+    approval: 'read',
+    execute: async (_id, _params, signal) => text(await call('status', {}, signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_browsers',
+    label: '已连接的浏览器',
+    description: '列出当前已连接的浏览器（chrome / edge / opera / brave / vivaldi / firefox）。连接了多个浏览器时，后续工具需要用 browser 参数指定目标。',
+    parameters: { type: 'object', properties: {} },
+    approval: 'read',
+    execute: async (_id, _params, signal) => text(await call('browsers', {}, signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_tabs',
+    label: '浏览器标签页',
+    description: '列出指定浏览器里当前打开的标签页（id、标题、URL）。需要操作已登录网站时，先列标签页找到目标；不要凭空猜 URL 或标签 id。',
+    parameters: { type: 'object', properties: { browser: browserSchema } },
+    approval: 'read',
+    execute: async (_id, params, signal) => text(await call('tabs', withBrowser(params), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_open',
+    label: '后台打开网页',
+    description: '在指定浏览器里新开一个后台标签页（不抢焦点）并返回 tabId。后续读页面、点击都用这个 tabId。',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'http/https 地址' },
+        browser: browserSchema
+      },
+      required: ['url']
+    },
+    approval: 'write',
+    execute: async (_id, params, signal) => text(await call('new_tab', withBrowser(params, { url: params.url }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_read',
+    label: '读取网页',
+    description:
+      '读取指定标签页的可访问性树（带元素编号），这是理解页面结构的主要方式。' +
+      '返回内容含标题、URL 和「编号 角色 名称」列表；点击时用编号或可见文本。' +
+      '每次点击/输入/滚动之后重新读取，不要复用旧的编号。需要视觉确认时再用截图。',
+    parameters: { type: 'object', properties: { tabId: tabIdSchema, browser: browserSchema }, required: ['tabId'] },
+    approval: 'read',
+    execute: async (_id, params, signal) => text(await call('read', withBrowser(params, { tabId: params.tabId }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_click',
+    label: '点击网页元素',
+    description:
+      '在指定标签页里点击一个元素：优先按读取结果里的元素编号（nodeId），也可以按可见文本匹配按钮/链接。' +
+      '点击后重新读取页面确认结果。提交表单、发送消息、支付、删除等外部副作用较大的动作，先向用户确认。' +
+      '广告平台页面（Facebook/Google/TikTok Ads）上的点击属于广告账户操作，桥接层会强制要求用户连续确认三次；' +
+      '不要尝试绕过或用其它工具完成同类操作。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tabId: tabIdSchema,
+        nodeId: { type: 'integer', minimum: 0, description: '读取结果里的元素编号' },
+        text: { type: 'string', maxLength: 200, description: '可见文本（与 nodeId 二选一）' },
+        browser: browserSchema
+      },
+      required: ['tabId']
+    },
+    approval: 'write',
+    execute: async (_id, params, signal) => text(await call('click', withBrowser(params, { tabId: params.tabId, nodeId: params.nodeId, text: params.text }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_type',
+    label: '填写网页输入框',
+    description:
+      '给指定标签页里的输入框写值。用 CSS 选择器（selector）或占位符（placeholder）定位；写入后触发 input/change 事件，' +
+      '不会自动提交。点击提交前按高风险动作规则向用户确认。' +
+      '广告平台页面上的输入属于广告账户操作，桥接层会强制要求用户连续确认三次；不要尝试绕过。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tabId: tabIdSchema,
+        selector: { type: 'string', maxLength: 300, description: 'CSS 选择器' },
+        placeholder: { type: 'string', maxLength: 120, description: '输入框占位符（与 selector 二选一）' },
+        value: { type: 'string', description: '要写入的文本' },
+        browser: browserSchema
+      },
+      required: ['tabId', 'value']
+    },
+    approval: 'write',
+    execute: async (_id, params, signal) => text(await call('type', withBrowser(params, { tabId: params.tabId, selector: params.selector, placeholder: params.placeholder, value: params.value }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_navigate',
+    label: '导航标签页',
+    description: '把指定标签页导航到新的 http/https 地址并等待页面加载完成。已有同名页面时不要重复导航（会丢用户填到一半的内容）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tabId: tabIdSchema,
+        url: { type: 'string', description: 'http/https 地址' },
+        browser: browserSchema
+      },
+      required: ['tabId', 'url']
+    },
+    approval: 'write',
+    execute: async (_id, params, signal) => text(await call('navigate', withBrowser(params, { tabId: params.tabId, url: params.url }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_screenshot',
+    label: '网页截图',
+    description: '截取指定标签页的可见区域，保存为本地 PNG 并返回文件路径。只在需要视觉确认时使用，不要和读取操作同时重复调用。',
+    parameters: { type: 'object', properties: { tabId: tabIdSchema, browser: browserSchema }, required: ['tabId'] },
+    approval: 'read',
+    execute: async (_id, params, signal) => text(await call('screenshot', withBrowser(params, { tabId: params.tabId }), signal))
+  })
+}

@@ -548,6 +548,24 @@ export interface ElectronAPI {
   openChatAttachmentFolder: (workspaceId: string, directory: string, sessionId?: string | null) => Promise<'ok' | 'unavailable'>
   /** Copy an authorized attachment path without returning filesystem metadata. */
   copyChatAttachmentPath: (workspaceId: string, target: string, sessionId?: string | null, replyKey?: string) => Promise<'ok' | 'unavailable'>
+  /** Chrome bridge (local preview): native messaging host info. */
+  chromeBridgeInfo: () => Promise<{ extensionPath: string; firefoxExtensionPath: string; extensionId: string; hostPath: string; manifestPath: string; firefoxManifestPath: string; registered: boolean; connected: boolean; browsers: Array<{ browser: string; extension?: string; version?: string }> }>
+  /** 一键开关：关闭时停掉管道并拒绝所有桥接动作。 */
+  chromeBridgeSetEnabled: (enabled: boolean) => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] }>
+  chromeBridgePolicyGet: () => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] }>
+  chromeBridgePolicySet: (allowed: string[], blocked: string[]) => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] }>
+  chromeBridgeOpenAudit: () => Promise<void>
+  /** 扩展安装引导：每个浏览器的扩展页地址、本机是否安装、要导入的扩展路径。 */
+  chromeBridgeSetupTargets: () => Promise<Array<{ browser: string; url: string; installed: boolean; staged: boolean; stagedVersion?: string; stagedPath?: string; importPath?: string }>>
+  /** 用浏览器自己的可执行文件打开扩展管理页（新开标签，不动已有标签）。 */
+  chromeBridgeOpenExtensionPage: (browser: string) => Promise<{ opened: boolean; url: string; error?: string }>
+  chromeBridgeRevealExtension: (browser: string) => Promise<void>
+  /** 复制扩展文件到 userData 并注册原生主机，返回导入路径与版本。 */
+  chromeBridgePrepareExtension: (browser: string) => Promise<{ browser: string; extensionPath: string; importPath: string; version: string; hostRegistered: boolean; error?: string }>
+  /** 对每个已连接浏览器发一次 ping，检查扩展是否真的响应。 */
+  chromeBridgeProbe: () => Promise<Array<{ browser: string; extension?: string; version?: string; responsive: boolean; error?: string }>>
+  /** 当前运行环境：Windows 显示注册表安装；macOS 显示待接入内容。 */
+  chromeBridgeEnvironment: () => Promise<{ platform: 'win32' | 'darwin' | 'other'; label: string; supported: boolean; planned: boolean; installMode: 'registry' | 'files'; nativeHostDirs: Record<string, string[]> }>
   getChatMedia: (workspaceId: string | null, target: string, sessionId: string | null, mode: 'thumbnail' | 'open' | 'draft', replyKey?: string) => Promise<ChatMediaPreview | null>
   convertChatVideo: (playbackUrl: string) => Promise<string | null>
   grantDroppedChatMedia: (file: File) => Promise<void>
@@ -1121,6 +1139,17 @@ const api: ElectronAPI = {
   chatAttachment: (workspaceId, target, action, sessionId, replyKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT, workspaceId, target, action, sessionId, replyKey),
   openChatAttachmentFolder: (workspaceId, directory, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, workspaceId, directory, sessionId),
   copyChatAttachmentPath: (workspaceId, target, sessionId, replyKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_COPY_PATH, workspaceId, target, sessionId, replyKey),
+  chromeBridgeInfo: () => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_INFO),
+  chromeBridgeSetEnabled: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_SET_ENABLED, enabled),
+  chromeBridgePolicyGet: () => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_POLICY_GET),
+  chromeBridgePolicySet: (allowed, blocked) => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_POLICY_SET, allowed, blocked),
+  chromeBridgeOpenAudit: () => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_OPEN_AUDIT),
+  chromeBridgeSetupTargets: () => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_SETUP_TARGETS),
+  chromeBridgeOpenExtensionPage: (browser) => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_OPEN_EXTENSION_PAGE, browser),
+  chromeBridgeRevealExtension: (browser) => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_REVEAL_EXTENSION, browser),
+  chromeBridgePrepareExtension: (browser) => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_PREPARE_EXTENSION, browser),
+  chromeBridgeProbe: () => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_PROBE),
+  chromeBridgeEnvironment: () => ipcRenderer.invoke(IPC_CHANNELS.CHROME_BRIDGE_ENVIRONMENT),
   getChatMedia: (workspaceId, target, sessionId, mode, replyKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, workspaceId, target, sessionId, mode, replyKey),
   convertChatVideo: playbackUrl => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_CONVERT, playbackUrl),
   grantDroppedChatMedia: async file => {
