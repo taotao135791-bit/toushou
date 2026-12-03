@@ -94,22 +94,27 @@ it.each([
       '{torn'
     ].join('\n')
     await writeFile(sourceFile, original)
-    const unavailable = launch(sourceFile)
-    const unavailableClosed = new Promise<number | null>((resolve, reject) => {
-      unavailable.once('error', reject)
-      unavailable.once('close', resolve)
-    })
-    let failure = ''
-    unavailable.stdout?.resume()
-    unavailable.stderr?.on('data', chunk => { failure += String(chunk) })
-    try {
-      await vi.waitFor(() => expect(unavailable.exitCode).toBe(1), { timeout: 15000 })
-      await unavailableClosed
-      expect(failure).toContain('Could not restore model missing-provider/old-model')
-    } finally {
-      if (unavailable.exitCode === null) unavailable.kill()
-      await unavailableClosed
+    // The Windows recovery path reads an overlong workspace as an archive.
+    // The app does not start OMP in that workspace before scanning it.
+    if (!longWindowsSource) {
+      const unavailable = launch(sourceFile)
+      const unavailableClosed = new Promise<number | null>((resolve, reject) => {
+        unavailable.once('error', reject)
+        unavailable.once('close', resolve)
+      })
+      let failure = ''
+      unavailable.stdout?.resume()
+      unavailable.stderr?.on('data', chunk => { failure += String(chunk) })
+      try {
+        await vi.waitFor(() => expect(unavailable.exitCode).toBe(1), { timeout: 15000 })
+        await unavailableClosed
+        expect(failure).toContain('Could not restore model missing-provider/old-model')
+      } finally {
+        if (unavailable.exitCode === null) unavailable.kill()
+        await unavailableClosed
+      }
     }
+    expect(await readFile(sourceFile, 'utf8')).toBe(original)
     const models: RuntimeModelInfo[] = [['localtest', 'first'], ['otherlocal', 'second']].map(([provider, id]) => ({
       provider, id, selector: `${provider}/${id}`, name: id, reasoning: false, thinking: []
     }))
@@ -125,7 +130,7 @@ it.each([
       const owner = {}
       const scan = await recovery.scan(owner)
       if (!scan.ok) throw new Error(scan.error)
-      expect(scan.candidates).toHaveLength(1)
+      expect(scan.candidates, scan.warnings.join(' · ')).toHaveLength(1)
       const restored = await recovery.restore(owner, [scan.candidates[0].id], models[0].selector)
       if (!restored.ok) throw new Error(restored.error)
       expect(restored.items[0]).toMatchObject({ status: 'restored', cwd: workspace, detail: expect.stringContaining('已放入默认工作区') })
