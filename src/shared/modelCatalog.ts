@@ -1,10 +1,14 @@
 import type { CustomProviderApi, RuntimeModelInfo } from './types'
 
-export const GENERIC_CUSTOM_PROVIDER_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages'] as const
-export const CATALOG_CUSTOM_PROVIDER_APIS = [...GENERIC_CUSTOM_PROVIDER_APIS, 'google-generative-ai'] as const
+export const GENERIC_CUSTOM_PROVIDER_APIS = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai'
+] as const
 
 export function isCustomProviderApi(value: unknown): value is CustomProviderApi {
-  return CATALOG_CUSTOM_PROVIDER_APIS.some(api => api === value)
+  return GENERIC_CUSTOM_PROVIDER_APIS.some(api => api === value)
 }
 
 export function matchesCatalogEndpoint(

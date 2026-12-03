@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Check, KeyRound, RefreshCw, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
-import { isCustomProviderApi, matchesCatalogEndpoint } from '@shared/modelCatalog'
+import { GENERIC_CUSTOM_PROVIDER_APIS, isCustomProviderApi, matchesCatalogEndpoint } from '@shared/modelCatalog'
 import type { CustomProviderInfo } from '@shared/types'
 import { useAppStore } from '../store'
-import { useT } from '../i18n'
+import { useT, type I18nKey } from '../i18n'
 import { defaultThinkingOptionsFor } from '../lib/thinking'
 import { resolveRuntimeSettingDraft } from '../lib/runtimeModelDraft'
-import { currentValueState } from '../lib/runtimeSelect'
+import { currentValueState, customEndpointLabel, modelSelectorLabel } from '../lib/runtimeSelect'
 import NativeLoginSection from './NativeLoginSection'
+
+const catalogModelErrors: Partial<Record<string, I18nKey>> = {
+  'catalog-model-key-required': 'settings.catalogModelKeyRequired',
+  'catalog-model-unsupported': 'settings.catalogModelUnsupported',
+  'catalog-model-failed': 'settings.catalogModelRegistrationFailed',
+  'catalog-model-config-unavailable': 'settings.catalogModelRegistrationFailed'
+}
 
 /**
  * Settings → Models (current profile). One coherent configuration form:
@@ -47,15 +54,27 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
   const defaultModel = overview?.modelState.defaultModel ?? ''
   const defaultThinking = overview?.modelState.defaultThinkingLevel ?? ''
   const providers = useMemo(() => {
-    const listed = new Map(overview?.providers.map(entry => [entry.id, entry]))
-    for (const { provider: id } of runtimeModels) {
-      if (!listed.has(id)) listed.set(id, { id, name: id, available: true, authenticated: false })
+    const relayLabel = t('settings.customProviders')
+    const listed = new Map(overview?.providers.map(entry => [
+      entry.id, entry.id.startsWith('relay-') ? { ...entry, name: relayLabel } : entry
+    ]))
+    for (const { provider: id, baseUrl } of runtimeModels) {
+      const entry = listed.get(id)
+      const label = id.startsWith('relay-') ? customEndpointLabel(baseUrl) : undefined
+      if (!entry) {
+        listed.set(id, { id, name: label || (id.startsWith('relay-') ? relayLabel : id), available: true, authenticated: false })
+      } else if (label) {
+        listed.set(id, { ...entry, name: label })
+      }
     }
-    for (const { id } of customProviders) {
-      if (!listed.has(id)) listed.set(id, { id, name: id, available: false, authenticated: false })
+    for (const { id, baseUrl, hasKey, authNone } of customProviders) {
+      const entry = listed.get(id)
+      const label = customEndpointLabel(baseUrl)
+      if (entry && id.startsWith('relay-')) listed.set(id, { ...entry, name: label || relayLabel })
+      if (!entry) listed.set(id, { id, name: label || (id.startsWith('relay-') ? relayLabel : id), available: false, authenticated: hasKey || authNone })
     }
     return [...listed.values()]
-  }, [overview?.providers, runtimeModels, customProviders])
+  }, [overview?.providers, runtimeModels, customProviders, t])
 
   const [provider, setProvider] = useState('')
   // Keep unsaved choices separate from runtime truth. A delayed overview is
@@ -114,6 +133,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     .filter((p) => p.authenticated)
     .sort((a, b) => a.name.localeCompare(b.name))
   const selectedProvider = providers.find((item) => item.id === provider)
+  const isRelay = provider.startsWith('relay-')
   // API-key writes and logout mutate the same runtime credential store as a
   // native login. Keep the direct-key route available, but do not let the two
   // auth mechanisms race each other while a native flow is in progress.
@@ -133,7 +153,9 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     ? catalogByProvider.filter(m => matchesCatalogEndpoint(m, configured) && !configured.models.some(row => row.id === m.id && row.hasCustomTransport))
     : catalogByProvider
   const canExtend = configured?.api ? isCustomProviderApi(configured.api) &&
-    (configured.api !== 'google-generative-ai' || catalogByProvider.some(m => matchesCatalogEndpoint(m, configured)))
+    ((GENERIC_CUSTOM_PROVIDER_APIS.some(api => api === configured.api) &&
+      (configured.api !== 'google-generative-ai' || configured.id !== 'google')) ||
+      catalogByProvider.some(m => matchesCatalogEndpoint(m, configured)))
     : !catalogByProvider.length || catalogByProvider.some(m => !!m.baseUrl && isCustomProviderApi(m.api))
   const entries = new Map(trustedCatalog.map(m => [m.selector, m]))
   for (const row of configured?.models ?? []) {
@@ -146,9 +168,12 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
   for (const entry of liveByProvider) entries.set(entry.selector, entry)
   const modelOptions = [...entries.values()]
   const selectedEntry = entries.get(model)
+  const advertisedWindow = trustedCatalog.find(entry => entry.selector === model)?.maxContextWindow
   const selectedCapabilities = [
     selectedEntry?.input?.length ? t(selectedEntry.input.includes('image') ? 'settings.modelInputImage' : 'settings.modelInputText') : '',
-    selectedEntry?.contextWindow ? t('settings.modelContextValue', { size: selectedEntry.contextWindow.toLocaleString() }) : ''
+    selectedEntry?.contextWindow ? t('settings.modelContextValue', { size: selectedEntry.contextWindow.toLocaleString() }) : '',
+    advertisedWindow && advertisedWindow > (selectedEntry?.contextWindow ?? 0)
+      ? t('settings.modelExtendedContextValue', { size: advertisedWindow.toLocaleString() }) : ''
   ].filter(Boolean).join(' · ')
   const modelSelectors = modelOptions.map((m) => m.selector)
   const modelState = currentValueState(model, modelSelectors)
@@ -184,42 +209,30 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     setCatalogRefreshing(false)
   }
 
-  const save = async () => {
+  const persistDefaults = async (nextModel: string, nextThinking: string, resetProvider = false) => {
     if (saving) return
     setSaving(true)
     setError(null)
-    const modelRes = await selectRuntimeDefaultModel(model)
-    const thinkingRes = await setRuntimeDefaultThinking(thinking)
-    setSaving(false)
-    if (modelRes.ok && thinkingRes.ok) {
+    try {
+      const modelResult = await selectRuntimeDefaultModel(nextModel)
+      if (!modelResult.ok) {
+        setError(modelResult.error ?? 'failed')
+        return
+      }
+      const thinkingResult = await setRuntimeDefaultThinking(nextThinking)
+      if (!thinkingResult.ok) {
+        setError(thinkingResult.error ?? 'failed')
+        return
+      }
+      if (resetProvider) setProvider('')
       flashSaved()
-      await loadRuntimeOverview(true)
-      await loadRuntimeModels()
-      // The final refresh above is now authoritative, so release the local
-      // drafts and resume following future runtime changes.
+      await Promise.all([loadRuntimeOverview(true), loadRuntimeModels()])
       setModelDraft(null)
       setThinkingDraft(null)
-    } else {
-      setError(modelRes.error ?? thinkingRes.error ?? 'failed')
-    }
-  }
-
-  const reset = async () => {
-    if (saving) return
-    setSaving(true)
-    setError(null)
-    const modelRes = await selectRuntimeDefaultModel('')
-    const thinkingRes = await setRuntimeDefaultThinking('')
-    setSaving(false)
-    if (modelRes.ok && thinkingRes.ok) {
-      setProvider('')
-      flashSaved()
-      await loadRuntimeOverview(true)
-      await loadRuntimeModels()
-      setModelDraft(null)
-      setThinkingDraft(null)
-    } else {
-      setError(modelRes.error ?? thinkingRes.error ?? 'failed')
+    } catch {
+      setError('catalog-model-config-unavailable')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -265,6 +278,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     'h-8 min-w-52 rounded-lg border border-line bg-ink-850 px-2.5 text-[12.5px] text-cream outline-none placeholder:text-cream-faint focus:border-ink-600 disabled:opacity-40'
   const buttonCls =
     'flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim transition-colors hover:border-ink-600 hover:text-cream disabled:opacity-40'
+  const catalogErrorMessage = error && Object.hasOwn(catalogModelErrors, error) ? catalogModelErrors[error] : undefined
 
   if (!overview) {
     return (
@@ -362,7 +376,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
               <option value="">{t('settings.modelRuntimeDefault')}</option>
               {modelState.unavailable && (
                 <option value={modelState.value}>
-                  {modelState.value} · {t('settings.modelUnavailable')}
+                  {modelSelectorLabel(modelState.value)} · {t('settings.modelUnavailable')}
                 </option>
               )}
               {/* Keep a valid selected model in the DOM. Removing it makes a
@@ -375,7 +389,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
               ))}
               {provider && <option value="__custom__">{t(canExtend ? 'settings.customModelIds' : 'settings.customProviderAdd')}…</option>}
             </select>
-            {selectedCapabilities && <span className="text-[11px] text-cream-faint">{selectedCapabilities}</span>}
+            {selectedCapabilities && <span className="text-right text-[11px] text-cream-faint">{selectedCapabilities}</span>}
             {provider && !canExtend && <span className="text-[11px] text-cream-faint">{t('settings.providerCatalogOnly')}</span>}
           </div>
         </div>
@@ -389,7 +403,12 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
         <div className="flex items-center justify-between gap-3 py-3">
           <span className="text-[13px] text-cream">{t('settings.apiKey')}</span>
           <span className="flex items-center gap-2">
-            {provider ? (
+            {isRelay ? (
+              <button onClick={() => onAddCustomModel(provider)} className={buttonCls}>
+                <KeyRound size={12} />
+                {t('settings.customProviderEdit')}
+              </button>
+            ) : provider ? (
               <>
                 <input
                   type="password"
@@ -420,12 +439,12 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
         {/* Browser / device-code / interactive provider flows. This is
             intentionally separate from the direct API-key form above, while
             sharing its currently selected provider. */}
-        <NativeLoginSection
+        {!isRelay && <NativeLoginSection
           providerId={provider}
           providerName={selectedProvider?.name}
           providerAvailable={selectedProvider?.available ?? false}
           capability={overview.capabilities.nativeLogin}
-        />
+        />}
 
         {/* Saved credentials — one key per provider, independently removable */}
         <div className="py-3">
@@ -443,14 +462,14 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
                   className="flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[12px] text-cream-dim"
                 >
                   {p.name}
-                  <button
+                  {!p.id.startsWith('relay-') && <button
                     onClick={() => void removeCredential(p.id)}
                     disabled={keyBusy || nativeLoginActive}
                     title={t('settings.clearKey')}
                     className="text-cream-faint transition-colors hover:text-red-500 disabled:opacity-40"
                   >
                     <Trash2 size={11} />
-                  </button>
+                  </button>}
                 </span>
               ))}
             </div>
@@ -508,18 +527,20 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
           <RotateCcw size={12} className={catalogRefreshing ? 'animate-spin' : ''} />
           {t('settings.refreshCatalog')}
         </button>
-        <button onClick={reset} disabled={saving} className={buttonCls} title={t('settings.resetModel')}>
+        <button onClick={() => void persistDefaults('', '', true)} disabled={saving} className={buttonCls} title={t('settings.resetModel')}>
           <RotateCcw size={12} />
           {t('settings.resetModel')}
         </button>
-        <button onClick={save} disabled={saving} className={buttonCls} title={t('settings.saveModel')}>
+        <button onClick={() => void persistDefaults(model, thinking)} disabled={saving} className={buttonCls} title={t('settings.saveModel')}>
           <Save size={12} />
           {t('settings.saveModel')}
         </button>
       </div>
 
       {error && (
-        <p className="px-4 pb-3 text-xs text-red-500">{t('settings.saveFailed', { error })}</p>
+        <p role="alert" className="px-4 pb-3 text-xs text-red-500">
+          {catalogErrorMessage ? t(catalogErrorMessage) : t('settings.saveFailed', { error })}
+        </p>
       )}
       <p className="px-4 pb-3 text-[11px] leading-relaxed text-cream-faint">
         {t('settings.modelNoteCurrent')}

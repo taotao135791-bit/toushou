@@ -9,7 +9,7 @@ import {
   RuntimeOverview,
   RuntimeProfile
 } from '../../../shared/types'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { detectCli } from '../OmpCapabilities'
 import {
   authBrokerLogout,
@@ -24,7 +24,7 @@ import {
 import { BOOTSTRAP_PROVIDER_ID, RuntimeRpcClient, runtimeToolEnv } from './RuntimeRpcClient'
 import { ProviderRegistry } from './ProviderRegistry'
 import { isValidModelSelector, PROVIDER_ID_PATTERN, splitModelSelector } from './modelSelector'
-import { switchModelSelector } from '../../../shared/modelSelector'
+import { parseModelSelector, switchModelSelector } from '../../../shared/modelSelector'
 import { modelThinkingEfforts, NativeModelThinking } from '../modelThinking'
 import { listOmpModelThinking, listOmpModelCapabilities } from './OmpModelCatalog'
 import { modelTokenLimit } from '../../../shared/modelCatalog'
@@ -330,7 +330,7 @@ export class RuntimeSettings {
     }
     const models = await this.readCurrentModels()
     if (!this.repairModels || models.length === 0) return models
-    const { catalogCorrection, repairCatalogModelCapabilities, repairDiscoveredModelThinking } = await import('../../customProviders')
+    const { catalogCorrection, modelConfigFile, repairCatalogModelCapabilities, repairDiscoveredModelThinking } = await import('../../customProviders')
     const capabilities = this.capabilityCatalog()
     const capabilityChanges = models.flatMap(model => {
       const native = capabilities.get(`${model.provider}/${model.id}`)
@@ -345,7 +345,7 @@ export class RuntimeSettings {
     if (!candidates.length && !capabilityChanges.length) return models
     // The runtime owns profile selection and reports the matching agent directory.
     const dir = this.modelsFile ? undefined : await configPath(this.run)
-    const file = this.modelsFile ?? (dir ? join(dir, 'models.yml') : undefined)
+    const file = this.modelsFile ?? (dir ? modelConfigFile(dir) : undefined)
     if (!file) return models
     const repairedCapabilities = await repairCatalogModelCapabilities(capabilityChanges, file)
     const repairedThinking = await repairDiscoveredModelThinking(candidates, thinking, file)
@@ -361,12 +361,16 @@ export class RuntimeSettings {
       try {
         const parsed = JSON.parse(res.stdout) as { models?: unknown }
         const raw = Array.isArray(parsed.models) ? parsed.models : []
+        const catalog = this.capabilityCatalog()
         models = raw
           .map((m) => {
             const o = m as Record<string, unknown>
             const provider = typeof o.provider === 'string' ? o.provider : ''
             const id = typeof o.id === 'string' ? o.id : ''
             const thinking = modelThinkingEfforts(o.thinking)
+            const input = modelInputs(o.input)
+            const stripImages = (o.compat as { stripImageInput?: unknown } | null)?.stripImageInput === true &&
+              catalog.get(`${provider}/${id}`)?.api === 'openai-completions'
             return {
               provider,
               id,
@@ -375,7 +379,7 @@ export class RuntimeSettings {
               name: typeof o.name === 'string' ? o.name : id,
               contextWindow: modelTokenLimit(o.contextWindow),
               maxTokens: modelTokenLimit(o.maxTokens),
-              input: modelInputs(o.input),
+              input: stripImages ? input?.filter(modality => modality !== 'image') : input,
               reasoning: typeof o.reasoning === 'boolean' ? o.reasoning : thinking.length > 0,
               thinking
             }
@@ -414,6 +418,25 @@ export class RuntimeSettings {
       return { ok: false, error: 'invalid model selector' }
     }
     return this.enqueue(async () => {
+      const requested = parseModelSelector(selector)?.modelSelector
+      if (requested && this.repairModels) {
+        const catalog = this.capabilityCatalog()
+        const model = catalog.get(requested)
+        const available = model ? await this.listModels() : []
+        if (model && !available.some(entry => entry.selector === model.selector)) {
+          const { installCatalogModel, modelConfigFile } = await import('../../customProviders')
+          const dir = this.modelsFile ? undefined : await configPath(this.run)
+          const file = this.modelsFile ?? (dir ? modelConfigFile(dir) : undefined)
+          if (!file) return { ok: false, error: 'catalog-model-config-unavailable' }
+          const existingRoutes = available.filter(entry => entry.provider === model.provider)
+            .flatMap(entry => catalog.get(entry.selector) ?? [])
+          const installed = await installCatalogModel(model, this.thinkingCatalog().get(model.selector), {
+            modelsFile: file, runner: this.run, existingRoutes
+          })
+          this.invalidate()
+          if (installed !== 'ready') return { ok: false, error: `catalog-model-${installed}` }
+        }
+      }
       const before = modelRolesRecord(await configGet(this.run, CONFIG_MODEL_ROLES))
       if (!before) return { ok: false, error: 'could not read omp modelRoles' }
       const { default: currentDefault = '', ...otherRoles } = before

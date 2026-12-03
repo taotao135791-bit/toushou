@@ -1,7 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { detectCli } from '../omp/OmpCapabilities'
 import {
   bundledCatalogFile,
   catalogOrigin,
@@ -11,6 +12,8 @@ import {
   refreshModelCatalog,
   refreshedCatalogFile
 } from '../omp/settings/OmpModelCatalog'
+
+vi.mock('../omp/OmpCapabilities', () => ({ detectCli: vi.fn(() => ({ available: false, command: 'omp' })) }))
 
 let root: string
 let appPath: string
@@ -56,6 +59,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.mocked(detectCli).mockReset()
+  vi.mocked(detectCli).mockReturnValue({ available: false, command: 'omp' })
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -91,6 +96,81 @@ describe('layered catalog loading', () => {
     writeFileSync(refreshedCatalogFile(userDataDir)!, JSON.stringify(compact('gateway', 'gateway/vision', 'https://new.example/v1')))
     expect(catalogOrigin({ appPath, userDataDir })).toBe('refreshed')
     expect(listOmpModelCapabilities({ appPath, userDataDir }).get('gateway/gateway/vision')?.baseUrl).toBe('https://new.example/v1')
+  })
+
+  it('prefers a dated app snapshot to a pre-upgrade compact refresh', () => {
+    const options = { appPath, userDataDir }
+    writeBundled({ ...compact(), sourceUpdatedAt: '2026-12-02T21:15:21Z' })
+    const cached = refreshedCatalogFile(userDataDir)!
+    writeFileSync(cached, JSON.stringify(compact('gateway', 'gateway/vision', 'https://old.example/v1')))
+
+    const before = new Date('2026-11-20T10:00:00Z')
+    utimesSync(cached, before, before)
+    expect(catalogOrigin(options)).toBe('bundled')
+    expect(listOmpModelCapabilities(options).get('gateway/gateway/vision')?.baseUrl).toBe('https://gateway.example/v1')
+
+    const after = new Date('2026-12-03T10:00:00Z')
+    utimesSync(cached, after, after)
+    expect(catalogOrigin(options)).toBe('refreshed')
+    expect(listOmpModelCapabilities(options).get('gateway/gateway/vision')?.baseUrl).toBe('https://old.example/v1')
+  })
+
+  it('takes newer input and context facts while respecting runtime connection details', () => {
+    const opts = { appPath, userDataDir }
+    const cli = path.join(root, 'omp')
+    writeFileSync(cli, '')
+    const installed = path.join(root, 'node_modules', '@oh-my-pi', 'pi-catalog', 'src')
+    mkdirSync(installed, { recursive: true })
+    const api = 'openai-completions'
+    writeFileSync(path.join(installed, 'models.json'), JSON.stringify({ gateway: {
+      vision: { id: 'vision', api, baseUrl: 'https://gateway.example/v1/', input: ['text'], contextWindow: 32_000 },
+      previous: { id: 'previous', api, baseUrl: 'https://previous.example/v1', input: ['text'], contextWindow: 16_000 }
+    } }))
+    vi.mocked(detectCli).mockReturnValue({ available: true, command: 'omp', path: cli })
+    writeBundled({ gateway: {
+      vision: { id: 'vision', api, baseUrl: 'https://gateway.example/v1', input: ['text', 'image'], contextWindow: 1_000_000 },
+      previous: {
+        id: 'previous', api, baseUrl: 'https://elsewhere.example/v1', input: ['text', 'image'], contextWindow: 1_000_000,
+        reasoning: true, thinking: { mode: 'effort', efforts: ['high'] }
+      },
+      latest: { id: 'latest', api, baseUrl: 'https://gateway.example/v1', input: ['text', 'image'], contextWindow: 1_000_000 }
+    } })
+
+    const models = listOmpModelCapabilities(opts)
+    expect(models.get('gateway/vision')).toMatchObject({ input: ['text', 'image'], contextWindow: 1_000_000 })
+    expect(models.get('gateway/latest')).toMatchObject({ input: ['text', 'image'], contextWindow: 1_000_000 })
+    expect(models.get('gateway/previous')).toMatchObject({
+      baseUrl: 'https://previous.example/v1', input: ['text'], contextWindow: 16_000
+    })
+    expect(listOmpModelThinking(opts).has('gateway/previous')).toBe(false)
+  })
+
+  it('ships official Step 5 and Preview input, token budgets, and reasoning options', async () => {
+    const appPath = path.resolve(import.meta.dirname, '../../..')
+    const models = await listOmpModelCatalog('stepfun', { appPath, userDataDir })
+    expect(models.find(model => model.id === 'step-5')).toMatchObject({
+      name: 'Step 5', input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 64_000,
+      thinking: ['low', 'medium', 'high', 'xhigh', 'max']
+    })
+    expect(models.find(model => model.id === 'step-5-preview')).toMatchObject({
+      name: 'Step 5 Preview', input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 64_000,
+      thinking: ['low', 'medium', 'high']
+    })
+  })
+
+  it('keeps extended context specs and the image inputs supported on each route', () => {
+    const appPath = path.resolve(import.meta.dirname, '../../..')
+    const models = listOmpModelCapabilities({ appPath, userDataDir })
+    expect(models.get('openai-codex/gpt-6.2-sol')).toMatchObject({ contextWindow: 500_000, maxContextWindow: 872_000 })
+    expect(models.get('openai-codex/gpt-5.6-sol')?.maxContextWindow).toBeUndefined()
+    expect(models.get('fireworks/deepseek-v4-flash')?.input).toEqual(['text'])
+    expect(models.get('deepseek/deepseek-flash')?.input).toEqual(['text', 'image'])
+  })
+
+  it('keeps Step 5 capabilities specific to the documented StepFun connection', () => {
+    writeBundled(compact('stepfun', 'step-5', 'https://gateway.example/v1'))
+    const capabilities = listOmpModelCapabilities({ appPath, userDataDir })
+    expect(capabilities.get('stepfun/step-5')).toMatchObject({ maxTokens: 384_000, thinking: ['low', 'high'] })
   })
 
   it('preserves published DeepSeek Flash limits and default thinking only on the official endpoint', () => {

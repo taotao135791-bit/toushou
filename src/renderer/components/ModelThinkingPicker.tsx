@@ -8,6 +8,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store'
 import { useT, I18nKey } from '../i18n'
 import { modelSelectorOf } from '../lib/runtimeSnapshot'
+import { customEndpointLabel, modelSelectorLabel } from '../lib/runtimeSelect'
 import { sessionThinkingOptionsFor } from '../lib/thinking'
 import MenuPortal from './MenuPortal'
 
@@ -165,12 +166,12 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   const displayLevel = preview ?? level
   const sliderIndex = Math.max(0, options.indexOf(displayLevel as SessionThinkingLevel))
   const position = options.length > 1 ? sliderIndex / (options.length - 1) : 0
-  const modelName = catalogEntry?.name ?? selector
+  const modelName = catalogEntry?.name ?? (selector ? modelSelectorLabel(selector) : undefined)
 
   // ----- grouped model list -----
-  type Item = { provider: string; id: string; selector: string; name: string }
+  type Item = { provider: string; id: string; selector: string; name: string; baseUrl?: string }
   const items: Item[] = isCurrent
-    ? runtimeModels.map((m) => ({ provider: m.provider, id: m.id, selector: m.selector, name: m.name }))
+    ? runtimeModels
     : models.map((m) => ({ provider: m.provider, id: m.id, selector: `${m.provider}/${m.id}`, name: m.name }))
   const groups = items.reduce<Map<string, Item[]>>((acc, m) => {
     const list = acc.get(m.provider) ?? []
@@ -190,7 +191,7 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   } else {
     const def = parseModelSelector(pendingModel ?? '')?.modelSelector
     if (def) {
-      modelLabel = items.find((m) => m.selector === def)?.name ?? def
+      modelLabel = items.find((m) => m.selector === def)?.name ?? modelSelectorLabel(def)
       currentSelector = def
     }
   }
@@ -241,7 +242,9 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
     setPendingModel(selector || null)
   }
 
-  const providerLabel = (id: string) => PI_PROVIDERS.find((p) => p.id === id)?.label ?? id
+  const providerLabel = (id: string, entries: Item[]) => id.startsWith('relay-')
+    ? customEndpointLabel(entries.find(entry => entry.baseUrl)?.baseUrl) ?? t('settings.customProviders')
+    : PI_PROVIDERS.find((p) => p.id === id)?.label ?? id
 
   // Keep the thumb centered on the selected stop.
   const positionRef = useRef(position)
@@ -330,7 +333,7 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
                 {Array.from(groups.entries()).map(([pid, list]) => (
                   <div key={pid} className="mt-1">
                     <div className="px-2.5 pb-0.5 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-cream-faint">
-                      {providerLabel(pid)}
+                      {providerLabel(pid, list)}
                     </div>
                     {list.map((m) => (
                       <button

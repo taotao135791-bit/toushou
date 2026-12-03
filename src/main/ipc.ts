@@ -239,6 +239,7 @@ import { OmpLoginFlow } from './omp/settings/OmpLoginFlow'
 import { configPath, makeExecRunner } from './omp/settings/OmpConfigCli'
 import { listOmpModelCatalog, refreshModelCatalog } from './omp/settings/OmpModelCatalog'
 import {
+  activeCustomProviderConfig,
   clearProviderKey,
   deleteCustomProvider,
   listCustomProviders,
@@ -2084,7 +2085,7 @@ export function registerIpc() {
   // section there). Writes are runtime-verified with rollback in main.
 
   ipcMain.handle(IPC_CHANNELS.CUSTOM_PROVIDERS_LIST, async (): Promise<CustomProvidersListResult> => {
-    return listCustomProviders()
+    return listCustomProviders(await activeCustomProviderConfig())
   })
 
   ipcMain.handle(
@@ -2092,7 +2093,7 @@ export function registerIpc() {
     async (_event, raw: unknown): Promise<CustomProviderSaveResult> => {
       const spec = sanitizeCustomProviderSpec(raw)
       if (!spec) return { ok: false, error: 'invalid-spec' }
-      const result = await saveCustomProvider(spec)
+      const result = await saveCustomProvider(spec, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result
     }
@@ -2102,7 +2103,7 @@ export function registerIpc() {
     IPC_CHANNELS.CUSTOM_PROVIDERS_DELETE,
     async (_event, id: unknown): Promise<CustomProviderDeleteResult> => {
       if (typeof id !== 'string' || !PROVIDER_ID_PATTERN.test(id)) return { ok: false }
-      const result = await deleteCustomProvider(id)
+      const result = await deleteCustomProvider(id, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result
     }
@@ -2152,7 +2153,7 @@ export function registerIpc() {
       // models.yml override — the spawn-free credential path. The RPC login
       // flow stays available for interactive login (AUTH_START_LOGIN) but is
       // not used here: it can hang on prompt drift and leave the UI stuck.
-      const result = await saveProviderKey(providerId, key)
+      const result = await saveProviderKey(providerId, key, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result.ok
         ? { ok: true }
@@ -2181,7 +2182,7 @@ export function registerIpc() {
       return { ok: false, error: 'invalid provider id' }
     }
     // Clears both the models.yml override and any vault credential.
-    const result = await clearProviderKey(providerId)
+    const result = await clearProviderKey(providerId, await activeCustomProviderConfig())
     if (result.ok) runtimeSettings().invalidate()
     return result
   })

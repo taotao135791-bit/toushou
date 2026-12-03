@@ -23,11 +23,43 @@ const contextSizes = [200_000, 256_000, 300_000, 500_000, 1_000_000]
 const contextLabel = (size: number) => size === 1_000_000 ? '1M' : size % 1000 === 0 ? `${size / 1000}k` : size.toLocaleString()
 const modelLine = (row: { id: string; name: string }) => row.name && row.name !== row.id ? `${row.id} ${row.name}` : row.id
 
+export function CustomProviderModelOptions({ model, native, disabled, onDetails }: {
+  model: CustomProviderModelSpec
+  native?: RuntimeModelInfo
+  disabled: boolean
+  onDetails: (model: CustomProviderModelSpec) => void
+}) {
+  const t = useT()
+  const contextWindow = model.contextWindow
+  return <>
+    {!native?.input?.length && <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-cream-dim">
+      <span>{t('settings.modelInputLabel')}</span>
+      <select disabled={disabled} className={selectClass}
+        aria-label={model.id ? t('settings.modelInput', { name: model.id }) : t('settings.modelInputLabel')}
+        value={model.input ? (model.input.includes('image') ? 'image' : 'text') : 'catalog'}
+        onChange={e => onDetails({ ...model, input: e.target.value === 'catalog' ? null : e.target.value === 'image' ? ['text', 'image'] : ['text'] })}>
+        <option value="catalog">{t('settings.modelRuntimeDefault')}</option>
+        <option value="text">{t('settings.modelInputText')}</option>
+        <option value="image">{t('settings.modelInputImage')}</option>
+      </select>
+    </label>}
+    {!native?.contextWindow && <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-cream-dim">
+      <span>{t('settings.contextWindow')}</span>
+      <select disabled={disabled} className={selectClass}
+        aria-label={model.id ? t('settings.modelContextFor', { name: model.id }) : t('settings.contextWindow')}
+        value={contextWindow ?? ''} onChange={e => onDetails({ ...model, contextWindow: e.target.value ? Number(e.target.value) : undefined })}>
+        <option value="">{t('settings.modelRuntimeDefault')}</option>
+        {contextWindow && !contextSizes.includes(contextWindow) && <option value={contextWindow}>{contextLabel(contextWindow)}</option>}
+        {contextSizes.map(size => <option key={size} value={size}>{contextLabel(size)}</option>)}
+      </select>
+    </label>}
+  </>
+}
+
 export default function CustomProviderModelPicker({
-  presets, savedModelIds, text, details, onText, onDetails, disabled, custom, onCustomChange
+  presets, text, details, onText, onDetails, disabled, custom, onCustomChange
 }: {
   presets: ReadonlyMap<string, RuntimeModelInfo>
-  savedModelIds: ReadonlySet<string>
   text: string
   details: ReadonlyMap<string, CustomProviderModelSpec>
   onText: (value: string) => void
@@ -69,7 +101,6 @@ export default function CustomProviderModelPicker({
         const native = presets.get(row.id)
         const saved = details.get(row.id)
         const model = { ...saved, ...row }
-        const savedContext = saved?.contextWindow
         const inputLabel = native?.input?.includes('image') ? t('settings.modelInputImage') : t('settings.modelInputText')
         return <div key={row.id} className="space-y-2 rounded-lg border border-line px-3 py-2">
           <div className="flex items-center justify-between gap-3">
@@ -83,25 +114,7 @@ export default function CustomProviderModelPicker({
               aria-label={t('settings.removeModel', { name: row.id })}
               onClick={() => onText(selected.filter(m => m.id !== row.id).map(modelLine).join('\n'))}><X size={13} /></button>
           </div>
-          {!native?.input?.length && <label className="flex items-center justify-between gap-2 text-xs text-cream-dim">
-            <span>{t('settings.modelInputLabel')}</span>
-            <select disabled={disabled} className={selectClass} aria-label={t('settings.modelInput', { name: row.id })}
-              value={model.input ? (model.input.includes('image') ? 'image' : 'text') : 'catalog'}
-              onChange={e => onDetails({ ...model, input: e.target.value === 'catalog' ? null : e.target.value === 'image' ? ['text', 'image'] : ['text'] })}>
-              <option value="catalog">{t('settings.modelRuntimeDefault')}</option>
-              <option value="text">{t('settings.modelInputText')}</option>
-              <option value="image">{t('settings.modelInputImage')}</option>
-            </select>
-          </label>}
-          {!native?.contextWindow && <label className="flex items-center justify-between gap-2 text-xs text-cream-dim">
-            <span>{t('settings.contextWindow')}</span>
-            <select disabled={disabled} className={selectClass} required={!savedModelIds.has(row.id)} aria-label={t('settings.modelContextFor', { name: row.id })}
-              value={savedContext ?? ''} onChange={e => onDetails({ ...model, contextWindow: e.target.value ? Number(e.target.value) : undefined })}>
-              <option value="" disabled={!savedModelIds.has(row.id)}>{t(savedModelIds.has(row.id) ? 'settings.modelRuntimeDefault' : 'settings.chooseModelContext')}</option>
-              {savedContext && !contextSizes.includes(savedContext) && <option value={savedContext}>{contextLabel(savedContext)}</option>}
-              {contextSizes.map(size => <option key={size} value={size}>{contextLabel(size)}</option>)}
-            </select>
-          </label>}
+          <CustomProviderModelOptions model={model} native={native} disabled={disabled} onDetails={onDetails} />
         </div>
       })}
     </div>

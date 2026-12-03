@@ -4,7 +4,6 @@ import {
   CustomProviderApi,
   CustomProviderError,
   CustomProviderInfo,
-  CustomProviderModelSpec,
   CustomProviderSpec,
   CustomProvidersListResult,
   RuntimeModelInfo
@@ -12,37 +11,11 @@ import {
 import { GENERIC_CUSTOM_PROVIDER_APIS, isCustomProviderApi, matchesCatalogEndpoint } from '@shared/modelCatalog'
 import { useAppStore } from '../store'
 import { useT } from '../i18n'
-import CustomProviderModelPicker, { parseModelsText } from './CustomProviderModelPicker'
-import JellyToggle from './effects/JellyToggle'
+import { parseModelsText } from './CustomProviderModelPicker'
+import CustomProviderForm, { type CustomProviderFormState } from './CustomProviderForm'
 
-/**
- * Settings → Custom providers (current profile only). opencode-style custom
- * endpoints backed by omp's ~/.omp/agent/models.yml — the escape hatch from
- * the built-in provider registry. Saves are verified against the real runtime
- * in the main process (rolled back when omp doesn't recognize the provider);
- * the renderer only renders the honest outcome.
- */
-
-interface FormState {
-  id: string
-  /** Editing an existing provider — the id is the models.yml key, immutable. */
-  locked: boolean
-  baseUrl: string
-  api: string
-  authNone: boolean
-  apiKey: string
-  /** Editing + key already stored: empty input keeps it. */
-  hasStoredKey: boolean
-  discovery: boolean
-  showCustomIds: boolean
-  modelsText: string
-  modelDetails: Map<string, CustomProviderModelSpec>
-  savedModelIds: ReadonlySet<string>
-}
-
-const emptyForm = (): FormState => ({
+const emptyForm = (): CustomProviderFormState => ({
   id: '',
-  locked: false,
   baseUrl: '',
   api: 'openai-completions',
   authNone: false,
@@ -50,14 +23,14 @@ const emptyForm = (): FormState => ({
   hasStoredKey: false,
   discovery: false,
   modelDetails: new Map(),
-  savedModelIds: new Set(),
+  modelId: '',
+  modelOptions: {},
   modelsText: '',
   showCustomIds: false
 })
 
-const formFromProvider = (p: CustomProviderInfo): FormState => ({
+const formFromProvider = (p: CustomProviderInfo): CustomProviderFormState => ({
   id: p.id,
-  locked: true,
   baseUrl: p.baseUrl,
   api: p.api || 'openai-completions',
   authNone: p.authNone,
@@ -65,7 +38,8 @@ const formFromProvider = (p: CustomProviderInfo): FormState => ({
   hasStoredKey: p.hasKey,
   discovery: p.discovery,
   showCustomIds: false,
-  savedModelIds: new Set(p.models.map(m => m.id)),
+  modelId: '',
+  modelOptions: {},
   modelDetails: new Map(p.models.map(m => [m.id, m])),
   modelsText: p.models.map((m) => (m.name && m.name !== m.id ? `${m.id} ${m.name}` : m.id)).join('\n')
 })
@@ -75,7 +49,7 @@ function presetEndpoint(catalog: RuntimeModelInfo[], id: string) {
   return entry?.baseUrl && entry.api ? { baseUrl: entry.baseUrl, api: entry.api } : undefined
 }
 
-function openProviderForm(id: string, catalog: RuntimeModelInfo[], existing?: CustomProviderInfo): FormState {
+function openProviderForm(id: string, catalog: RuntimeModelInfo[], existing?: CustomProviderInfo): CustomProviderFormState {
   if (!existing) return { ...emptyForm(), id, ...presetEndpoint(catalog, id) }
   const next = formFromProvider(existing)
   const native = catalog.find(m => m.provider === id && (!existing.api || m.api === existing.api) &&
@@ -97,8 +71,8 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
   const t = useT()
 
   const providers = listing?.ok ? listing.providers : []
-  const readError = listing && !listing.ok ? listing.detail ?? listing.error : null
-  const [form, setForm] = useState<FormState | null>(null)
+  const readError = listing !== null && !listing.ok
+  const [form, setForm] = useState<CustomProviderFormState | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -124,7 +98,7 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
     sectionRef.current?.scrollIntoView({ block: 'start' })
   }, [requestedProvider, listing, catalog, onRequestHandled])
 
-  const id = form?.id.trim()
+  const id = form?.id
   const api = form?.api
   const baseUrl = form?.baseUrl
   const models = form?.modelDetails
@@ -139,25 +113,26 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
     }
     return matching
   }, [id, api, baseUrl, catalog, models])
-  const needsContext = form && !form.discovery && parseModelsText(form.modelsText).some(({ id }) =>
-    !form.savedModelIds.has(id) && !presets.get(id)?.contextWindow && !form.modelDetails.get(id)?.contextWindow
-  )
-
-  const knownProvider = id ? catalog.some(entry => entry.provider === id) : false
   const nativeEndpoint = id ? presetEndpoint(catalog, id) : undefined
-  const google = form?.api === 'google-generative-ai'
-  const googleEndpoint = google && form && catalog.some(entry => matchesCatalogEndpoint(entry, form))
   const formIssue = !form ? null
-    : !form.locked && providers.some(p => p.id === id) ? t('settings.providerIdInUse')
-    : !form.locked && knownProvider && !nativeEndpoint ? t('settings.providerIdReserved')
     : !isCustomProviderApi(form.api) ? t('settings.providerCatalogOnly')
-    : google && !googleEndpoint ? t('settings.providerNativeEndpoint')
+    : (!GENERIC_CUSTOM_PROVIDER_APIS.some(protocol => protocol === form.api) || (form.id === 'google' && form.api === 'google-generative-ai')) &&
+        !catalog.some(entry => matchesCatalogEndpoint(entry, form)) ? t('settings.providerNativeEndpoint')
     : null
+  const modelsToSave = form && !form.discovery
+    ? id
+      ? parseModelsText(form.modelsText).map(row => ({ ...form.modelDetails.get(row.id), ...row }))
+      : form.modelId.trim()
+        ? [{ ...form.modelOptions, id: form.modelId.trim(), name: form.modelId.trim() }]
+        : []
+    : []
+  const canSubmit = !!form && !saving && !formIssue && !!form.baseUrl.trim() &&
+    (form.authNone || form.hasStoredKey || !!form.apiKey.trim()) && (form.discovery || modelsToSave.length > 0)
 
   // models.yml is a current-omp mechanism; legacy pi never shows this section.
   if (overview?.profile !== 'current') return null
 
-  const errorText = (code: CustomProviderError | 'invalid-spec', detail?: string): string => {
+  const errorText = (code: CustomProviderError): string => {
     switch (code) {
       case 'verify-failed':
         return t('settings.customProviderVerifyFailed')
@@ -169,39 +144,46 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
         return t('settings.customProviderInvalidApiKey')
       case 'invalid-models':
         return t('settings.customProviderInvalidModels')
+      case 'invalid-api':
+        return t('settings.customProviderInvalidApi')
       default:
-        return t('settings.saveFailed', { error: detail ?? code })
+        return t('settings.customProviderSaveFailed')
     }
   }
 
-  const buildSpec = (f: FormState, api: CustomProviderApi): CustomProviderSpec => ({
-    id: f.id.trim(),
+  const buildSpec = (f: CustomProviderFormState, api: CustomProviderApi): CustomProviderSpec => ({
+    ...(f.id && { id: f.id }),
     baseUrl: f.baseUrl.trim(),
     api,
-    apiKey: f.apiKey.trim() ? f.apiKey.trim() : undefined,
+    apiKey: f.apiKey.trim() || undefined,
     authNone: f.authNone,
     discovery: f.discovery,
-    models: f.discovery ? [] : parseModelsText(f.modelsText).map(row => ({ ...f.modelDetails.get(row.id), ...row }))
+    models: modelsToSave
   })
 
   const save = async () => {
-    if (!form || !isCustomProviderApi(form.api) || saving || needsContext || formIssue) return
+    if (!form || !isCustomProviderApi(form.api) || !canSubmit) return
     setSaving(true)
     setError(null)
     setNotice(null)
-    const res = await window.electronAPI.customProvidersSave(buildSpec(form, form.api))
-    setSaving(false)
-    if (res.ok) {
+    try {
+      const res = await window.electronAPI.customProvidersSave(buildSpec(form, form.api))
+      if (!res.ok) {
+        setError(errorText(res.error))
+        return
+      }
       setForm(null)
       setSaved(true)
       setTimeout(() => setSaved(false), 1500)
       if (!res.verified) setNotice(t('settings.customProviderSavedUnverified'))
       await refresh()
-      // Make the new models selectable immediately (picker + default model).
+      // Refresh both settings and the model picker after a successful save.
       await loadRuntimeOverview(true)
       await loadRuntimeModels()
-    } else {
-      setError(errorText(res.error, 'detail' in res ? res.detail : undefined))
+    } catch {
+      setError(t('settings.customProviderSaveFailed'))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -221,12 +203,8 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
     }
   }
 
-  const patchForm = (patch: Partial<FormState>) => setForm((f) => (f ? { ...f, ...patch } : f))
+  const patchForm = (patch: Partial<CustomProviderFormState>) => setForm((f) => (f ? { ...f, ...patch } : f))
 
-  const selectCls =
-    'h-8 rounded-lg border border-line bg-ink-850 px-2.5 text-[12.5px] text-cream outline-none focus:border-ink-600 disabled:opacity-40'
-  const inputCls =
-    'h-8 rounded-lg border border-line bg-ink-850 px-2.5 text-[12.5px] text-cream outline-none placeholder:text-cream-faint focus:border-ink-600 disabled:opacity-40'
   const buttonCls =
     'flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim transition-colors hover:border-ink-600 hover:text-cream disabled:opacity-40'
 
@@ -246,8 +224,8 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
 
       <div className="divide-y divide-line/60 px-4">
         {readError && (
-          <p className="py-2.5 text-[11px] leading-relaxed text-red-500">
-            {t('settings.customProvidersReadError', { detail: readError })}
+          <p role="alert" className="py-2.5 text-[11px] leading-relaxed text-red-500">
+            {t('settings.customProvidersReadError')}
           </p>
         )}
 
@@ -258,7 +236,9 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
         {providers.map((p) => (
           <div key={p.id} className="flex items-center justify-between gap-3 py-3">
             <div className="min-w-0">
-              <div className="text-[13px] text-cream">{p.id}</div>
+              <div className="truncate text-[13px] text-cream">
+                {p.models[0]?.name || p.models[0]?.id || p.baseUrl || t('settings.customProviders')}
+              </div>
               <div className="truncate text-[11px] text-cream-faint">
                 {p.baseUrl} ·{' '}
                 {p.discovery
@@ -306,111 +286,10 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
         ))}
 
         {form && (
-          <div className="space-y-2.5 py-3">
-            {/* id + api */}
-            <div className="flex items-center gap-2">
-              <input
-                value={form.id}
-                list="custom-provider-ids"
-                onChange={(e) => {
-                  const id = e.target.value
-                  const prior = presetEndpoint(catalog, form.id)
-                  const next = presetEndpoint(catalog, id)
-                  const canFill = !form.baseUrl || form.baseUrl === prior?.baseUrl
-                  const endpoint = canFill ? next ?? { baseUrl: '' } : {}
-                  patchForm({
-                    id, ...endpoint,
-                    ...(canFill && !next ? { api: 'openai-completions' } : {}),
-                    ...(canFill && next?.api === 'google-generative-ai' ? { discovery: false, authNone: false } : {})
-                  })
-                }}
-                disabled={form.locked || saving}
-                placeholder={t('settings.customProviderId')}
-                title={form.locked ? undefined : t('settings.customProviderIdHint')}
-                className={`${inputCls} w-44 font-mono`}
-              />
-              <datalist id="custom-provider-ids">
-                {overview.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </datalist>
-              <select
-                value={form.api}
-                onChange={e => patchForm({ api: e.target.value, ...(e.target.value === 'google-generative-ai' ? { discovery: false, authNone: false } : {}) })}
-                disabled={saving || !isCustomProviderApi(form.api)}
-                className={selectCls}
-                title={t('settings.customProviderApi')}
-              >
-                {GENERIC_CUSTOM_PROVIDER_APIS.map(api => <option key={api} value={api}>{api}</option>)}
-                {(google || nativeEndpoint?.api === 'google-generative-ai') &&
-                  <option value="google-generative-ai">google-generative-ai</option>}
-                {!isCustomProviderApi(form.api) && <option value={form.api}>{form.api}</option>}
-              </select>
-            </div>
-
-            <input
-              value={form.baseUrl}
-              onChange={(e) => patchForm({ baseUrl: e.target.value })}
-              disabled={saving}
-              placeholder="https://api.example.com/v1"
-              className={`${inputCls} w-full font-mono`}
-            />
-
-            {/* auth: key paste, or no-key local server */}
-            <div className="flex items-center gap-2">
-              <input
-                type="password"
-                value={form.apiKey}
-                onChange={(e) => patchForm({ apiKey: e.target.value })}
-                disabled={saving || form.authNone}
-                placeholder={
-                  form.hasStoredKey
-                    ? t('settings.customProviderKeyKeep')
-                    : t('settings.apiKeyPlaceholder')
-                }
-                className={`${inputCls} min-w-52 flex-1`}
-              />
-              <div className="flex shrink-0 items-center gap-2 text-[12px] text-cream-dim">
-                <JellyToggle
-                  size="sm"
-                  checked={form.authNone}
-                  onChange={(value) => patchForm({ authNone: value })}
-                  disabled={saving || (google && !form.authNone)}
-                  aria-label={t('settings.customProviderAuthNone')}
-                />
-                <span>{t('settings.customProviderAuthNone')}</span>
-              </div>
-            </div>
-
-            {nativeEndpoint && !form.hasStoredKey && form.baseUrl === nativeEndpoint.baseUrl &&
-              <p className="text-[11px] text-cream-faint">{t('settings.customModelKeyNote')}</p>}
-
-            {/* model source: discovery, or explicit rows */}
-            <div className="flex items-center gap-2 text-[12px] text-cream-dim">
-              <JellyToggle
-                size="sm"
-                checked={form.discovery}
-                onChange={(value) => patchForm({ discovery: value })}
-                disabled={saving || (google && !form.discovery)}
-                aria-label={t('settings.customProviderDiscovery')}
-              />
-              <span>{t('settings.customProviderDiscovery')}</span>
-            </div>
-
-            {formIssue && <p className="text-xs text-amber-600 dark:text-amber-400">{formIssue}</p>}
-            {!form.discovery && isCustomProviderApi(form.api) && form.id.trim() && <CustomProviderModelPicker presets={presets} savedModelIds={form.savedModelIds} text={form.modelsText}
-              details={form.modelDetails} disabled={saving} custom={form.showCustomIds}
-              onCustomChange={showCustomIds => patchForm({ showCustomIds })}
-              onText={modelsText => patchForm({ modelsText })}
-              onDetails={model => patchForm({ modelDetails: new Map(form.modelDetails).set(model.id, model) })} />}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button onClick={() => setForm(null)} disabled={saving} className={buttonCls}>
-                {t('settings.customProviderCancel')}
-              </button>
-              <button onClick={save} disabled={saving || !!needsContext || !!formIssue} className={buttonCls}>
-                {saving ? t('settings.saving') : t('settings.customProviderSave')}
-              </button>
-            </div>
-          </div>
+          <CustomProviderForm key={form.id} form={form} presets={presets} saving={saving} issue={formIssue}
+            canSubmit={canSubmit} error={error}
+            keyNote={!!nativeEndpoint && !form.hasStoredKey && form.baseUrl === nativeEndpoint.baseUrl}
+            onChange={patchForm} onSave={() => void save()} onCancel={() => { setForm(null); setError(null) }} />
         )}
       </div>
 
@@ -421,7 +300,7 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
             {t('settings.saved')}
           </span>
         )}
-        {error && <p className="mb-1 text-xs text-red-500">{error}</p>}
+        {!form && error && <p role="alert" className="mb-1 text-xs text-red-500">{error}</p>}
         {notice && <p className="mb-1 text-xs text-amber-500">{notice}</p>}
         <p className="text-[11px] leading-relaxed text-cream-faint">
           {t('settings.customProvidersNote')}

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import { modelInputs, RuntimeModelInfo } from '../../../shared/types'
@@ -14,14 +14,12 @@ import { compactModelRows, isCompactModelCatalog } from './OmpCompactModelCatalo
  *
  * Three layers, in preference order:
  *
- * 1. The installed omp's bundled catalog (`@oh-my-pi/pi-catalog` next to the
- *    CLI) — exactly matches what the local runtime can run. Absent when omp
- *    is a single-file binary without a node_modules tree.
- * 2. A refreshed compact copy downloaded from the oh-my-pi repo into userData
- *    (`refreshModelCatalog`) — newer than the bundled snapshot. Legacy cached
- *    copies can supply missing IDs after the bundled compact catalog.
- * 3. The snapshot bundled with this app (`resources/pi-catalog/models.json`)
- *    — the compact 19.3.0 catalog projected to the metadata TouShou uses.
+ * 1. A recent refresh of the upstream catalog in userData.
+ * 2. The app's upstream snapshot projected to the metadata TouShou uses.
+ * 3. The installed runtime's catalog, where available. Its connection
+ *    details still control models the runtime already knows.
+ *
+ * An older refresh can supply missing IDs without shadowing the app update.
  */
 
 export const CATALOG_URL =
@@ -41,6 +39,7 @@ export interface CatalogOrigin {
 
 interface ParsedCatalog {
   compact: boolean
+  updatedAt: number
   models: RuntimeModelInfo[]
   thinking: Map<string, NativeModelThinking>
 }
@@ -77,15 +76,14 @@ export function findCatalogFile(): string | null {
   return null
 }
 
-/** Higher layers take precedence when multiple sources declare the same model. */
 function catalogLayers(extra: { userDataDir?: string; appPath?: string } = {}): CatalogOrigin[] {
   const layers: CatalogOrigin[] = []
-  const installed = findCatalogFile()
-  if (installed) layers.push({ origin: 'install', path: installed })
   const refreshed = refreshedCatalogFile(extra.userDataDir)
   if (refreshed) layers.push({ origin: 'refreshed', path: refreshed })
   const bundled = bundledCatalogFile(extra.appPath)
   if (bundled) layers.push({ origin: 'bundled', path: bundled })
+  const installed = findCatalogFile()
+  if (installed) layers.push({ origin: 'install', path: installed })
   return layers
 }
 
@@ -121,12 +119,17 @@ function readCatalogLayers(layers: CatalogOrigin[]) {
     const catalog = parseCatalogFile(layer.path)
     return catalog ? [{ ...layer, catalog }] : []
   })
-  const refreshed = available.findIndex(layer => layer.origin === 'refreshed' && !layer.catalog.compact)
-  if (refreshed >= 0 && available.some(layer => layer.origin === 'bundled' && layer.catalog.compact)) {
-    const [legacy] = available.splice(refreshed, 1)
-    available.push(legacy)
+  const bundle = available.find(layer => layer.origin === 'bundled')
+  const refresh = available[0]
+  if (bundle?.catalog.compact && refresh?.origin === 'refreshed' &&
+    (!refresh.catalog.compact || refresh.catalog.updatedAt < bundle.catalog.updatedAt)) {
+    available.push(available.shift()!)
   }
   return available
+}
+
+function sameTransport(a: RuntimeModelInfo, b: RuntimeModelInfo): boolean {
+  return a.api === b.api && a.baseUrl?.replace(/\/+$/, '') === b.baseUrl?.replace(/\/+$/, '')
 }
 
 function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
@@ -136,21 +139,47 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
   if (useCache && metadataCache?.source === source) return metadataCache
   const thinking = new Map<string, NativeModelThinking>()
   const models = new Map<string, RuntimeModelInfo>()
-  // Older discovery entries use false for models they don't recognize. A later
-  // layer can supply the concrete capability for the exact provider and ID.
-  for (const { catalog } of readCatalogLayers(layers)) {
+  const available = readCatalogLayers(layers)
+  const installed = available.find(layer => layer.origin === 'install')?.catalog.models ?? []
+  const installedBySelector = new Map(installed.map(model => [model.selector, model]))
+  for (const { catalog, origin } of available) {
     for (const model of catalog.models) {
+      const runtimeModel = installedBySelector.get(model.selector)
+      // Keep existing models on their runtime route if the upstream endpoint
+      // or protocol changed. Capabilities belong to the exact transport.
+      if (origin !== 'install' && runtimeModel?.api && runtimeModel.baseUrl && !sameTransport(runtimeModel, model)) continue
       const preferred = models.get(model.selector)
-      if (!preferred) models.set(model.selector, model)
-      else if (preferred.api === model.api && preferred.baseUrl === model.baseUrl) {
-        preferred.input ??= model.input
-        preferred.contextWindow ??= model.contextWindow
-        preferred.maxTokens ??= model.maxTokens
+      if (preferred && !sameTransport(preferred, model)) continue
+      const current = preferred ?? model
+      current.input ??= model.input
+      current.contextWindow ??= model.contextWindow
+      current.maxContextWindow ??= model.maxContextWindow
+      current.maxTokens ??= model.maxTokens
+      const config = catalog.thinking.get(model.selector)
+      if (config && !thinking.has(model.selector)) {
+        current.reasoning = true
+        current.thinking = config.efforts
+        thinking.set(model.selector, config)
       }
+      if (!preferred) models.set(model.selector, current)
     }
-    for (const [selector, config] of catalog.thinking) {
-      if (!thinking.has(selector)) thinking.set(selector, config)
-    }
+  }
+  // StepFun publishes 1M context and 64K output for both Step 5 models.
+  // https://platform.stepfun.ai/docs/en/guides/models/step-5
+  // https://platform.stepfun.ai/docs/en/guides/models/step-5-preview
+  for (const id of ['step-5', 'step-5-preview']) {
+    const model = models.get(`stepfun/${id}`)
+    if (!model || model.api !== 'openai-completions' ||
+      !/^https:\/\/api\.stepfun\.(ai|com)\/v1\/*$/.test(model.baseUrl ?? '')) continue
+    const isPreview = id === 'step-5-preview'
+    const efforts = isPreview ? ['low', 'medium', 'high'] : ['low', 'medium', 'high', 'xhigh', 'max']
+    model.name = isPreview ? 'Step 5 Preview' : 'Step 5'
+    model.input = ['text', 'image']
+    model.contextWindow = 1_000_000
+    model.maxTokens = 64_000
+    model.reasoning = true
+    model.thinking = efforts
+    thinking.set(model.selector, nativeModelThinking({ mode: 'effort', efforts })!)
   }
   // DeepSeek publishes these limits for the official Flash alias, which were
   // already supported by TouShou before pinning OMP 19.3.0.
@@ -174,7 +203,7 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
 /** Parse a catalog file; null when missing or not the expected shape. */
 function parseCatalogFile(file: string): ParsedCatalog | null {
   try {
-    return parseCatalogData(JSON.parse(readFileSync(file, 'utf-8')))
+    return parseCatalogData(JSON.parse(readFileSync(file, 'utf-8')), statSync(file).mtimeMs)
   } catch {
     return null
   }
@@ -184,7 +213,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-function parseCatalogData(parsed: unknown): ParsedCatalog | null {
+function parseCatalogData(parsed: unknown, fileUpdatedAt = 0): ParsedCatalog | null {
   if (!record(parsed)) return null
   const compact = isCompactModelCatalog(parsed)
   const rows = compact ? compactModelRows(parsed) : Object.entries(parsed).flatMap(([providerId, entries]) => {
@@ -206,11 +235,16 @@ function parseCatalogData(parsed: unknown): ParsedCatalog | null {
       const config = nativeModelThinking(entry.thinking)
       if (config && !thinking.has(selector)) thinking.set(selector, config)
     }
+    const input = modelInputs(entry.input)
+    const contextWindow = modelTokenLimit(entry.contextWindow)
+    const maximum = modelTokenLimit(entry.maxContextWindow)
     models.push({
       provider, id, selector,
       name: typeof entry.name === 'string' ? entry.name : entry.id,
-      input: modelInputs(entry.input),
-      contextWindow: modelTokenLimit(entry.contextWindow),
+      input: entry.api === 'openai-completions' && record(entry.compat) && entry.compat.stripImageInput === true
+        ? input?.filter(modality => modality !== 'image') : input,
+      contextWindow,
+      maxContextWindow: maximum && maximum > (contextWindow ?? 0) ? maximum : undefined,
       maxTokens: modelTokenLimit(entry.maxTokens),
       reasoning: entry.reasoning === true,
       thinking: modelThinkingEfforts(entry.thinking),
@@ -218,12 +252,12 @@ function parseCatalogData(parsed: unknown): ParsedCatalog | null {
       api: typeof entry.api === 'string' ? entry.api : undefined
     })
   }
-  return models.length ? { compact, models, thinking } : null
+  const sourceUpdatedAt = compact && typeof parsed.sourceUpdatedAt === 'string' ? Date.parse(parsed.sourceUpdatedAt) : NaN
+  return models.length ? { compact, models, thinking, updatedAt: Number.isFinite(sourceUpdatedAt) ? sourceUpdatedAt : fileUpdatedAt } : null
 }
 
 /**
- * Download the latest catalog into userData. Layer 1 (the installed omp's own
- * catalog) still wins afterwards — the runtime can only run what IT knows.
+ * Download the latest catalog into userData using the app's metadata parser.
  */
 export async function refreshModelCatalog(
   extra: { userDataDir?: string } = {},
@@ -232,15 +266,16 @@ export async function refreshModelCatalog(
   const target = refreshedCatalogFile(extra.userDataDir)
   if (!target) return { ok: false, error: 'no userData dir' }
   let text: string
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 30_000)
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 30_000)
     const res = await fetchImpl(CATALOG_URL, { signal: controller.signal })
-    clearTimeout(timer)
     if (!res.ok) return { ok: false, error: `download failed (${res.status})` }
     text = await res.text()
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    clearTimeout(timer)
   }
   // Validate before replacing the known-good copy using the same parser.
   let parsed: unknown

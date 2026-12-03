@@ -527,7 +527,8 @@ export interface CustomProviderModelSpec {
 
 /** Write spec for a custom provider (renderer → main, sanitized + revalidated in main). */
 export interface CustomProviderSpec {
-  id: string
+  /** Existing provider or catalog preset. Main assigns an ID for a new manual endpoint. */
+  id?: string
   baseUrl: string
   api: CustomProviderApi
   /** New API key. Omitted when editing keeps the key already in models.yml. */
@@ -572,7 +573,7 @@ export type CustomProviderError =
   | 'verify-failed'
 
 export type CustomProviderSaveResult =
-  | { ok: true; verified: boolean }
+  | { ok: true; verified: boolean; providerId?: string }
   | { ok: false; error: CustomProviderError; detail?: string }
 
 export type CustomProviderDeleteResult = { ok: boolean; error?: 'parse' | 'read' | 'write-failed' }
@@ -686,6 +687,8 @@ export interface RuntimeModelInfo {
   selector: string
   name: string
   contextWindow?: number
+  /** Published extended window. Effective context is reported separately by the runtime. */
+  maxContextWindow?: number
   maxTokens?: number
   reasoning: boolean
   /** Per-model supported thinking levels (off is universal); empty = unknown. */

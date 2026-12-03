@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeAll } from 'vitest'
-import { existsSync } from 'node:fs'
+import { describe, it, expect, beforeAll, vi } from 'vitest'
+import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { makeExecRunner, configGet, configPath, configSet, configReset } from '../../src/main/omp/settings/OmpConfigCli'
 import { RuntimeSettings } from '../../src/main/omp/settings/RuntimeSettings'
+import { listOmpModelCapabilities, listOmpModelThinking } from '../../src/main/omp/settings/OmpModelCatalog'
 import { createIsolatedOmpEnvironment, binaryAvailable, requireBinary, runOmp } from './isolated-runtime'
+
+vi.mock('../../src/main/omp', () => ({ detectCli: () => ({ available: false }) }))
 
 /**
  * Settings schema fidelity tests against the real current Oh My Pi binary —
@@ -153,6 +156,31 @@ describe('current OMP — settings schema fidelity (isolated)', () => {
         const roles = (await configGet(run, 'modelRoles'))?.value as Record<string, string>
         expect(roles.default).toBe(selector)
       }
+    } finally {
+      iso.cleanup()
+    }
+  })
+
+  it('registers a catalog model missing from the current runtime before saving the default', async () => {
+    if (!available) return
+    const iso = createIsolatedOmpEnvironment()
+    try {
+      const modelsFile = path.join(iso.agentDir, 'models.yml')
+      writeFileSync(modelsFile, 'providers:\n  stepfun:\n    apiKey: synthetic-stepfun-key\n')
+      const catalog = { appPath: path.resolve(__dirname, '../..') }
+      const svc = new RuntimeSettings({
+        cli: { command: 'omp', path: iso.ompBin, available: true },
+        env: iso.env, modelsFile,
+        capabilityCatalog: () => listOmpModelCapabilities(catalog),
+        thinkingCatalog: () => listOmpModelThinking(catalog)
+      })
+      const selector = 'stepfun/step-5'
+      expect(await svc.setDefaultModel(selector)).toEqual({ ok: true })
+      expect(await svc.listModels()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ selector, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 64_000 })
+      ]))
+      const run = makeExecRunner(bin, { env: iso.env, envMode: 'replace' })
+      expect((await configGet(run, 'modelRoles'))?.value).toEqual({ default: selector })
     } finally {
       iso.cleanup()
     }
