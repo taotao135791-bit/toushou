@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**v3.1.7（macOS）** 更新输入框的权限、模型和发送按钮样式。Chrome 电脑控制核对具体控件和所属行，接管时保留排队消息与最后一帧。Windows 渠道为 v3.1.2。[发布说明](docs/releases/v3.1.7.md) · [开发者提交指南](docs/commit-and-release.md)
+**v3.1.9（macOS）** 更新模型目录，加入 Step 5，并简化第三方 API 接入。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.1.9.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 
