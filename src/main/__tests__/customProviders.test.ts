@@ -182,6 +182,44 @@ describe('save → list round-trip', () => {
     expect(readDoc().sample.modelOverrides).toEqual({ v2: { maxTokens: 10000 } })
   })
 
+  it('disables an inherited Qianfan V3.2 ladder only on the exact native route', async () => {
+    const baseUrl = 'https://qianfan.baidubce.com/v2'
+    const id = 'deepseek-v3.2'
+    const model: RuntimeModelInfo = {
+      provider: 'qianfan', id, selector: `qianfan/${id}`, name: id, baseUrl, api: 'openai-completions',
+      input: ['text'], contextWindow: 98_304, maxTokens: 32_768, reasoning: false, thinking: []
+    }
+    const row = { id, reasoning: true }
+    for (const route of [
+      { baseUrl: 'https://relay.example/v1', models: [row] },
+      { baseUrl, models: [{ ...row, api: 'openai-responses' }] },
+      { baseUrl, models: [{ ...row, transport: { baseUrl: 'https://relay.example/v1' } }] },
+      { baseUrl, models: [row], modelOverrides: { [id]: { baseUrl: 'https://relay.example/v1' } } }
+    ]) {
+      const original = YAML.stringify({ providers: { qianfan: route } })
+      writeFileSync(modelsFile, original)
+      expect(await repairCatalogModelCapabilities([model], modelsFile)).toBe(false)
+      expect(readFileSync(modelsFile, 'utf8')).toBe(original)
+    }
+    writeFileSync(modelsFile, YAML.stringify({ providers: { qianfan: { baseUrl, models: [row,
+      { id: 'deepseek-v3.2-think', reasoning: true }
+    ] } } }))
+    expect(await repairCatalogModelCapabilities([model], modelsFile)).toBe(true)
+    expect(await repairCatalogModelCapabilities([model], modelsFile)).toBe(false)
+    expect(readDoc().qianfan).toMatchObject({
+      models: [{ id, contextWindow: 98_304 }, { id: 'deepseek-v3.2-think', reasoning: true }],
+      modelOverrides: { [id]: { reasoning: false } }
+    })
+
+    writeFileSync(modelsFile, YAML.stringify({ providers: { qianfan: { apiKey: 'fixture' } } }))
+    expect(await repairCatalogModelCapabilities([{
+      ...model, discovered: { contextWindow: 131_072, maxTokens: 65_536, input: ['text', 'image'] }
+    }], modelsFile)).toBe(true)
+    expect(readDoc().qianfan).toMatchObject({ modelOverrides: {
+      [id]: { reasoning: false, input: ['text'], contextWindow: 98_304, maxTokens: 32_768 }
+    } })
+  })
+
   it('retains native capability declarations when editing the same custom model', async () => {
     const thinking = { mode: 'effort', efforts: ['low', 'high'] }
     const provider = spec()
@@ -191,6 +229,42 @@ describe('save → list round-trip', () => {
     } } }))
     expect(await saveCustomProvider(provider, { modelsFile, runner: null })).toMatchObject({ ok: true })
     expect(readDoc()[provider.id].models).toMatchObject([{ id: 'model-a', reasoning: true, thinking }])
+  })
+
+  it('persists a thinking toggle without replacing existing mode or effort settings', async () => {
+    const provider = spec()
+    const thinking = { mode: 'effort', efforts: ['low', 'high'] }
+    const runner: CliRunner = async () => {
+      const entry = readDoc()[provider.id]
+      const override = (entry.modelOverrides as Record<string, { reasoning: boolean }>)['model-a']
+      return { ok: true, stderr: '', stdout: JSON.stringify({ models: [{
+        provider: provider.id, id: 'model-a', reasoning: override.reasoning,
+        thinking: override.reasoning ? thinking.efforts : null
+      }] }) }
+    }
+    writeFileSync(modelsFile, YAML.stringify({ providers: { [provider.id]: {
+      baseUrl: provider.baseUrl, api: provider.api, apiKey: provider.apiKey,
+      models: [{ id: 'model-a', reasoning: false, thinking }],
+      modelOverrides: { 'model-a': { reasoning: false, name: 'Existing model' } }
+    } } }))
+    for (const reasoning of [true, false]) {
+      const models = [{ ...provider.models[0], reasoning }]
+      expect(await saveCustomProvider({ ...provider, models }, { modelsFile, runner })).toEqual({ ok: true, verified: true })
+      expect(readDoc()[provider.id]).toMatchObject({
+        models: [{ id: 'model-a', reasoning, thinking }],
+        modelOverrides: { 'model-a': { reasoning, name: 'Existing model' } }
+      })
+      expect(listCustomProviders({ modelsFile })).toMatchObject({ ok: true, providers: [{ models: [{ id: 'model-a', reasoning }] }] })
+    }
+  })
+
+  it('rolls back when OMP does not report any configured thinking levels', async () => {
+    const provider = spec({ models: [{ id: 'model-a', name: 'Model A', reasoning: true }] })
+    const runner: CliRunner = async () => ({ ok: true, stderr: '', stdout: JSON.stringify({ models: [{
+      provider: provider.id, id: 'model-a', reasoning: true, thinking: null
+    }] }) })
+    expect(await saveCustomProvider(provider, { modelsFile, runner })).toEqual({ ok: false, error: 'verify-failed' })
+    expect(existsSync(modelsFile)).toBe(false)
   })
   it('saves a provider and lists it back without the key material', async () => {
     const r = await saveCustomProvider(spec(), { modelsFile, runner: verifyRunner(['my-gateway']) })
@@ -319,6 +393,27 @@ describe('native model thinking repair', () => {
     const metadata = new Map(models.map(({ selector }) => [selector, effort]))
     expect(await repairDiscoveredModelThinking(models, metadata, modelsFile)).toBe(false)
     expect(readFileSync(modelsFile, 'utf8')).toBe(config)
+  })
+
+  it('repairs missing thinking on an exact catalog route while retaining custom choices', async () => {
+    const provider = { baseUrl: 'https://api.example.com/v1', api: 'openai-completions' }
+    const overrides = { optedOut: { reasoning: false }, custom: { reasoning: true, thinking: budget } }
+    const rows = [
+      { id: 'published', reasoning: true },
+      { id: 'optedOut' },
+      { id: 'custom' },
+      { id: 'differentRoute', baseUrl: 'https://other.example.com/v1' }
+    ]
+    writeFileSync(modelsFile, YAML.stringify({ providers: {
+      'cloud-a': { ...provider, apiKey: 'synthetic', models: rows, modelOverrides: overrides }
+    } }))
+    const models = rows.map(({ id }) => model('cloud-a', id))
+    const metadata = new Map(models.map(({ selector }) => [selector, effort]))
+    const catalog = new Map(models.map(native => [native.selector, { ...native, ...provider }]))
+    expect(await repairDiscoveredModelThinking(models, metadata, modelsFile, catalog)).toBe(true)
+    expect(readDoc()['cloud-a']).toEqual({ ...provider, apiKey: 'synthetic', models: rows, modelOverrides: {
+      ...overrides, published: { reasoning: true, thinking: effort }
+    } })
   })
 })
 
@@ -626,6 +721,9 @@ describe('sanitizeCustomProviderSpec (IPC boundary)', () => {
     expect(
       sanitizeCustomProviderSpec({ id: 'a', baseUrl: 'https://x', api: 'openai-completions', models: [{ id: 'm' }] })
     ).toMatchObject({ models: [{ id: 'm', name: '' }] })
+    expect(sanitizeCustomProviderSpec({
+      baseUrl: 'https://x', api: 'openai-completions', models: [{ id: 'm', reasoning: 'yes' }]
+    })).toBeNull()
     expect(
       sanitizeCustomProviderSpec({
         id: 'a',

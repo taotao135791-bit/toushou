@@ -726,7 +726,7 @@ export async function exportHtml(sessionId: string, outputPath?: string): Promis
 export async function getSessionState(sessionId: string): Promise<SessionState | null> {
   const res = await querySession(sessionId, { type: 'get_state' })
   if (!res || res.success !== true || !res.data) return null
-  const state = res.data as SessionState
+  const state = res.data as SessionState & { thinkingLevels?: unknown }
   // A live get_state response doubles as the runtime capability probe.
   noteSessionState(state)
   const live = getSession(sessionId)
@@ -744,7 +744,7 @@ export async function getSessionState(sessionId: string): Promise<SessionState |
     }
     live.draftSessionUuid = state.sessionId
   }
-  return { ...state, autoThinking: live?.autoThinking, draftSessionUuid: live?.draftSessionUuid, modelThinking: sessionModelThinking(state.model) }
+  return { ...state, autoThinking: live?.autoThinking, draftSessionUuid: live?.draftSessionUuid, modelThinking: sessionModelThinking(state.model, state.thinkingLevels) }
 }
 
 /** Resolve an existing live journal from Main and the runtime's current state. */

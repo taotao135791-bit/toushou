@@ -101,7 +101,7 @@ export default function CurrentOmpSettings() {
   return (
     <>
       <RuntimeModelSection customProviders={customProviders?.ok ? customProviders.providers : []}
-        onAddCustomModel={id => setRequestedProvider({ id })} />
+        onAddCustomModel={id => setRequestedProvider({ id })} onCredentialsChanged={refreshProviders} />
 
       <CustomProvidersSection listing={customProviders} refresh={refreshProviders}
         requestedProvider={requestedProvider} onRequestHandled={() => setRequestedProvider(null)} />

@@ -9,6 +9,8 @@ import {
   RuntimeModelInfo
 } from '@shared/types'
 import { GENERIC_CUSTOM_PROVIDER_APIS, isCustomProviderApi, matchesCatalogEndpoint } from '@shared/modelCatalog'
+import { STEP_FUN_API } from '@shared/stepFunPresets'
+import { managedApiPreset } from '@shared/managedApiPresets'
 import { useAppStore } from '../store'
 import { useT } from '../i18n'
 import { parseModelsText } from './CustomProviderModelPicker'
@@ -70,7 +72,10 @@ export default function CustomProvidersSection({ listing, refresh, requestedProv
   const loadRuntimeModels = useAppStore((s) => s.loadRuntimeModels)
   const t = useT()
 
-  const providers = listing?.ok ? listing.providers : []
+  const providers = listing?.ok ? listing.providers.filter(provider => {
+    const preset = managedApiPreset(provider.id)
+    return !preset || provider.api !== STEP_FUN_API || provider.baseUrl.replace(/\/+$/, '') !== preset.baseUrl
+  }) : []
   const readError = listing !== null && !listing.ok
   const [form, setForm] = useState<CustomProviderFormState | null>(null)
   const [saving, setSaving] = useState(false)

@@ -8,8 +8,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store'
 import { useT, I18nKey } from '../i18n'
 import { modelSelectorOf } from '../lib/runtimeSnapshot'
-import { customEndpointLabel, modelSelectorLabel } from '../lib/runtimeSelect'
-import { sessionThinkingOptionsFor } from '../lib/thinking'
+import { customEndpointLabel, modelSelectorLabel, regionalProviderLabelKey } from '../lib/runtimeSelect'
+import { sessionThinkingOptionsFor, supportedSessionThinking } from '../lib/thinking'
 import MenuPortal from './MenuPortal'
 
 /** Extract {provider, id, name} from a get_state model object (tolerant). */
@@ -56,7 +56,11 @@ interface ModelThinkingPickerProps {
  * The composer opens the effort panel first. Its model row leads to the
  * model list inside the same popover.
  */
-export default function ModelThinkingPicker({ sessionId, compact = false }: ModelThinkingPickerProps) {
+export default function ModelThinkingPicker(props: ModelThinkingPickerProps) {
+  return <SessionModelThinkingPicker key={props.sessionId} {...props} />
+}
+
+function SessionModelThinkingPicker({ sessionId, compact = false }: ModelThinkingPickerProps) {
   // ----- model state（原 ModelPicker） -----
   const {
     models,
@@ -84,11 +88,11 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   const [modelFailed, setModelFailed] = useState(false)
 
   // ----- thinking state（原 ThinkingPicker） -----
-  const [preview, setPreview] = useState<SessionThinkingSelection | null>(null)
-  const queued = useRef<{ session: string; level: SessionThinkingSelection }>()
+  const [preview, setPreview] = useState<{ modelVersion: number; level: SessionThinkingSelection } | null>(null)
+  const queued = useRef<{ session: string; modelVersion: number; level: SessionThinkingSelection }>()
   const writing = useRef(false)
-  const dragging = useRef(false)
-  const [failedSession, setFailedSession] = useState<string | null>(null)
+  const dragModelVersion = useRef<number>()
+  const [failedModelVersion, setFailedModelVersion] = useState<number | null>(null)
   const [snapshot, setSnapshot] = useState<{ sessionId: string; modelVersion: number; state: SessionState | null }>()
   const [stateRefresh, setStateRefresh] = useState(0)
   const thumbX = useMotionValue(13)
@@ -116,7 +120,7 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   const modelVersion = useAppStore((s) => (sessionId ? (s.sessionModelVersion[sessionId] ?? 0) : 0))
 
   const isCurrent = runtimeOverview?.profile === 'current'
-  const thinkingFailed = failedSession !== null && failedSession === sessionId
+  const thinkingFailed = failedModelVersion === modelVersion
 
   // Transient pick-failure hint on the pill (dead session / rejected switch)
   useEffect(() => {
@@ -126,10 +130,10 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   }, [modelFailed])
 
   useEffect(() => {
-    if (failedSession === null) return
-    const timer = setTimeout(() => setFailedSession(null), 2500)
+    if (failedModelVersion === null) return
+    const timer = setTimeout(() => setFailedModelVersion(null), 2500)
     return () => clearTimeout(timer)
-  }, [failedSession])
+  }, [failedModelVersion])
 
   useEffect(() => {
     if (isCurrent) {
@@ -158,12 +162,18 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   const nextModel = parseModelSelector(pendingModel ?? overview?.modelState.defaultModel ?? '')
   const selector = sessionId ? modelSelectorOf(live?.state ?? null) : nextModel?.modelSelector
   const catalogEntry = runtimeModels.find((model) => model.selector === selector)
-  const options = sessionThinkingOptionsFor(isCurrent ? 'current' : 'legacy', catalogEntry, live?.state?.modelThinking)
-  const level = sessionId
+  const awaitingModel = isCurrent && sessionId !== null && !live?.state
+  const options: readonly SessionThinkingLevel[] = awaitingModel ? ['off'] :
+    sessionThinkingOptionsFor(isCurrent ? 'current' : 'legacy', catalogEntry, live?.state?.modelThinking)
+  const rawLevel = sessionId
     ? (hasEventThinking ? eventThinking : live?.state?.autoThinking ? 'auto' : live?.state?.thinkingLevel)
     : pendingThinking ?? 'auto'
+  const level = rawLevel === 'off' && !options.includes('off')
+    ? supportedSessionThinking(rawLevel, options) ?? undefined
+    : rawLevel
+  const hasFixedChoices = options.length > 0
 
-  const displayLevel = preview ?? level
+  const displayLevel = preview?.modelVersion === modelVersion ? preview.level : level
   const sliderIndex = Math.max(0, options.indexOf(displayLevel as SessionThinkingLevel))
   const position = options.length > 1 ? sliderIndex / (options.length - 1) : 0
   const modelName = catalogEntry?.name ?? (selector ? modelSelectorLabel(selector) : undefined)
@@ -197,24 +207,30 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
   }
 
   const pickThinking = async (next: SessionThinkingSelection) => {
+    if (awaitingModel || (next !== 'auto' && !options.includes(next))) return
     if (!sessionId) {
       setPendingThinking(next)
       setPreview(null)
       return
     }
-    setPreview(next)
-    queued.current = { session: sessionId, level: next }
+    setPreview({ modelVersion, level: next })
+    queued.current = { session: sessionId, modelVersion, level: next }
     if (writing.current) return
     writing.current = true
     try {
       while (queued.current) {
         const request = queued.current
         queued.current = undefined
-        if (useAppStore.getState().currentSessionId !== request.session) continue
+        const sameModel = () => {
+          const state = useAppStore.getState()
+          return state.currentSessionId === request.session &&
+            (state.sessionModelVersion[request.session] ?? 0) === request.modelVersion
+        }
+        if (!sameModel()) continue
         const ok = await setCurrentSessionThinking(request.level).catch(() => false)
-        if (queued.current || useAppStore.getState().currentSessionId !== request.session) continue
-        setFailedSession(ok ? null : request.session)
-        if (!dragging.current) setPreview(null)
+        if (queued.current || !sameModel()) continue
+        setFailedModelVersion(ok ? null : request.modelVersion)
+        if (dragModelVersion.current === undefined) setPreview(null)
         setStateRefresh((previous) => previous + 1)
       }
     } finally {
@@ -242,9 +258,13 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
     setPendingModel(selector || null)
   }
 
-  const providerLabel = (id: string, entries: Item[]) => id.startsWith('relay-')
-    ? customEndpointLabel(entries.find(entry => entry.baseUrl)?.baseUrl) ?? t('settings.customProviders')
-    : PI_PROVIDERS.find((p) => p.id === id)?.label ?? id
+  const providerLabel = (id: string, entries: Item[]) => {
+    const label = regionalProviderLabelKey(id)
+    if (label) return t(label)
+    return id.startsWith('relay-')
+      ? customEndpointLabel(entries.find(entry => entry.baseUrl)?.baseUrl) ?? t('settings.customProviders')
+      : runtimeOverview?.providers.find(entry => entry.id === id)?.name ?? PI_PROVIDERS.find((p) => p.id === id)?.label ?? id
+  }
 
   // Keep the thumb centered on the selected stop.
   const positionRef = useRef(position)
@@ -259,7 +279,7 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
     else thumbX.set(target)
   }
   useEffect(() => {
-    if (!open || modelListOpen) return
+    if (!open || modelListOpen || !hasFixedChoices) return
     const el = trackRef.current
     if (!el) return
     const observer = new ResizeObserver(() => {
@@ -269,9 +289,9 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
     observer.observe(el)
     return () => observer.disconnect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, modelListOpen])
+  }, [open, modelListOpen, hasFixedChoices])
   useEffect(() => {
-    syncThumb(!dragging.current)
+    syncThumb(dragModelVersion.current !== modelVersion)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [position])
 
@@ -280,7 +300,7 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
     ? 'text-red-500'
     : level === 'max' ? 'text-[#8841e9] dark:text-[#c19aff]' : 'text-cream-faint'
   const shownModel = modelFailed ? t('composer.modelFailed') : modelLabel
-  const closePicker = () => { setOpen(false); setModelListOpen(false); setPreview(null) }
+  const closePicker = () => { dragModelVersion.current = undefined; setOpen(false); setModelListOpen(false); setPreview(null) }
 
   return (
     <>
@@ -297,6 +317,7 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
         onClick={() => {
           if (open) closePicker()
           else {
+            if (awaitingModel) setStateRefresh(previous => previous + 1)
             setOpen(true)
             if (isCurrent) void loadRuntimeModels()
           }
@@ -386,49 +407,56 @@ export default function ModelThinkingPicker({ sessionId, compact = false }: Mode
                   <ChevronRight size={12} className="shrink-0" aria-hidden="true" />
                 </button>
               </div>
-          <div ref={trackRef} className="effort-track" data-at-start={position === 0}>
-            <div aria-hidden="true" className="effort-rail">
-              <div className="effort-ticks">{options.map(id => <i key={id} />)}</div>
-              <div className="effort-fill"><span aria-hidden="true" className="effort-peak-fill" /><span className="effort-glow" /></div>
-            </div>
-            <input
-              type="range" min={0} max={options.length - 1} step={1} value={sliderIndex}
-              disabled={options.length < 2}
-              aria-label={t('composer.thinking')} aria-valuetext={t(LEVEL_LABEL[options[sliderIndex]])}
-              className="effort-slider"
-              onChange={event => setPreview(options[Number(event.currentTarget.value)])}
-              onPointerDown={() => { dragging.current = true }}
-              onPointerCancel={() => { dragging.current = false; setPreview(null) }}
-              onPointerUp={event => { dragging.current = false; void pickThinking(options[Number(event.currentTarget.value)]) }}
-              onKeyUp={event => {
-                if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter'].includes(event.key)) { void pickThinking(options[Number(event.currentTarget.value)]) }
-              }}
-            />
-            <motion.div
-              aria-hidden="true"
-              className="effort-thumb-live pointer-events-none absolute top-1/2 left-0 z-10 rounded-full"
-              style={{
-                width: THUMB,
-                height: THUMB,
-                marginTop: -THUMB / 2,
-                background: '#fff',
-                border: '1px solid #dedce6',
-                boxShadow: '0 1px 3px rgb(24 45 71 / 0.18), 0 0 1px rgb(24 45 71 / 0.18)',
-                x: thumbX
-              }}
-            />
-          </div>
-          <div className="mt-1 flex items-start justify-between gap-0.5">
-            {options.map(id => <button key={id} type="button" data-thinking-choice={id}
-              onClick={() => void pickThinking(id)} aria-pressed={displayLevel === id}
-              className="focus-ring min-h-6 rounded px-1 text-[10.5px] text-cream-faint transition hover:text-cream active:scale-95 aria-pressed:font-semibold aria-pressed:text-cream">
-              {t(LEVEL_LABEL[id])}
-            </button>)}
-          </div>
-          {(isCurrent || !sessionId) && <button
-            type="button" data-thinking-choice="auto" aria-pressed={displayLevel === 'auto' || !displayLevel} aria-label={t('composer.thinkingAutoAction')} onClick={() => { if (isCurrent) void pickThinking('auto'); else { setPendingThinking(null); setPreview(null) } }}
-            className="focus-ring mt-1 flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs text-cream-dim hover:bg-overlay"
-          ><WandSparkles size={13} />{t('thinking.followModel')}{(!displayLevel || displayLevel === 'auto') && <Check size={13} className="picker-check-pop ml-auto" />}</button>}
+              {hasFixedChoices && <>
+                <div ref={trackRef} className="effort-track" data-at-start={position === 0}>
+                  <div aria-hidden="true" className="effort-rail">
+                    <div className="effort-ticks">{options.map(id => <i key={id} />)}</div>
+                    <div className="effort-fill"><span aria-hidden="true" className="effort-peak-fill" /><span className="effort-glow" /></div>
+                  </div>
+                  <input
+                    type="range" min={0} max={options.length - 1} step={1} value={sliderIndex}
+                    disabled={options.length < 2}
+                    aria-label={t('composer.thinking')} aria-valuetext={t(LEVEL_LABEL[options[sliderIndex]])}
+                    className="effort-slider"
+                    onChange={event => setPreview({ modelVersion, level: options[Number(event.currentTarget.value)] })}
+                    onPointerDown={() => { dragModelVersion.current = modelVersion }}
+                    onPointerCancel={() => { dragModelVersion.current = undefined; setPreview(null) }}
+                    onPointerUp={event => {
+                      const startedOnCurrentModel = dragModelVersion.current === modelVersion
+                      dragModelVersion.current = undefined
+                      if (startedOnCurrentModel) void pickThinking(options[Number(event.currentTarget.value)])
+                      else setPreview(null)
+                    }}
+                    onKeyUp={event => {
+                      if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter'].includes(event.key)) { void pickThinking(options[Number(event.currentTarget.value)]) }
+                    }}
+                  />
+                  <motion.div
+                    aria-hidden="true"
+                    className="effort-thumb-live pointer-events-none absolute top-1/2 left-0 z-10 rounded-full"
+                    style={{
+                      width: THUMB,
+                      height: THUMB,
+                      marginTop: -THUMB / 2,
+                      background: '#fff',
+                      border: '1px solid #dedce6',
+                      boxShadow: '0 1px 3px rgb(24 45 71 / 0.18), 0 0 1px rgb(24 45 71 / 0.18)',
+                      x: thumbX
+                    }}
+                  />
+                </div>
+                <div className="mt-1 flex items-start justify-between gap-0.5">
+                  {options.map(id => <button key={id} type="button" data-thinking-choice={id}
+                    disabled={awaitingModel} onClick={() => void pickThinking(id)} aria-pressed={displayLevel === id}
+                    className="focus-ring min-h-6 rounded px-1 text-[10.5px] text-cream-faint transition hover:text-cream active:scale-95 aria-pressed:font-semibold aria-pressed:text-cream">
+                    {t(LEVEL_LABEL[id])}
+                  </button>)}
+                </div>
+              </>}
+              {(isCurrent || !sessionId) && <button
+                type="button" data-thinking-choice="auto" disabled={awaitingModel} aria-pressed={displayLevel === 'auto' || !displayLevel} aria-label={t('composer.thinkingAutoAction')} onClick={() => { if (isCurrent) void pickThinking('auto'); else { setPendingThinking(null); setPreview(null) } }}
+                className="focus-ring mt-1 flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs text-cream-dim hover:bg-overlay"
+              ><WandSparkles size={13} />{t('thinking.followModel')}{(!displayLevel || displayLevel === 'auto') && <Check size={13} className="picker-check-pop ml-auto" />}</button>}
             </div>
           )}
         </div>

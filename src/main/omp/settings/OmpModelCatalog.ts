@@ -4,8 +4,11 @@ import { app } from 'electron'
 import { modelInputs, RuntimeModelInfo } from '../../../shared/types'
 import { modelTokenLimit } from '../../../shared/modelCatalog'
 import { detectCli } from '../OmpCapabilities'
-import { NativeModelThinking, nativeModelThinking, modelThinkingEfforts } from '../modelThinking'
+import { isOpenAiGpt62ThinkingRequired, NativeModelThinking, nativeModelThinking, modelThinkingEfforts, modelThinkingRequired } from '../modelThinking'
 import { compactModelRows, isCompactModelCatalog } from './OmpCompactModelCatalog'
+import { isFixedKimiCodeThinking, isLegacyKimiOpenPlatformModel, kimiModelThinking, kimiOpenPlatformChinaModels } from './KimiModelCatalog'
+import { STEP_FUN_PRESETS } from '../../../shared/stepFunPresets'
+import { stepFunPresetModels } from './StepFunModelCatalog'
 
 /**
  * Static model catalog — the preset model names per provider that the
@@ -132,6 +135,11 @@ function sameTransport(a: RuntimeModelInfo, b: RuntimeModelInfo): boolean {
   return a.api === b.api && a.baseUrl?.replace(/\/+$/, '') === b.baseUrl?.replace(/\/+$/, '')
 }
 
+export function isQianfanV32(model: Pick<RuntimeModelInfo, 'provider' | 'id' | 'api' | 'baseUrl'>): boolean {
+  return model.provider === 'qianfan' && model.id === 'deepseek-v3.2' &&
+    model.api === 'openai-completions' && model.baseUrl?.replace(/\/+$/, '') === 'https://qianfan.baidubce.com/v2'
+}
+
 function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
   const layers = catalogLayers(extra)
   const source = layers.map(({ path }) => path).join('\0')
@@ -156,10 +164,16 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
       current.maxContextWindow ??= model.maxContextWindow
       current.maxTokens ??= model.maxTokens
       const config = catalog.thinking.get(model.selector)
-      if (config && !thinking.has(model.selector)) {
+      const preferredThinking = thinking.get(model.selector)
+      if (config && !preferredThinking) {
         current.reasoning = true
         current.thinking = config.efforts
+        current.thinkingRequired = modelThinkingRequired(config)
         thinking.set(model.selector, config)
+      } else if (preferredThinking && preferredThinking.requiresEffort === undefined && config?.requiresEffort !== undefined) {
+        const merged = { ...preferredThinking, requiresEffort: config.requiresEffort }
+        current.thinkingRequired = modelThinkingRequired(merged)
+        thinking.set(model.selector, merged)
       }
       if (!preferred) models.set(model.selector, current)
     }
@@ -194,7 +208,51 @@ function nativeMetadata(extra: { userDataDir?: string; appPath?: string }) {
     deepseekFlash.thinking = modelThinkingEfforts(config)
     thinking.set(deepseekFlash.selector, config)
   }
-  const sorted = Array.from(models.values()).sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name))
+  // Qianfan assigns thinking to the separate -think model ID. Its regular
+  // model accepts 96K input within the 128K total context window.
+  // https://cloud.baidu.com/doc/qianfan/s/Imj11954v
+  // https://cloud.baidu.com/doc/qianfan-docs/s/7m95lyy43
+  const qianfanV32 = models.get('qianfan/deepseek-v3.2')
+  if (qianfanV32 && isQianfanV32(qianfanV32)) {
+    qianfanV32.input = ['text']
+    qianfanV32.contextWindow = 98_304
+    qianfanV32.maxContextWindow = 131_072
+    qianfanV32.maxTokens = 32_768
+    qianfanV32.reasoning = false
+    qianfanV32.thinking = []
+    delete qianfanV32.thinkingRequired
+    thinking.delete(qianfanV32.selector)
+  }
+  for (const preset of STEP_FUN_PRESETS) {
+    for (const row of stepFunPresetModels(preset)) {
+      models.set(row.selector, row)
+      const config = nativeModelThinking({ mode: 'effort', efforts: row.thinking })
+      if (config) thinking.set(row.selector, config)
+    }
+  }
+  for (const row of kimiOpenPlatformChinaModels()) models.set(row.selector, row)
+  for (const model of models.values()) {
+    if (model.reasoning && isOpenAiGpt62ThinkingRequired(model)) {
+      model.thinkingRequired = true
+      const config = thinking.get(model.selector)
+      if (config) thinking.set(model.selector, { ...config, requiresEffort: true })
+    }
+    if (isFixedKimiCodeThinking(model)) {
+      model.reasoning = true
+      model.thinking = []
+      model.thinkingRequired = true
+      thinking.delete(model.selector)
+      continue
+    }
+    const config = kimiModelThinking(model)
+    if (!config) continue
+    model.reasoning = true
+    model.thinking = config.efforts
+    model.thinkingRequired = config.requiresEffort
+    thinking.set(model.selector, { ...thinking.get(model.selector), ...config })
+  }
+  const sorted = Array.from(models.values()).filter(model => !isLegacyKimiOpenPlatformModel(model))
+    .sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name))
   const result = { source, thinking, models, sorted }
   if (useCache) metadataCache = result
   return result

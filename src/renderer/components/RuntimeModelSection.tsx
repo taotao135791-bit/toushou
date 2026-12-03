@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Check, KeyRound, RefreshCw, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
 import { GENERIC_CUSTOM_PROVIDER_APIS, isCustomProviderApi, matchesCatalogEndpoint } from '@shared/modelCatalog'
+import { STEP_FUN_API } from '@shared/stepFunPresets'
+import { MANAGED_API_PRESETS, managedApiPreset } from '@shared/managedApiPresets'
 import type { CustomProviderInfo } from '@shared/types'
 import { useAppStore } from '../store'
 import { useT, type I18nKey } from '../i18n'
 import { defaultThinkingOptionsFor } from '../lib/thinking'
 import { resolveRuntimeSettingDraft } from '../lib/runtimeModelDraft'
-import { currentValueState, customEndpointLabel, modelSelectorLabel } from '../lib/runtimeSelect'
+import { currentValueState, customEndpointLabel, modelSelectorLabel, regionalProviderLabelKey } from '../lib/runtimeSelect'
 import NativeLoginSection from './NativeLoginSection'
 
 const catalogModelErrors: Partial<Record<string, I18nKey>> = {
   'catalog-model-key-required': 'settings.catalogModelKeyRequired',
   'catalog-model-unsupported': 'settings.catalogModelUnsupported',
   'catalog-model-failed': 'settings.catalogModelRegistrationFailed',
-  'catalog-model-config-unavailable': 'settings.catalogModelRegistrationFailed'
+  'catalog-model-config-unavailable': 'settings.catalogModelRegistrationFailed',
+  'stepfun-key-rejected': 'settings.stepFunKeyRejected',
+  'moonshot-key-rejected': 'settings.moonshotKeyRejected'
 }
 
 /**
@@ -34,9 +38,10 @@ const catalogModelErrors: Partial<Record<string, I18nKey>> = {
  * the catalog (synthetic "unavailable"/"unsupported" option). An empty
  * provider list renders an explicit error + retry — never a dead dropdown.
  */
-export default function RuntimeModelSection({ customProviders, onAddCustomModel }: {
+export default function RuntimeModelSection({ customProviders, onAddCustomModel, onCredentialsChanged }: {
   customProviders: CustomProviderInfo[]
   onAddCustomModel: (provider?: string) => void
+  onCredentialsChanged: () => Promise<void>
 }) {
   const overview = useAppStore((s) => s.runtimeOverview)
   const runtimeModels = useAppStore((s) => s.runtimeModels)
@@ -73,7 +78,16 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
       if (entry && id.startsWith('relay-')) listed.set(id, { ...entry, name: label || relayLabel })
       if (!entry) listed.set(id, { id, name: label || (id.startsWith('relay-') ? relayLabel : id), available: false, authenticated: hasKey || authNone })
     }
-    return [...listed.values()]
+    for (const preset of MANAGED_API_PRESETS) {
+      const entry = customProviders.find(p => p.id === preset.id && p.api === STEP_FUN_API &&
+        p.baseUrl.replace(/\/+$/, '') === preset.baseUrl)
+      listed.set(preset.id, { id: preset.id, name: preset.id,
+        authenticated: entry?.hasKey === true, available: true })
+    }
+    return [...listed.values()].map(entry => {
+      const label = regionalProviderLabelKey(entry.id)
+      return label ? { ...entry, name: t(label) } : entry
+    })
   }, [overview?.providers, runtimeModels, customProviders, t])
 
   const [provider, setProvider] = useState('')
@@ -126,7 +140,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
   const providerQueryNorm = providerQuery.trim().toLowerCase()
   const visibleProviders = providerQueryNorm
     ? sortedProviders.filter(
-        (p) => p.id === provider || p.name.toLowerCase().includes(providerQueryNorm)
+        (p) => p.id === provider || p.id.includes(providerQueryNorm) || p.name.toLowerCase().includes(providerQueryNorm)
       )
     : sortedProviders
   const authenticatedProviders = providers
@@ -134,6 +148,9 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     .sort((a, b) => a.name.localeCompare(b.name))
   const selectedProvider = providers.find((item) => item.id === provider)
   const isRelay = provider.startsWith('relay-')
+  const managedPreset = managedApiPreset(provider)
+  const presetHint = managedPreset?.id === 'moonshot-cn' ? 'settings.moonshotCnKeyHint'
+    : managedPreset?.plan ? 'settings.stepPlanCnKeyHint' : 'settings.stepFunCnKeyHint'
   // API-key writes and logout mutate the same runtime credential store as a
   // native login. Keep the direct-key route available, but do not let the two
   // auth mechanisms race each other while a native flow is in progress.
@@ -162,7 +179,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     const selector = provider + '/' + row.id
     if (!entries.has(selector)) entries.set(selector, {
       id: row.id, provider, selector, name: row.name || row.id, input: row.input ?? undefined,
-      contextWindow: row.contextWindow, reasoning: false, thinking: []
+      contextWindow: row.contextWindow, reasoning: row.reasoning === true, thinking: []
     })
   }
   for (const entry of liveByProvider) entries.set(entry.selector, entry)
@@ -245,7 +262,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
       if (res.ok) {
         setKeyInput('')
         flashSaved()
-        await loadRuntimeModels()
+        await Promise.all([loadRuntimeModels(), ...(managedPreset ? [onCredentialsChanged()] : [])])
       } else {
         setError(res.error ?? 'failed')
       }
@@ -264,7 +281,10 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
     try {
       const res = await logoutProvider(providerId)
       if (!res.ok) setError(res.error ?? 'failed')
-      else flashSaved()
+      else {
+        flashSaved()
+        if (managedApiPreset(providerId)) await Promise.all([loadRuntimeModels(), onCredentialsChanged()])
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -350,6 +370,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
                   // populate this picker again before the user chooses a model.
                   if (model.split('/')[0] !== next) setModelDraft('')
                   setKeyInput('')
+                  setError(null)
                 }}
                 className={selectCls}
               >
@@ -387,7 +408,7 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
                   {m.name}
                 </option>
               ))}
-              {provider && <option value="__custom__">{t(canExtend ? 'settings.customModelIds' : 'settings.customProviderAdd')}…</option>}
+              {provider && !managedPreset && <option value="__custom__">{t(canExtend ? 'settings.customModelIds' : 'settings.customProviderAdd')}…</option>}
             </select>
             {selectedCapabilities && <span className="text-right text-[11px] text-cream-faint">{selectedCapabilities}</span>}
             {provider && !canExtend && <span className="text-[11px] text-cream-faint">{t('settings.providerCatalogOnly')}</span>}
@@ -439,7 +460,10 @@ export default function RuntimeModelSection({ customProviders, onAddCustomModel 
         {/* Browser / device-code / interactive provider flows. This is
             intentionally separate from the direct API-key form above, while
             sharing its currently selected provider. */}
-        {!isRelay && <NativeLoginSection
+        {managedPreset && <p className="py-3 text-[11px] text-cream-faint">
+          {t(presetHint)}
+        </p>}
+        {!isRelay && !managedPreset && <NativeLoginSection
           providerId={provider}
           providerName={selectedProvider?.name}
           providerAvailable={selectedProvider?.available ?? false}

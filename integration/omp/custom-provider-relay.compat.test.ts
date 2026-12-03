@@ -52,17 +52,17 @@ function fixtureStream(api: CustomProviderApi): string {
 
 const cases = [
   { api: 'openai-completions', pastedPath: '/Gateway/v1/chat/completions', generationPath: '/Gateway/v1/chat/completions',
-    header: 'authorization', value: 'Bearer ' + token },
+    header: 'authorization', value: 'Bearer ' + token, reasoning: { reasoning_effort: 'high' } },
   { api: 'openai-responses', pastedPath: '/Gateway/v1/responses', generationPath: '/Gateway/v1/responses',
-    header: 'authorization', value: 'Bearer ' + token },
+    header: 'authorization', value: 'Bearer ' + token, reasoning: { reasoning: { effort: 'high' } } },
   { api: 'anthropic-messages', pastedPath: '/Gateway/v1/messages', generationPath: '/Gateway/v1/messages',
-    header: 'authorization', value: 'Bearer ' + token },
+    header: 'authorization', value: 'Bearer ' + token, reasoning: { thinking: { type: 'enabled', budget_tokens: expect.any(Number) } } },
   { api: 'google-generative-ai', pastedPath: '/Gateway/v1beta', generationPath: '/Gateway/v1beta/models/' + modelId + ':streamGenerateContent',
-    header: 'x-goog-api-key', value: token }
+    header: 'x-goog-api-key', value: token, reasoning: { generationConfig: { thinkingConfig: { thinkingBudget: expect.any(Number) } } } }
 ] as const
 
 describe('manual API connections', () => {
-  it.each(cases)('uses the configured model over $api without model discovery', async ({ api, pastedPath, generationPath, header, value }) => {
+  it.each(cases)('sends the configured model and thinking level over $api without model discovery', async ({ api, pastedPath, generationPath, header, value, reasoning }) => {
     const bin = process.env.OMP_BIN || 'omp'
     if (!binaryAvailable(bin)) { requireBinary(bin); return }
     const isolated = createIsolatedOmpEnvironment()
@@ -99,19 +99,20 @@ describe('manual API connections', () => {
       expect(config.modelsFile).toBe(alternate)
       const spec = sanitizeCustomProviderSpec({
         api, baseUrl: 'http://127.0.0.1:' + address.port + pastedPath, apiKey: token,
-        models: [{ id: modelId }]
+        models: [{ id: modelId, reasoning: true }]
       })
       expect(spec).not.toBeNull()
       const saved = await saveCustomProvider(spec!, config)
       expect(saved).toMatchObject({ ok: true, verified: true, providerId: expect.stringMatching(/^relay-/) })
       if (!saved.ok) throw new Error(saved.error)
-      const result = await runner(['--model', saved.providerId + '/' + modelId,
+      const result = await runner(['--model', saved.providerId + '/' + modelId, '--thinking=high',
         '--no-tools', '--no-skills', '--no-extensions', '--no-rules', '--no-title', '--no-session', '--print', 'Relay fixture prompt'])
       expect(requests.map(request => ({ method: request.method, path: request.path })), result.stderr)
         .toEqual([{ method: 'POST', path: generationPath }])
       expect(requests[0].headers[header]).toBe(value)
       if (api === 'anthropic-messages') expect(String(requests[0].headers['anthropic-beta'] ?? '')).not.toContain('oauth-')
       expect(requests[0].body).toContain('Relay fixture prompt')
+      expect(JSON.parse(requests[0].body)).toMatchObject(reasoning)
       expect(result.stdout, result.stderr).toContain(reply)
     } finally {
       server.closeAllConnections()

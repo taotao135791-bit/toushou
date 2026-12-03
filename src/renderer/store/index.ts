@@ -1,5 +1,6 @@
 import { sessionThinkingOptionsFor, supportedSessionThinking } from '../lib/thinking'
 import { modelSelectorOf } from '../lib/runtimeSnapshot'
+import { parseModelSelector } from '@shared/modelSelector'
 import { create } from 'zustand'
 import { CheckpointInfo, ComputerUseState, ExternalSessionDescriptor, FileGrant, HistorySessionRow, ScheduledTask, OfficeEditCell, Session, SessionEvent, SessionRuntimeState, SessionStats, PackageDescriptor, InstallStatus, Language, ModelConfig, PermissionMode, PiModel, PromptImage, RuntimeOverview, RuntimeModelInfo, LoginState, LoginAnswer, SessionThinkingSelection, SESSION_THINKING_LEVELS, RecentChatPreferences, HistoricalAgentRecord, WorkspaceGrant, RecentWorkspaceDescriptor } from '@shared/types'
 import { applyToolResult, ToolCallRecord } from '../lib/toolCalls'
@@ -1816,10 +1817,16 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
   setPendingThinking: (thinking) => get().rememberChatPreferences({ model: get().pendingModel, thinking }),
 
   getSessionOverrides: () => {
-    const { pendingModel, pendingThinking } = get()
+    const { pendingModel, pendingThinking, runtimeOverview, runtimeModels } = get()
+    let thinking = pendingThinking
+    if (thinking === 'off' && runtimeOverview?.profile === 'current') {
+      const selector = parseModelSelector(pendingModel ?? runtimeOverview.modelState.defaultModel ?? '')?.modelSelector
+      const model = runtimeModels.find(item => item.selector === selector)
+      if (model?.thinkingRequired) thinking = supportedSessionThinking(thinking, sessionThinkingOptionsFor('current', model))
+    }
     return {
       ...(pendingModel ? { modelSelector: pendingModel } : {}),
-      ...(pendingThinking ? { thinkingLevel: pendingThinking } : {})
+      ...(thinking ? { thinkingLevel: thinking } : {})
     }
   },
 

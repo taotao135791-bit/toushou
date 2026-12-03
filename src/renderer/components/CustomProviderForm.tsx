@@ -18,7 +18,7 @@ export interface CustomProviderFormState {
   modelsText: string
   modelDetails: Map<string, CustomProviderModelSpec>
   modelId: string
-  modelOptions: Pick<CustomProviderModelSpec, 'input' | 'contextWindow'>
+  modelOptions: Pick<CustomProviderModelSpec, 'input' | 'contextWindow' | 'reasoning'>
 }
 
 const fieldClass = 'h-9 w-full min-w-0 rounded-lg border border-line bg-ink-850 px-2.5 text-[12.5px] text-cream placeholder:text-cream-faint focus:border-ink-600 disabled:opacity-40'
@@ -117,7 +117,7 @@ export default function CustomProviderForm({ form, presets, saving, issue, canSu
           </div>
           {manual && !form.discovery && (
             <CustomProviderModelOptions model={{ id: modelId, name: modelId, ...form.modelOptions }} disabled={saving}
-              onDetails={({ input, contextWindow }) => onChange({ modelOptions: { input, contextWindow } })} />
+              onDetails={({ input, contextWindow, reasoning }) => onChange({ modelOptions: { input, contextWindow, reasoning } })} />
           )}
         </div>
       </details>

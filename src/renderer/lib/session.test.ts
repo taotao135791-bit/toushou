@@ -46,7 +46,9 @@ afterEach(() => {
     sessions: [],
     sessionRecords: [],
     pendingModel: null,
-    pendingThinking: null
+    pendingThinking: null,
+    runtimeModels: [],
+    runtimeOverview: null
   })
 })
 
@@ -92,6 +94,32 @@ describe('createSessionForCurrentProject', () => {
     expect(createSession.mock.calls).toEqual(Array.from({ length: 2 }, () => [
       workspace.id, { modelSelector: 'deepseek/deepseek-v4-flash', thinkingLevel: 'high' }
     ]))
+  })
+
+  it('starts a required-thinking model with a supported effort after restoring an old off preference', async () => {
+    const selector = 'kimi-code/k3'
+    useAppStore.setState({
+      pendingModel: selector,
+      pendingThinking: 'off',
+      runtimeModels: [{ selector, provider: 'kimi-code', id: 'k3', name: 'Kimi K3', reasoning: true,
+        thinkingRequired: true, thinking: ['low', 'high', 'max'] }],
+      runtimeOverview: {
+        profile: 'current', machineSkillsState: 'disabled', providers: [],
+        capabilities: { providers: 'supported', nativeLogin: 'supported', logout: 'supported', modelCatalog: 'supported',
+          defaultModelConfig: 'supported', defaultThinkingConfig: 'supported', machineSkillsConfig: 'supported' },
+        modelState: { defaultModel: selector, defaultModelExplicit: true, defaultThinkingLevel: 'auto' }
+      }
+    })
+    const createSession = vi.fn().mockResolvedValue(session)
+    vi.stubGlobal('window', { electronAPI: {
+      createSession,
+      getSessionState: vi.fn().mockResolvedValue(null),
+      getSubagents: vi.fn().mockResolvedValue(null)
+    } })
+
+    await createSessionForCurrentProject()
+
+    expect(createSession).toHaveBeenCalledWith(workspace.id, { modelSelector: selector, thinkingLevel: 'low' })
   })
 
  it('does not erase a newer picker choice made while creation is in flight', async () => {

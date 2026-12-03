@@ -1,6 +1,7 @@
 import { X } from 'lucide-react'
 import type { CustomProviderModelSpec, RuntimeModelInfo } from '@shared/types'
 import { useT } from '../i18n'
+import JellyToggle from './effects/JellyToggle'
 
 /** One wire model ID per line, optionally followed by its display name. */
 export function parseModelsText(text: string): { id: string; name: string }[] {
@@ -53,6 +54,12 @@ export function CustomProviderModelOptions({ model, native, disabled, onDetails 
         {contextSizes.map(size => <option key={size} value={size}>{contextLabel(size)}</option>)}
       </select>
     </label>}
+    {!native && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-cream-dim">
+      <span>{t('settings.modelSupportsThinking')}</span>
+      <JellyToggle size="sm" checked={model.reasoning ?? false} disabled={disabled}
+        aria-label={model.id ? t('settings.modelSupportsThinkingFor', { name: model.id }) : t('settings.modelSupportsThinking')}
+        onChange={reasoning => onDetails({ ...model, reasoning })} />
+    </div>}
   </>
 }
 

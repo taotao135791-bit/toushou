@@ -13,6 +13,38 @@ describe('session model thinking capabilities', () => {
     expect(sessionModelThinking({ reasoning: false })).toEqual({ reasoning: false, thinking: [] })
     expect(sessionModelThinking({ id: 'example' })).toBeUndefined()
   })
+
+  it('prefers the exact selectable session levels over model capabilities', () => {
+    const model = { reasoning: true, thinking: { efforts: ['low', 'high', 'max'] } }
+    expect(sessionModelThinking(model, ['off', 'auto', 'low']))
+      .toEqual({ reasoning: true, thinking: ['low'], effortsReported: true })
+    expect(sessionModelThinking(model, ['off', 'auto']))
+      .toEqual({ reasoning: true, thinking: [], effortsReported: true })
+  })
+
+  it('keeps the runtime thinking requirement even when the legacy level list advertises Off', () => {
+    const model = { reasoning: true, thinking: { efforts: ['low', 'high'], requiresEffort: true } }
+    expect(sessionModelThinking(model, ['off', 'auto', 'low', 'high'])).toEqual({
+      reasoning: true, thinking: ['low', 'high'], thinkingRequired: true, effortsReported: true
+    })
+    expect(sessionModelThinking({ ...model, thinking: { ...model.thinking, suppressWhenOff: true } })?.thinkingRequired).toBe(false)
+  })
+
+  it('preserves fixed Kimi Code thinking only on the official Code route', () => {
+    const model = { provider: 'kimi-code', id: 'kimi-for-coding-highspeed', reasoning: true,
+      api: 'openai-completions', baseUrl: 'https://api.kimi.com/coding/v1' }
+    expect(sessionModelThinking(model, ['off', 'auto'])).toEqual({
+      reasoning: true, thinking: [], thinkingRequired: true, effortsReported: true
+    })
+    expect(sessionModelThinking({ ...model, baseUrl: 'https://relay.example/v1' }, ['off', 'auto'])?.thinkingRequired).toBeUndefined()
+  })
+
+  it('recognizes the direct OpenAI GPT-6.2 wire floor even when the runtime omits the flag', () => {
+    const model = { provider: 'openai', id: 'gpt-6.2-astra', reasoning: true,
+      api: 'openai-responses', baseUrl: 'https://api.openai.com/v1', thinking: { efforts: ['low', 'high'] } }
+    expect(sessionModelThinking(model, ['off', 'auto', 'low', 'high'])?.thinkingRequired).toBe(true)
+    expect(sessionModelThinking({ ...model, baseUrl: 'https://relay.example/v1' })?.thinkingRequired).toBeUndefined()
+  })
 })
 
 describe('parseRpcLine', () => {

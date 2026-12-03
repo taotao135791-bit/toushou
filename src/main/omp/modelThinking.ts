@@ -9,12 +9,29 @@ export interface NativeModelThinking {
   efforts: Effort[]
   defaultLevel?: Effort
   effortMap?: Partial<Record<Effort, string>>
+  requiresEffort?: boolean
+  suppressWhenOff?: boolean
   supportsDisplay?: boolean
 }
 
 export function modelThinkingEfforts(value: unknown): Effort[] {
   const advertised = Array.isArray(value) ? value : record(value)?.efforts
   return Array.isArray(advertised) ? EFFORTS.filter((level) => advertised.includes(level)) : []
+}
+
+export function modelThinkingRequired(value: unknown): boolean | undefined {
+  const config = record(value)
+  if (config?.suppressWhenOff === true) return false
+  return typeof config?.requiresEffort === 'boolean' ? config.requiresEffort : undefined
+}
+
+/** The direct GPT-6.2 API rejects none; OMP 19.3 sends low for Off on these IDs. */
+export function isOpenAiGpt62ThinkingRequired(model: {
+  provider?: unknown; id?: unknown; api?: unknown; baseUrl?: unknown
+}): boolean {
+  return model.provider === 'openai' && (model.id === 'gpt-6.2-astra' || model.id === 'gpt-6.2-sol') &&
+    model.api === 'openai-responses' && typeof model.baseUrl === 'string' &&
+    model.baseUrl.replace(/\/+$/, '') === 'https://api.openai.com/v1'
 }
 
 export function nativeModelThinking(value: unknown): NativeModelThinking | undefined {
@@ -34,6 +51,8 @@ export function nativeModelThinking(value: unknown): NativeModelThinking | undef
     efforts,
     ...(defaultLevel ? { defaultLevel } : {}),
     ...(Object.keys(effortMap).length > 0 ? { effortMap } : {}),
+    ...(typeof config.requiresEffort === 'boolean' ? { requiresEffort: config.requiresEffort } : {}),
+    ...(typeof config.suppressWhenOff === 'boolean' ? { suppressWhenOff: config.suppressWhenOff } : {}),
     ...(typeof config.supportsDisplay === 'boolean' ? { supportsDisplay: config.supportsDisplay } : {})
   }
 }

@@ -25,8 +25,9 @@ import { BOOTSTRAP_PROVIDER_ID, RuntimeRpcClient, runtimeToolEnv } from './Runti
 import { ProviderRegistry } from './ProviderRegistry'
 import { isValidModelSelector, PROVIDER_ID_PATTERN, splitModelSelector } from './modelSelector'
 import { parseModelSelector, switchModelSelector } from '../../../shared/modelSelector'
-import { modelThinkingEfforts, NativeModelThinking } from '../modelThinking'
-import { listOmpModelThinking, listOmpModelCapabilities } from './OmpModelCatalog'
+import { isOpenAiGpt62ThinkingRequired, modelThinkingEfforts, modelThinkingRequired, NativeModelThinking } from '../modelThinking'
+import { isFixedKimiCodeThinking } from './KimiModelCatalog'
+import { isQianfanV32, listOmpModelThinking, listOmpModelCapabilities } from './OmpModelCatalog'
 import { modelTokenLimit } from '../../../shared/modelCatalog'
 
 /**
@@ -300,7 +301,7 @@ export class RuntimeSettings {
       return this.modelsCache.models
     }
     if (this.loadingModels) return this.loadingModels
-    const loading = this.loadModels()
+    const loading = this.loadModels().then(models => this.attachThinkingRequirements(models))
     this.loadingModels = loading
     try {
       const models = await loading
@@ -336,19 +337,23 @@ export class RuntimeSettings {
       const native = capabilities.get(`${model.provider}/${model.id}`)
       if (!native) return []
       const changes = catalogCorrection(model, native)
+      const disableThinking = isQianfanV32(native) && native.reasoning === false && model.reasoning
       // Other fields are already correct in the runtime and need no persisted override.
-      return Object.keys(changes).length ? [{ ...native, discovered: model, input: changes.input,
-        contextWindow: changes.contextWindow, maxTokens: changes.maxTokens }] : []
+      return disableThinking || Object.keys(changes).length ? [{ ...native, discovered: model,
+        input: changes.input, contextWindow: changes.contextWindow, maxTokens: changes.maxTokens }] : []
     })
     const thinking = this.thinkingCatalog()
-    const candidates = models.filter((model) => !model.thinking.length && thinking.has(`${model.provider}/${model.id}`))
+    const candidates = models.filter(model => {
+      const native = thinking.get(model.selector)
+      return native && model.thinking.join() !== native.efforts.join()
+    })
     if (!candidates.length && !capabilityChanges.length) return models
     // The runtime owns profile selection and reports the matching agent directory.
     const dir = this.modelsFile ? undefined : await configPath(this.run)
     const file = this.modelsFile ?? (dir ? modelConfigFile(dir) : undefined)
     if (!file) return models
     const repairedCapabilities = await repairCatalogModelCapabilities(capabilityChanges, file)
-    const repairedThinking = await repairDiscoveredModelThinking(candidates, thinking, file)
+    const repairedThinking = await repairDiscoveredModelThinking(candidates, thinking, file, capabilities)
     if (!repairedCapabilities && !repairedThinking) return models
     const verified = await this.readCurrentModels()
     return verified.length > 0 ? verified : models
@@ -390,6 +395,45 @@ export class RuntimeSettings {
       }
     }
     return models
+  }
+
+  private async attachThinkingRequirements(models: RuntimeModelInfo[]): Promise<RuntimeModelInfo[]> {
+    if (this.profile !== 'current' || models.length === 0) return models
+    const catalog = this.capabilityCatalog()
+    const candidates = new Map(models.flatMap(model => {
+      const native = catalog.get(model.selector)
+      return model.reasoning && native?.thinkingRequired && native.api && native.baseUrl ? [[model.selector, native]] : []
+    }))
+    if (!candidates.size) return models
+
+    // The CLI list omits both the active route and mandatory-effort flag in OMP 19.3.
+    const spawned = await this.spawnProbe(this.cli, { args: ['--no-extensions', '--no-session'] }).catch(() => null)
+    if (!spawned) return models
+    try {
+      if (spawned.bootstrap) return models
+      const response = await spawned.client.query({ type: 'get_available_models' }, 4_000)
+      const raw = (response?.data as { models?: unknown } | undefined)?.models
+      if (response?.success !== true || !Array.isArray(raw)) return models
+      const mandatory = new Set<string>()
+      for (const item of raw) {
+        if (!item || typeof item !== 'object' || item.reasoning !== true ||
+          typeof item.provider !== 'string' || typeof item.id !== 'string') continue
+        const selector = `${item.provider}/${item.id}`
+        const native = candidates.get(selector)
+        if (!native || item.api !== native.api || typeof item.baseUrl !== 'string' ||
+          item.baseUrl.replace(/\/+$/, '') !== native.baseUrl?.replace(/\/+$/, '')) continue
+        const route = { provider: item.provider, id: item.id,
+          api: item.api, baseUrl: item.baseUrl }
+        if (modelThinkingRequired(item.thinking) === true || isFixedKimiCodeThinking(route) || isOpenAiGpt62ThinkingRequired(route)) {
+          mandatory.add(selector)
+        }
+      }
+      return models.map(model => mandatory.has(model.selector) ? { ...model, thinkingRequired: true } : model)
+    } catch {
+      return models
+    } finally {
+      spawned.client.kill()
+    }
   }
 
   // ---------------------------------------------------------------- writes

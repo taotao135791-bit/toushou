@@ -519,6 +519,8 @@ export interface CustomProviderModelSpec {
   hasCustomTransport?: boolean
   /** Omitted retains a native declaration, null requests the catalog default. */
   input?: ModelInput[] | null
+  /** Omitted preserves the stored setting or uses a known preset's capability. */
+  reasoning?: boolean
   id: string
   name: string
   contextWindow?: number
@@ -691,8 +693,10 @@ export interface RuntimeModelInfo {
   maxContextWindow?: number
   maxTokens?: number
   reasoning: boolean
-  /** Per-model supported thinking levels (off is universal); empty = unknown. */
+  /** Per-model supported thinking efforts, excluding Off. */
   thinking: string[]
+  /** The runtime keeps thinking enabled on this model. */
+  thinkingRequired?: boolean
   /** Provider endpoint metadata (catalog only) — used for live key checks. */
   baseUrl?: string
   api?: string
@@ -1987,7 +1991,7 @@ export interface SessionState {
   autoThinking?: boolean
   model?: unknown
   /** Thinking capabilities reported by the live model, when exposed by the runtime. */
-  modelThinking?: { reasoning?: boolean; thinking: string[] }
+  modelThinking?: { reasoning?: boolean; thinking: string[]; thinkingRequired?: boolean; effortsReported?: true }
   autoCompactionEnabled?: boolean
 }
 

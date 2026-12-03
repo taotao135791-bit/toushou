@@ -3,7 +3,9 @@ import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { makeExecRunner, configGet, configPath, configSet, configReset } from '../../src/main/omp/settings/OmpConfigCli'
 import { RuntimeSettings } from '../../src/main/omp/settings/RuntimeSettings'
+import { RuntimeRpcClient } from '../../src/main/omp/settings/RuntimeRpcClient'
 import { listOmpModelCapabilities, listOmpModelThinking } from '../../src/main/omp/settings/OmpModelCatalog'
+import type { RuntimeModelInfo } from '../../src/shared/types'
 import { createIsolatedOmpEnvironment, binaryAvailable, requireBinary, runOmp } from './isolated-runtime'
 
 vi.mock('../../src/main/omp', () => ({ detectCli: () => ({ available: false }) }))
@@ -185,6 +187,87 @@ describe('current OMP — settings schema fidelity (isolated)', () => {
       iso.cleanup()
     }
   })
+
+  it('restores omitted thinking on a previously saved declaration of a known model', async () => {
+    if (!available) return
+    const iso = createIsolatedOmpEnvironment()
+    let client: RuntimeRpcClient | null = null
+    try {
+      const modelsFile = path.join(iso.agentDir, 'models.yml')
+      const baseUrl = 'http://127.0.0.1:1/v1'
+      writeFileSync(modelsFile, [
+        'providers:', '  fixture-cloud:', `    baseUrl: ${baseUrl}`, '    api: openai-completions',
+        '    apiKey: synthetic-fixture', '    models:', '      - id: published-model', '      - id: opted-out',
+        '        reasoning: false', ''
+      ].join('\n'))
+      const ids = ['published-model', 'opted-out']
+      const models = ids.map((id): RuntimeModelInfo => ({
+        provider: 'fixture-cloud', id, selector: `fixture-cloud/${id}`, name: id, baseUrl, api: 'openai-completions',
+        reasoning: true, thinking: ['low', 'high']
+      }))
+      const catalog = new Map(models.map(model => [model.selector, model]))
+      const cli = { command: 'omp' as const, path: iso.ompBin, available: true }
+      const svc = new RuntimeSettings({
+        cli, env: iso.env, modelsFile,
+        capabilityCatalog: () => catalog,
+        thinkingCatalog: () => new Map(ids.map(id => [`fixture-cloud/${id}`, { mode: 'effort', efforts: ['low', 'high'] }]))
+      })
+      expect(await svc.listModels()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'published-model', reasoning: true, thinking: ['low', 'high'] }),
+        expect.objectContaining({ id: 'opted-out', reasoning: false, thinking: [] })
+      ]))
+      client = await RuntimeRpcClient.spawn(cli, {
+        args: ['--model', 'fixture-cloud/published-model', '--no-session', '--no-extensions', '--no-skills'],
+        cwd: iso.agentDir, env: iso.env, envMode: 'replace'
+      })
+      expect(client).not.toBeNull()
+      expect(await client?.query({ type: 'set_thinking_level', level: 'high' })).toMatchObject({ success: true })
+      expect(await client?.query({ type: 'get_state' })).toMatchObject({ data: { thinkingLevel: 'high' } })
+    } finally {
+      client?.kill()
+      iso.cleanup()
+    }
+  }, 30_000)
+
+  it('clears the Qianfan V3.2 reasoning flag and preserves its safe input budget', async () => {
+    if (!available) return
+    const iso = createIsolatedOmpEnvironment()
+    const cli = { command: 'omp' as const, path: iso.ompBin, available: true }
+    const env = { ...iso.env, QIANFAN_API_KEY: '' }
+    const modelsFile = path.join(iso.agentDir, 'models.yml')
+    const baseUrl = 'https://qianfan.baidubce.com/v2'
+    const id = 'deepseek-v3.2'
+    const selector = 'qianfan/deepseek-v3.2'
+    let client: RuntimeRpcClient | null = null
+    try {
+      writeFileSync(modelsFile, [
+        'providers:', '  qianfan:', `    baseUrl: ${baseUrl}`, '    api: openai-completions',
+        '    auth: none', '    models:', `      - id: ${id}`, '        reasoning: true',
+        '        contextWindow: 131072', '        maxTokens: 65536', ''
+      ].join('\n'))
+      const model: RuntimeModelInfo = {
+        provider: 'qianfan', id, selector, name: id, baseUrl, api: 'openai-completions',
+        reasoning: false, thinking: [], input: ['text'], contextWindow: 98_304,
+        maxContextWindow: 131_072, maxTokens: 32_768
+      }
+      const svc = new RuntimeSettings({
+        cli, env, modelsFile, capabilityCatalog: () => new Map([[selector, model]]), thinkingCatalog: () => new Map()
+      })
+      expect((await svc.listModels()).find(row => row.selector === selector)).toMatchObject({
+        reasoning: false, thinking: [], contextWindow: 98_304, maxTokens: 32_768
+      })
+      client = await RuntimeRpcClient.spawn(cli, {
+        args: ['--model', selector, '--no-session', '--no-extensions', '--no-skills'],
+        cwd: iso.agentDir, env, envMode: 'replace'
+      })
+      expect(await client?.query({ type: 'get_state' })).toMatchObject({
+        success: true, data: { model: { provider: 'qianfan', id, reasoning: false }, thinkingLevels: [] }
+      })
+    } finally {
+      client?.kill()
+      iso.cleanup()
+    }
+  }, 30_000)
 
   it('default thinking covers the full verified config enum (write + read-back)', async () => {
     if (!available) return

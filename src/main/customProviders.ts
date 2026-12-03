@@ -18,8 +18,12 @@ import { defaultPiAgentDir } from './piSettings'
 import { detectCli } from './omp'
 import { CliRunner, configPath, makeExecRunner } from './omp/settings/OmpConfigCli'
 import { isValidModelSelector, PROVIDER_ID_PATTERN } from './omp/settings/modelSelector'
-import { listOmpModelCatalog } from './omp/settings/OmpModelCatalog'
+import { isQianfanV32, listOmpModelCatalog } from './omp/settings/OmpModelCatalog'
 import { findCustomCatalogModel, isCustomProviderApi, matchesCatalogEndpoint, modelTokenLimit } from '../shared/modelCatalog'
+import { STEP_FUN_API } from '../shared/stepFunPresets'
+import { managedApiPreset, type ManagedApiPreset } from '../shared/managedApiPresets'
+import { stepFunPresetModels } from './omp/settings/StepFunModelCatalog'
+import { kimiModelThinking, kimiOpenPlatformChinaModels } from './omp/settings/KimiModelCatalog'
 import { runtimeToolEnv } from './omp/settings/RuntimeRpcClient'
 import { modelThinkingEfforts, NativeModelThinking } from './omp/modelThinking'
 
@@ -243,6 +247,10 @@ export function sanitizeCustomProviderSpec(raw: unknown): CustomProviderSpec | n
         id: o.id,
         name: typeof o.name === 'string' ? o.name : ''
       }
+      if (o.reasoning !== undefined) {
+        if (typeof o.reasoning !== 'boolean') return null
+        entry.reasoning = o.reasoning
+      }
       if (o.input !== undefined) {
         if (o.input === null) entry.input = null
         else {
@@ -291,6 +299,7 @@ function validateSpec(spec: ResolvedProviderSpec, hasExistingKey: boolean): Cust
       if (!id || !isValidModelSelector(spec.id + '/' + id) || modelIds.has(id)) return 'invalid-models'
       modelIds.add(id)
       if (m.input != null && !modelInputs(m.input)) return 'invalid-models'
+      if (m.reasoning !== undefined && typeof m.reasoning !== 'boolean') return 'invalid-models'
       if (m.name.length > MAX_MODEL_FIELD) return 'invalid-models'
       if (m.contextWindow !== undefined && !modelTokenLimit(m.contextWindow)) {
         return 'invalid-models'
@@ -321,6 +330,22 @@ function modelEndpoint(provider: { id: string; baseUrl: string; api: string }, m
     api: typeof model?.api === 'string' ? model.api : provider.api }
 }
 
+function managedModels(preset: ManagedApiPreset): RuntimeModelInfo[] {
+  return 'plan' in preset ? stepFunPresetModels(preset) : kimiOpenPlatformChinaModels()
+}
+
+function acceptsManagedEndpoint(entry: Record<string, unknown>, spec: ResolvedProviderSpec): boolean {
+  if (!hasMatchingEndpoint(entry, spec) || entry.transport !== undefined) return false
+  const rows = Array.isArray(entry.models) ? entry.models : []
+  const overrides = Object.values(mapping(entry.modelOverrides) ?? {})
+  return [...rows, ...overrides].every(value => {
+    const model = mapping(value)
+    if (!model || model.transport !== undefined) return false
+    const { baseUrl, api } = modelEndpoint(spec, model)
+    return api === spec.api && normalizeBaseUrl(baseUrl, spec.api) === spec.baseUrl
+  })
+}
+
 /** Keep fields managed outside the GUI when editing the same endpoint. */
 function buildEntry(
   spec: ResolvedProviderSpec,
@@ -328,7 +353,7 @@ function buildEntry(
   existingKey: string | undefined,
   previous: Record<string, unknown> | undefined,
   appendModels: boolean
-): Record<string, unknown> {
+): { entry: Record<string, unknown>; reasoningChanges: ReadonlyMap<string, boolean> } {
   const nativeProvider = catalog.some(model => matchesCatalogEndpoint(model, spec))
   const sameEndpoint = previous !== undefined &&
     (previous.baseUrl === undefined ? nativeProvider : typeof previous.baseUrl === 'string' && normalizeBaseUrl(previous.baseUrl, spec.api) === spec.baseUrl) &&
@@ -338,6 +363,7 @@ function buildEntry(
     baseUrl: spec.baseUrl,
     api: spec.api
   }
+  const reasoningChanges = new Map<string, boolean>()
   if (spec.authNone) {
     delete entry.apiKey
     entry.auth = 'none'
@@ -358,11 +384,15 @@ function buildEntry(
       const previousModel = mapping(previousModels.find((model) => mapping(model)?.id === id))
       const native = findCustomCatalogModel(catalog, modelEndpoint(spec, previousModel), id)
       const preserved = m.input === undefined ? modelInputs(previousModel?.input) : undefined
+      const previousReasoning = typeof previousModel?.reasoning === 'boolean' ? previousModel.reasoning : undefined
+      const override = overrides && Object.hasOwn(overrides, id) ? mapping(overrides[id]) : undefined
+      const effectiveReasoning = override?.reasoning ?? previousReasoning
+      if (m.reasoning !== undefined && m.reasoning !== effectiveReasoning) reasoningChanges.set(id, m.reasoning)
       const out: Record<string, unknown> = {
         ...previousModel,
         id,
         name: m.name.trim() || id,
-        reasoning: typeof previousModel?.reasoning === 'boolean' ? previousModel.reasoning : native?.reasoning ?? false,
+        reasoning: m.reasoning ?? previousReasoning ?? native?.reasoning ?? false,
         input: native?.input ?? m.input ?? preserved ?? ['text']
       }
       if (m.contextWindow !== undefined) out.contextWindow = m.contextWindow
@@ -375,12 +405,27 @@ function buildEntry(
       if (m.maxTokens !== undefined) out.maxTokens = m.maxTokens
       if (native) {
         Object.assign(out, catalogCorrection(out, native))
-        const override = overrides && Object.hasOwn(overrides, id) ? mapping(overrides[id]) : undefined
-        if (override) {
-          const correction = catalogCorrection(override, native)
-          // An override with only unrelated fields already inherits the model declaration.
-          const fields = Object.entries(correction).filter(([key]) => Object.hasOwn(override, key))
-          if (fields.length) (entry.modelOverrides as Record<string, unknown>)[id] = { ...override, ...Object.fromEntries(fields) }
+        const preset = managedApiPreset(spec.id)
+        if (preset && matchesCatalogEndpoint(native, { id: spec.id, baseUrl: preset.baseUrl, api: STEP_FUN_API })) {
+          const kimi = preset.id === 'moonshot-cn'
+          const compat = kimi ? {
+            maxTokensField: 'max_completion_tokens', supportsSamplingParams: false, nativeKimiK3Reasoning: true,
+            clampOutputToModelMax: true, requiresReasoningContentForToolCalls: true, replayReasoningContent: true
+          } : { maxTokensField: 'max_tokens' }
+          out.compat = { ...mapping(out.compat), ...compat, ...(native.input?.includes('image') ? { stripImageInput: false } : {}) }
+          if (native.reasoning) out.thinking = kimi ? kimiModelThinking(native) : { mode: 'effort', efforts: native.thinking }
+        }
+      }
+      if (override) {
+        const fields = native
+          ? Object.entries(catalogCorrection(override, native)).filter(([key]) => Object.hasOwn(override, key))
+          : []
+        // A per-model override has precedence over the declaration in OMP.
+        const overrideReasoning = m.reasoning !== undefined && override.reasoning !== undefined
+        if (fields.length || overrideReasoning) {
+          (entry.modelOverrides as Record<string, unknown>)[id] = {
+            ...override, ...Object.fromEntries(fields), ...(overrideReasoning ? { reasoning: m.reasoning } : {})
+          }
         }
       }
       return out
@@ -390,7 +435,7 @@ function buildEntry(
       ? [...previousModels.filter(model => !changedIds.has(mapping(model)?.id)), ...changedModels]
       : changedModels
   }
-  return entry
+  return { entry, reasoningChanges }
 }
 
 function setApiKeyAuth(entry: Record<string, unknown>): void {
@@ -402,7 +447,8 @@ function setApiKeyAuth(entry: Record<string, unknown>): void {
 async function verifyWithRuntime(
   run: CliRunner,
   providerId: string,
-  modelIds?: readonly string[]
+  modelIds?: readonly string[],
+  reasoning?: ReadonlyMap<string, boolean>
 ): Promise<boolean | 'invalid-config' | null> {
   const res = await run(['models', '--json'])
   if (/models\.ya?ml validation failed/i.test(res.stderr)) return 'invalid-config'
@@ -410,10 +456,17 @@ async function verifyWithRuntime(
   try {
     const parsed = JSON.parse(res.stdout) as { models?: unknown }
     if (!Array.isArray(parsed.models)) return null
-    const available = parsed.models.map(mapping).filter(model => model?.provider === providerId)
-    if (!modelIds?.length) return available.length > 0
-    const ids = new Set(available.map(model => model?.id))
-    return modelIds.every(id => ids.has(id))
+    const available = new Map<string, Record<string, unknown>>()
+    for (const rawModel of parsed.models) {
+      const model = mapping(rawModel)
+      if (model?.provider === providerId && typeof model.id === 'string') available.set(model.id, model)
+    }
+    if (!available.size || modelIds?.some(id => !available.has(id))) return false
+    for (const [id, enabled] of reasoning ?? []) {
+      const model = available.get(id)
+      if (model?.reasoning !== enabled || (enabled && modelThinkingEfforts(model.thinking).length === 0)) return false
+    }
+    return true
   } catch {
     return null
   }
@@ -587,6 +640,15 @@ export function repairCatalogModelCapabilities(candidates: readonly (RuntimeMode
         const override = mapping(rawOverride)
         if (rawOverride !== undefined && !override) continue
         const target = ['providers', model.provider]
+        const qianfanV32 = isQianfanV32(model)
+        if (qianfanV32) {
+          if ([config, row, override].some(node => node?.transport !== undefined) ||
+            !matchesCatalogEndpoint(model, modelEndpoint(modelEndpoint(provider, row), override))) continue
+          if (model.reasoning === false && override?.reasoning !== false) {
+            yaml.setIn([...target, 'modelOverrides', model.id, 'reasoning'], false)
+            changed = true
+          }
+        }
         if (row) {
           for (const [key, value] of Object.entries(catalogCorrection(row, model))) {
             yaml.setIn([...target, 'models', index, key], value)
@@ -599,8 +661,10 @@ export function repairCatalogModelCapabilities(candidates: readonly (RuntimeMode
             const discovered = model.discovered?.[key as keyof CapabilityFields]
             // Preserve newer live capabilities on native models. A stale manual setting
             // on a declared model or override is still reconciled to the exact catalog limit.
-            if (typeof value === 'number' && typeof discovered === 'number' && discovered >= value) continue
-            if (Array.isArray(value) && Array.isArray(discovered) && discovered.some(input => !value.includes(input))) continue
+            if (!qianfanV32) {
+              if (typeof value === 'number' && typeof discovered === 'number' && discovered >= value) continue
+              if (Array.isArray(value) && Array.isArray(discovered) && discovered.some(input => !value.includes(input))) continue
+            }
           }
           yaml.setIn([...target, 'modelOverrides', model.id, key], value)
           changed = true
@@ -617,16 +681,20 @@ export function repairCatalogModelCapabilities(candidates: readonly (RuntimeMode
   })
 }
 
-/** Backfill native reasoning metadata only for an exact same-provider catalog match. */
+/** Backfill missing reasoning metadata without replacing an explicit opt-out or gateway route. */
 export function repairDiscoveredModelThinking(
   models: readonly RuntimeModelInfo[],
   capabilities: ReadonlyMap<string, NativeModelThinking>,
-  file: string
+  file: string,
+  catalog?: ReadonlyMap<string, RuntimeModelInfo>
 ): Promise<boolean> {
   const candidates = models.flatMap((model) => {
-    if (!PROVIDER_ID_PATTERN.test(model.provider) || modelThinkingEfforts(model.thinking).length > 0) return []
-    const thinking = capabilities.get(`${model.provider}/${model.id}`)
-    return thinking ? [{ provider: model.provider, id: model.id, thinking }] : []
+    if (!PROVIDER_ID_PATTERN.test(model.provider)) return []
+    const selector = `${model.provider}/${model.id}`
+    const thinking = capabilities.get(selector)
+    const live = modelThinkingEfforts(model.thinking)
+    return thinking && live.join() !== thinking.efforts.join()
+      ? [{ provider: model.provider, id: model.id, thinking, native: catalog?.get(selector), hasLiveEfforts: live.length > 0 }] : []
   })
   if (candidates.length === 0) return Promise.resolve(false)
   return enqueue(async () => {
@@ -636,16 +704,28 @@ export function repairDiscoveredModelThinking(
       if (!current.ok) return false
       const yaml = editableModelsDocument(current.raw)
       let changed = false
-      for (const { provider, id, thinking } of candidates) {
+      for (const { provider, id, thinking, native, hasLiveEfforts } of candidates) {
         const entry = current.doc.providers[provider]
         const config = mapping(entry)
-        if ((entry !== undefined && !config) || config?.baseUrl !== undefined || config?.api !== undefined) continue
-        if (Array.isArray(config?.models) && config.models.some((model) => mapping(model)?.id === id)) continue
+        if ((entry !== undefined && !config) || (config?.models !== undefined && !Array.isArray(config.models))) continue
+        const row = Array.isArray(config?.models) ? config.models.map(mapping).find(model => model?.id === id) : undefined
+        // A manually declared model without thinking settings can get the generic
+        // OMP ladder. Stock models already reporting efforts keep the live ladder.
+        if (hasLiveEfforts && !row) continue
         const overrides = mapping(config?.modelOverrides)
         if (config?.modelOverrides !== undefined && !overrides) continue
-        const existing = overrides?.[id]
+        const existing = overrides && Object.hasOwn(overrides, id) ? overrides[id] : undefined
         const override = mapping(existing)
-        if ((existing !== undefined && !override) || override?.reasoning !== undefined || override?.thinking !== undefined) continue
+        if ((existing !== undefined && !override) ||
+          [config, row, override].some(node => node?.transport !== undefined) ||
+          (override?.reasoning !== undefined && override.reasoning !== true) ||
+          (row?.reasoning !== undefined && row.reasoning !== true) ||
+          override?.thinking !== undefined || row?.thinking !== undefined) continue
+        if (row || config?.baseUrl !== undefined || config?.api !== undefined || override?.baseUrl !== undefined || override?.api !== undefined) {
+          if (!native?.api || !native.baseUrl) continue
+          const route = modelEndpoint({ id: provider, baseUrl: native.baseUrl, api: native.api }, config)
+          if (!matchesCatalogEndpoint(native, modelEndpoint(modelEndpoint(route, row), override))) continue
+        }
         const target = ['providers', provider, 'modelOverrides', id]
         yaml.setIn([...target, 'reasoning'], true)
         yaml.setIn([...target, 'thinking'], thinking)
@@ -673,6 +753,7 @@ export function listCustomProviders(deps: CustomProvidersDeps = {}): CustomProvi
     const e = value as Record<string, unknown>
     const discovery = e.discovery !== undefined && e.discovery !== null
     const rawModels = Array.isArray(e.models) ? e.models : []
+    const overrides = mapping(e.modelOverrides)
     providers.push({
       id,
       baseUrl: typeof e.baseUrl === 'string' ? e.baseUrl : '',
@@ -682,15 +763,20 @@ export function listCustomProviders(deps: CustomProvidersDeps = {}): CustomProvi
       discovery,
       models: rawModels
         .filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
-        .map((m) => ({
-          id: typeof m.id === 'string' ? m.id : '',
-          name: typeof m.name === 'string' ? m.name : '',
-          ...((typeof m.baseUrl === 'string' && m.baseUrl.replace(/\/+$/, '') !== String(e.baseUrl ?? '').replace(/\/+$/, '')) ||
-              (typeof m.api === 'string' && m.api !== e.api) ? { hasCustomTransport: true } : {}),
-          input: modelInputs(m.input),
-          ...(typeof m.contextWindow === 'number' ? { contextWindow: m.contextWindow } : {}),
-          ...(typeof m.maxTokens === 'number' ? { maxTokens: m.maxTokens } : {})
-        }))
+        .map((m) => {
+          const override = typeof m.id === 'string' && overrides && Object.hasOwn(overrides, m.id) ? mapping(overrides[m.id]) : undefined
+          const reasoning = override?.reasoning ?? m.reasoning
+          return {
+            id: typeof m.id === 'string' ? m.id : '',
+            name: typeof m.name === 'string' ? m.name : '',
+            ...((typeof m.baseUrl === 'string' && m.baseUrl.replace(/\/+$/, '') !== String(e.baseUrl ?? '').replace(/\/+$/, '')) ||
+                (typeof m.api === 'string' && m.api !== e.api) ? { hasCustomTransport: true } : {}),
+            input: modelInputs(m.input),
+            ...(typeof reasoning === 'boolean' ? { reasoning } : {}),
+            ...(typeof m.contextWindow === 'number' ? { contextWindow: m.contextWindow } : {}),
+            ...(typeof m.maxTokens === 'number' ? { maxTokens: m.maxTokens } : {})
+          }
+        })
         .filter((m) => m.id),
       source: 'custom'
     })
@@ -721,15 +807,19 @@ export function saveCustomProvider(
     const spec = { ...rawSpec, id, baseUrl }
     const existing = Object.hasOwn(read.doc.providers, id) ? mapping(read.doc.providers[id]) : undefined
     const existingKey = typeof existing?.apiKey === 'string' ? existing.apiKey : undefined
+    const preset = managedApiPreset(id)
+    if (preset && (baseUrl !== preset.baseUrl || spec.api !== STEP_FUN_API || spec.authNone || spec.discovery ||
+        (existing && !acceptsManagedEndpoint(existing, spec)))) {
+      return { ok: false, error: 'invalid-base-url' }
+    }
 
     const invalid = validateSpec(spec, existingKey !== undefined)
     if (invalid) return { ok: false, error: invalid }
-    const catalog = deps.modelCatalog ?? (rawSpec.id ? await listOmpModelCatalog(id) : [])
+    const catalog = preset ? managedModels(preset) : deps.modelCatalog ?? (rawSpec.id ? await listOmpModelCatalog(id) : [])
     if (id === 'google' && spec.api === 'google-generative-ai' &&
         !catalog.some(model => matchesCatalogEndpoint(model, spec))) return { ok: false, error: 'invalid-api' }
-    const next: ModelsDoc = {
-      providers: { ...read.doc.providers, [id]: buildEntry(spec, catalog, existingKey, existing, rawSpec.id === undefined) }
-    }
+    const { entry, reasoningChanges } = buildEntry(spec, catalog, existingKey, existing, rawSpec.id === undefined || !!preset)
+    const next: ModelsDoc = { providers: { ...read.doc.providers, [id]: entry } }
     let content: string
     try {
       content = YAML.stringify({ providers: next.providers })
@@ -745,12 +835,16 @@ export function saveCustomProvider(
     const run = deps.runner === null ? null : (deps.runner ?? defaultRunner())
     const identity = rawSpec.id === undefined ? { providerId: id } : {}
     if (!run) return { ok: true, verified: false, ...identity }
-    const modelIds = rawSpec.id === undefined ? spec.models.map(model => model.id.trim()) : undefined
-    const verified = await verifyWithRuntime(run, id, modelIds)
+    const modelIds = rawSpec.id === undefined || preset ? spec.models.map(model => model.id.trim()) : undefined
+    const verified = await verifyWithRuntime(run, id, modelIds, reasoningChanges)
     if (verified === null) return { ok: true, verified: false, ...identity }
     if (verified === 'invalid-config' || (!verified && !spec.discovery)) {
       restoreModelsFile(file, read.raw)
       return { ok: false, error: 'verify-failed' }
+    }
+    if (preset && spec.apiKey && await liveKeyCheck(baseUrl, spec.api, spec.apiKey.trim(), deps.fetchImpl) === 'rejected') {
+      restoreModelsFile(file, read.raw)
+      return { ok: false, error: 'invalid-api-key', detail: 'plan' in preset ? 'stepfun-key-rejected' : 'moonshot-key-rejected' }
     }
     return { ok: true, verified, ...identity }
   })
@@ -807,6 +901,11 @@ export function saveProviderKey(
   key: string,
   deps: CustomProvidersDeps = {}
 ): Promise<CustomProviderSaveResult> {
+  const preset = managedApiPreset(providerId)
+  if (preset) {
+    return saveCustomProvider({ id: preset.id, baseUrl: preset.baseUrl, api: STEP_FUN_API, apiKey: key,
+      authNone: false, discovery: false, models: managedModels(preset) }, deps)
+  }
   return enqueue(async () => {
     if (!PROVIDER_ID_PATTERN.test(providerId)) return { ok: false, error: 'invalid-id' }
     const trimmed = key.trim()
@@ -898,8 +997,11 @@ export function clearProviderKey(
       const entry = { ...(existing as Record<string, unknown>) }
       delete entry.apiKey
       const providers = { ...read.doc.providers }
-      if (Object.keys(entry).length === 0) delete providers[providerId]
-      else providers[providerId] = entry
+      const preset = managedApiPreset(providerId)
+      // A managed model declaration requires a key in OMP. Its catalog can regenerate it on reconnect.
+      if (Object.keys(entry).length === 0 || (preset && hasMatchingEndpoint(entry, { baseUrl: preset.baseUrl, api: STEP_FUN_API }))) {
+        delete providers[providerId]
+      } else providers[providerId] = entry
       try {
         writeModelsFile(file, YAML.stringify({ providers }))
       } catch {
