@@ -5,6 +5,7 @@ import type { BoardRefreshRequest, BoardRefreshResult } from '../shared/boardRef
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
 import { IPC_CHANNELS } from '../shared/constants'
 import type { SessionImportResult, SessionImportSource } from '../shared/sessionImport'
+import type { RecoveryPreviewResult, RecoveryResult, RecoveryScanResult } from '../shared/sessionRecovery'
 import type { SaveReadingSnapshotInput } from '../shared/readingSnapshot'
 import type { SaveReadingSnapshotResult } from './readingSnapshots'
 import type { ReadingSnapshotExportResult } from './readingSnapshotExport'
@@ -458,6 +459,9 @@ export interface ElectronAPI {
   /** Persisted sessions of a workspace, represented by opaque Main-held ids. */
   listSessionHistory: (grantId: string) => Promise<HistorySessionDescriptor[]>
   importAgentHistory: (source: SessionImportSource, chooseFolder?: boolean) => Promise<SessionImportResult>
+  scanSessionRecovery: (chooseFolder?: boolean) => Promise<RecoveryScanResult>
+  previewRecoverySource: (id: string) => Promise<RecoveryPreviewResult>
+  recoverSessions: (sourceIds: string[], modelSelector: string) => Promise<RecoveryResult>
   /**
    * Resume an opaque history entry under the workspace grant that listed it.
    * Fails with `{ error: 'transcript_unavailable' }` when the session opened
@@ -1089,6 +1093,9 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.OMP_LIST_SESSION_HISTORY, grantId),
   importAgentHistory: (source: SessionImportSource, chooseFolder = false) =>
     ipcRenderer.invoke(IPC_CHANNELS.IMPORT_AGENT_HISTORY, source, chooseFolder),
+  scanSessionRecovery: (chooseFolder = false) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_SCAN, chooseFolder),
+  previewRecoverySource: id => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_PREVIEW, id),
+  recoverSessions: (sourceIds, modelSelector) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_RESTORE, sourceIds, modelSelector),
   resumeSession: (grantId: string, historyId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.OMP_RESUME_SESSION, grantId, historyId),
   peekSession: (grantId: string, historyId: string) =>

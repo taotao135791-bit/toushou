@@ -15,7 +15,8 @@ const PEEK_MAX_BYTES = 64 * 1024 * 1024
 const PEEK_MAX_MESSAGES = 20_000
 
 /** OMP stores transcript image bytes in its content-addressed, profile-wide blobs directory. */
-async function readImageBlob(dir: string, hash: string, limit: number): Promise<Buffer | null> {
+export async function readTranscriptImageBlob(dir: string, hash: string, mime: string, limit: number): Promise<Buffer | null> {
+  if (!/^[a-f0-9]{64}$/.test(hash) || !isPromptImageMime(mime)) return null
   const target = path.join(dir, hash)
   try {
     // Both the store and the file must be under the trusted profile. Refuse
@@ -32,7 +33,7 @@ async function readImageBlob(dir: string, hash: string, limit: number): Promise<
         if (!bytesRead) return null
         offset += bytesRead
       }
-      return createHash('sha256').update(data).digest('hex') === hash ? data : null
+      return matchesImageMime(data, mime) && createHash('sha256').update(data).digest('hex') === hash ? data : null
     } finally { await handle.close() }
   } catch { return null }
 }
@@ -73,8 +74,8 @@ export async function hydrateTranscriptImages(messages: AgentMessage[], file: st
       }
       const limit = Math.min(MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES - turnBytes, Math.floor(bytesLeft / 4) * 3)
       if (limit <= 0) break
-      const data = await readImageBlob(store, hash, limit)
-      if (!data || !matchesImageMime(data, image.mimeType)) continue
+      const data = await readTranscriptImageBlob(store, hash, image.mimeType, limit)
+      if (!data) continue
       image.data = data.toString('base64')
       bytesLeft -= Math.ceil(data.length / 3) * 4
       turnBytes += data.length

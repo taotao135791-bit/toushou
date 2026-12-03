@@ -32,6 +32,7 @@ import CurrentOmpSettings from '../components/CurrentOmpSettings'
 import LegacyPiSettings from '../components/LegacyPiSettings'
 import MemorySection from '../components/MemorySection'
 import OmpInstallProgress from '../components/OmpInstallProgress'
+import SessionRecoverySection from '../components/SessionRecoverySection'
 import JellyToggle from '../components/effects/JellyToggle'
 
 /** RPC protocol versions this GUI can drive (mirrors the main-process handshake). */
@@ -758,6 +759,7 @@ export default function SettingsPage() {
           </Section>
 
           <Section navId="settings-nav-data" title={t('settings.data')}>
+            <SessionRecoverySection onConfigureModels={() => scrollToSection('settings-nav-runtime')} />
             <SessionImportRows />
             <Row label={t('settings.clearRecent')}>
               <button

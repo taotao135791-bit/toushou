@@ -182,6 +182,7 @@ import { createSessionDeletionLocks } from './sessionDeletionLocks'
 import { readSessionTranscript, readSessionFileTranscript } from './sessionTranscript'
 import { defaultImportSourceDirectory, importSessionHistory } from './sessionImport'
 import type { SessionImportResult } from '../shared/sessionImport'
+import { SessionRecovery } from './sessionRecovery'
 import { HistorySessionGrantManager } from './historySessionGrant'
 import { forkNumberedSessionFile, forkSessionFile } from './sessionFork'
 import { applyWindowTheme, setThemeSourceMode } from './windowTheme'
@@ -2232,13 +2233,23 @@ export function registerIpc() {
 
   // Project identity and destructive operations stay in Main; renderers pass opaque IDs only.
   const workspacePaths = getWorkspaceSystemPaths()
-  const projectRegistry = new ProjectRegistry({
+  const sessionRecovery = new SessionRecovery({
+    agentDir: defaultPiAgentDir,
+    projects: () => projectRegistry.list(),
+    project: id => projectRegistry.get(id),
+    models: () => runtimeSettings().listModels(),
+    titles: () => {
+      const overlays = sessionTitleOverlays()
+      return file => overlays.get(normalizeSessionTitleFile(file))?.title
+    }
+  })
+  const projectRegistry: ProjectRegistry = new ProjectRegistry({
     file: path.join(app.getPath('userData'), 'projects.json'),
     defaultPath: workspacePaths.defaultWorkspace,
     protectedPaths: workspacePaths.protectedPaths,
     sessionStoragePath: sessionsRoot,
     recentPaths: () => getStore('recentProjects') ?? [],
-    isBusy: projectPath => hasProjectSessionsInFlight(projectPath) || listTasks().some(task => {
+    isBusy: projectPath => sessionRecovery.writingTo(projectPath) || hasProjectSessionsInFlight(projectPath) || listTasks().some(task => {
       if (typeof task.cwd !== 'string') return false
       let cwd = path.resolve(task.cwd)
       try { cwd = canonicalExistingPath(cwd) } catch { /* retain lexical path */ }
@@ -2261,6 +2272,19 @@ export function registerIpc() {
       if (isFile) forgetSessionTitle(target)
     }
   })
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_SCAN, (event, chooseFolder: unknown) => {
+    if (typeof chooseFolder !== 'boolean') return { ok: false, error: '无效的扫描请求。' }
+    return sessionRecovery.scan(event.sender, chooseFolder ? async () => {
+      const parent = BrowserWindow.fromWebContents(event.sender)
+      const options = { properties: ['openDirectory' as const] }
+      const choice = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+      return choice.canceled ? undefined : choice.filePaths[0]
+    } : undefined)
+  })
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_PREVIEW, (event, id: unknown) =>
+    sessionRecovery.preview(event.sender, id))
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_RESTORE, (event, ids: unknown, model: unknown) =>
+    sessionRecovery.restore(event.sender, ids, model))
   let importingHistory = false
   ipcMain.handle(IPC_CHANNELS.IMPORT_AGENT_HISTORY, async (event, source: unknown, chooseFolder: unknown): Promise<SessionImportResult> => {
     if ((source !== 'codex' && source !== 'claude') || typeof chooseFolder !== 'boolean') {

@@ -223,6 +223,9 @@ export const IPC_CHANNELS = {
   OMP_SESSION_TRANSCRIPT: 'omp:session-transcript',
   OMP_LIST_SESSION_HISTORY: 'omp:list-session-history',
   IMPORT_AGENT_HISTORY: 'app:import-agent-history',
+  SESSION_RECOVERY_SCAN: 'session-recovery:scan',
+  SESSION_RECOVERY_PREVIEW: 'session-recovery:preview',
+  SESSION_RECOVERY_RESTORE: 'session-recovery:restore',
   /** Cross-project read-only history listing (metadata, no capability). */
   OMP_LIST_ALL_SESSION_HISTORY: 'omp:list-all-session-history',
   // --- Scheduled tasks -------------------------------------------------------

@@ -115,3 +115,21 @@ export const useProjects = create<ProjectsState>((set, get) => {
     }, undefined, id)
   }
 })
+
+/** Registered projects must not fall back to the older path-only recent list. */
+export async function activateConversationProject(cwd: string, intent: number, options?: { preserveSession?: boolean }): Promise<'registered' | 'legacy' | 'unavailable'> {
+  const cached = useProjects.getState()
+  let project = cached.projects.find(item => item.path === cwd)
+  if (!cached.loaded || !project) {
+    await cached.refresh()
+    const latest = useProjects.getState()
+    if (!latest.loaded || latest.error === 'load-failed') return 'unavailable'
+    project = latest.projects.find(item => item.path === cwd)
+  }
+  if (!isCurrentNavigationIntent(intent)) return 'unavailable'
+  if (!project) return 'legacy'
+  const current = useAppStore.getState().currentWorkspace
+  if (current?.realPath === cwd && !project.missing && !project.archived) return 'registered'
+  if (!(await useProjects.getState().activate(project.id, intent, options))) return 'unavailable'
+  return isCurrentNavigationIntent(intent) && useAppStore.getState().currentWorkspace?.realPath === cwd ? 'registered' : 'unavailable'
+}

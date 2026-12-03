@@ -3,7 +3,7 @@ import { Component, Suspense, lazy, type ErrorInfo, type ReactNode, useEffect, u
 import { Routes, Route, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { HistorySessionDescriptor, SessionEvent } from '@shared/types'
 import { flushComposerDrafts, useAppStore } from './store'
-import { useProjects } from './store/projects'
+import { activateConversationProject } from './store/projects'
 import { translate, useT } from './i18n'
 import { useWindowDropGuard } from './lib/useWindowDropGuard'
 import { basename } from './lib/path'
@@ -412,22 +412,25 @@ function App() {
   }
 
   /**
-   * Open a durable history row by uuid — same flow as the sidebar's
-   * cross-project rows: resume in place for the current project, otherwise
-   * activate that project first (recent workspaces are the only trusted
-   * grant source) and resume there.
+   * Open a durable row from the palette or another page with the same
+   * project grant and history lookup used by the sidebar.
    */
   const openHistoryRecord = async (target: { uuid: string; cwd: string }, intent = beginNavigationIntent()) => {
     if (openingHistory.current) { queuedHistory.current = { target, intent }; return }
     openingHistory.current = true
     try {
-      const project = useProjects.getState().projects.find(row => row.path === target.cwd && !row.archived && !row.missing)
-      if (useAppStore.getState().currentWorkspace?.realPath !== target.cwd && project) await useProjects.getState().activate(project.id, intent)
-      if (!isCurrentNavigationIntent(intent)) return
       const result = await openGlobalHistory(target, {
+        activateProject: cwd => activateConversationProject(cwd, intent, { preserveSession: true }),
         getState: useAppStore.getState,
         activateWorkspace: id => useAppStore.getState().activateRecentWorkspace(id, intent),
         loadHistory: id => useAppStore.getState().loadHistorySessions(id),
+        selectLive: id => {
+          const state = useAppStore.getState()
+          if (!isCurrentNavigationIntent(intent) || !state.sessions.some(session => session.id === id && session.status !== 'error')) return false
+          state.setCurrentSessionId(id, intent)
+          navigate('/')
+          return true
+        },
         resume: (info, workspace) => resumeHistoryDescriptor(info, workspace, intent)
       })
       if (!isCurrentNavigationIntent(intent)) return
@@ -472,9 +475,12 @@ function App() {
       const session = state.sessions.find(item => item.id === sessionId)
       if (!session) return
       if (state.currentWorkspace?.realPath !== session.cwd) {
-        const project = useProjects.getState().projects.find(row => row.path === session.cwd && !row.archived && !row.missing)
-        if (project) await useProjects.getState().activate(project.id, intent)
-        else {
+        const project = await activateConversationProject(session.cwd, intent, { preserveSession: true })
+        if (project === 'unavailable') {
+          if (isCurrentNavigationIntent(intent)) showNotice('history.restoreFailed')
+          return
+        }
+        if (project === 'legacy') {
           const recent = state.recentWorkspaces.find(row => row.displayPath === session.cwd)
           if (recent) await state.activateRecentWorkspace(recent.id, intent)
         }

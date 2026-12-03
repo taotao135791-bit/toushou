@@ -8,6 +8,20 @@ const history: HistorySessionDescriptor = { id: 'capability-b', uuid: 'history-1
 const record = (path: string, entry = history): SessionRecord => ({ key: entry.uuid, workspaceRealPath: path, title: entry.title, history: entry, state: 'historical', updatedAt: 1, isLive: false, isResumable: true })
 
 describe('history workspace activation', () => {
+  it('reopens the active recovery copy by workspace and durable identity', async () => {
+    const live = { ...record('/synthetic/current'), isLive: true, runtimeSessionId: 'runtime-copy' }
+    const state: HistoryResumeState = {
+      currentWorkspace: grant('w', '/synthetic/current'), historyLoading: false, recentWorkspaces: [],
+      sessionRecords: [{ ...live, workspaceRealPath: '/synthetic/other', runtimeSessionId: 'other' }, live]
+    }
+    const selectLive = vi.fn(() => true)
+    const resume = vi.fn(async () => false)
+    expect(await openGlobalHistory({ uuid: history.uuid, cwd: '/synthetic/current' }, {
+      getState: () => state, activateWorkspace: vi.fn(), loadHistory: vi.fn(), resume, selectLive
+    })).toBe('opened')
+    expect(selectLive).toHaveBeenCalledWith('runtime-copy')
+    expect(resume).not.toHaveBeenCalled()
+  })
   it('chooses the exact canonical project and resumes with the freshly activated grant', async () => {
     const state: HistoryResumeState = { currentWorkspace: null, historyLoading: false, recentWorkspaces: [
       { id: 'other', displayPath: '/synthetic/other/project' },

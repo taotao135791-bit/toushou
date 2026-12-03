@@ -108,6 +108,14 @@ path and UUID. If OMP replaced the journal inode, its header must also match.
 A removed or replaced entry loses its old id, as does a closed workspace or
 window.
 
+Settings recovery scans local OMP session stores and directories chosen in the
+native picker. Main binds each scanned source to its window and rechecks the
+file identity on read. A recovered transcript gets a new UUID in an authorized
+workspace. Restoring copies readable history, including historical tool
+results, into the new transcript and records the chosen runtime model. Preview
+and reconstruction both run locally. Old credentials and live job state stay
+out of the copy.
+
 Historical agent records are reconstructed from OMP's durable `task` tool
 results. Background/async agents end up in the same `task` result format; the
 reconstruction layer upserts by agent id so a later final result overrides an
