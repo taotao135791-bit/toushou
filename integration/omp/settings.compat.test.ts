@@ -5,6 +5,7 @@ import { makeExecRunner, configGet, configPath, configSet, configReset } from '.
 import { RuntimeSettings } from '../../src/main/omp/settings/RuntimeSettings'
 import { RuntimeRpcClient } from '../../src/main/omp/settings/RuntimeRpcClient'
 import { listOmpModelCapabilities, listOmpModelThinking } from '../../src/main/omp/settings/OmpModelCatalog'
+import { defaultPiAgentDir } from '../../src/main/piSettings'
 import type { RuntimeModelInfo } from '../../src/shared/types'
 import { createIsolatedOmpEnvironment, binaryAvailable, requireBinary, runOmp } from './isolated-runtime'
 
@@ -127,18 +128,23 @@ describe('current OMP — settings schema fidelity (isolated)', () => {
     if (!available) return
     const iso = createIsolatedOmpEnvironment()
     try {
-      const env = { ...iso.env, USERPROFILE: iso.homeDir, OMP_PROFILE: 'compat-settings' }
+      const env = { ...iso.env, USERPROFILE: iso.homeDir, PI_CONFIG_DIR: '.config/omp', OMP_PROFILE: 'compat-settings', PI_PROFILE: 'other-profile' }
       const run = makeExecRunner(bin, { env, envMode: 'replace', cwd: iso.homeDir })
       const dir = await configPath(run)
       const relative = path.relative(iso.homeDir, dir ?? iso.agentDir)
       expect(relative).toContain('compat-settings')
       expect(path.isAbsolute(relative) || relative.startsWith('..')).toBe(false)
+      for (const key of ['HOME', 'USERPROFILE', 'PI_CONFIG_DIR', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR']) {
+        vi.stubEnv(key, (env as NodeJS.ProcessEnv)[key])
+      }
+      expect(defaultPiAgentDir('omp')).toBe(dir)
       const service = new RuntimeSettings({ cli: { command: 'omp', path: bin, available: true }, env })
       expect(await service.setDefaultModel('test/profile-model')).toEqual({ ok: true })
       expect((await configGet(run, 'modelRoles'))?.value).toEqual({ default: 'test/profile-model' })
-      const defaultRunner = makeExecRunner(bin, { env: iso.env, envMode: 'replace' })
+      const defaultRunner = makeExecRunner(bin, { env: { ...env, OMP_PROFILE: 'default' }, envMode: 'replace' })
       expect((await configGet(defaultRunner, 'modelRoles'))?.value).toEqual({})
     } finally {
+      vi.unstubAllEnvs()
       iso.cleanup()
     }
   })

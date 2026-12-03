@@ -205,6 +205,8 @@ interface SessionPreview {
   failed: boolean
   cwd: string
   uuid: string
+  /** Identifies the open that installed this preview. */
+  intent?: number
 }
 
 interface AppState {

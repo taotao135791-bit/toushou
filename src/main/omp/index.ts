@@ -191,6 +191,7 @@ export function createSession(
   onEvent: (event: SessionEvent) => void,
   opts?: {
     resumeSessionPath?: string
+    resumeSessionDir?: string
     draftSessionUuid?: string
     /** Durable overlay title for resumes — see the title comment below. */
     initialTitle?: string
@@ -251,6 +252,7 @@ export function createSession(
     permissionMode,
     language: getStore('language'),
     resumeSessionPath: opts?.resumeSessionPath,
+    resumeSessionDir: opts?.resumeSessionDir,
     modelSelector: opts?.modelSelector,
     thinkingLevel: opts?.thinkingLevel,
     skillSystemPrompt: [opts?.skillSystemPrompt, knowledgePrompt].filter(Boolean).join('\n\n') || undefined
@@ -823,6 +825,13 @@ export class ResumeTranscriptError extends Error {
   }
 }
 
+export class ResumeModelUnavailableError extends Error {
+  constructor() {
+    super('saved session model is unavailable')
+    this.name = 'ResumeModelUnavailableError'
+  }
+}
+
 /**
  * Resume a persisted session file as a new live session and return it together
  * with its transcript in one round-trip. Returns null when the path is not a
@@ -833,6 +842,10 @@ export async function resumeSession(
   onEvent: (event: SessionEvent) => void,
   filePath: string,
   opts?: {
+    /** A recovered copy may select the configured model explicitly at startup. */
+    modelSelector?: string
+    /** GUI history opens stay in the verified journal directory and reuse a matching runtime. */
+    inPlace?: boolean
     /** Remote channels must keep their downgraded access across resumes. */
     permissionMode?: PermissionMode
     origin?: 'feishu' | 'task'
@@ -844,9 +857,27 @@ export async function resumeSession(
   if (!isSessionFilePath(filePath)) return null
   const uuid = await readSessionUuid(filePath)
   if (!isSessionUuid(uuid) || isSessionMoving(uuid) || !existsSync(filePath)) return null
-  const session = createSession(cwd, onEvent, {
+  const { turns: metadata, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
+  if (isSessionMoving(uuid) || !existsSync(filePath)) return null
+  const existing = opts?.inPlace ? listSessions().find(session =>
+    session.status !== 'error' && !session.remoteReadonly && path.relative(cwd, session.cwd) === '' &&
+    [session.sessionFile, session.resumeFrom].some(journal => journal && path.relative(filePath, journal) === '')
+  ) : undefined
+
+  let modelRestoreFailed = false
+  let restoring = true
+  const session = existing ?? createSession(cwd, event => {
+    if (restoring && event.type === 'error' && event.recoverable !== true &&
+        /Could not restore model |SessionModelRestoreError/.test(event.message)) {
+      modelRestoreFailed = true
+      return
+    }
+    onEvent(event)
+  }, {
     resumeSessionPath: filePath,
+    ...(opts?.inPlace ? { resumeSessionDir: path.dirname(filePath) } : {}),
     draftSessionUuid: uuid,
+    ...(opts?.modelSelector ? { modelSelector: opts.modelSelector } : {}),
     ...(opts?.initialTitle ? { initialTitle: opts.initialTitle } : {}),
     ...(opts?.initialTitleMetadata ? { initialTitleMetadata: opts.initialTitleMetadata } : {}),
     ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
@@ -856,7 +887,6 @@ export async function resumeSession(
   // Reconstruct per-turn model/thinking from the durable session JSONL and tag
   // each user message. Steer kind is already set by mapAgentMessages from the
   // `steering` flag. Unknown (unrecorded) metadata stays unknown — never guessed.
-  const { turns: metadata, autoThinking, promptImages } = await reconstructSessionMetadata(filePath)
   const history = { filePath, promptImages }
   let messages = await getSessionMessages(session.id, history)
   session.autoThinking ??= autoThinking
@@ -866,10 +896,13 @@ export async function resumeSession(
     // unavailable — but never present an empty chat for a file that has turns.
     messages = await getSessionMessages(session.id, history)
     if (!messages || (messages.length === 0 && metadata.length > 0)) {
-      killSession(session.id)
+      restoring = false
+      if (!existing) killSession(session.id)
+      if (modelRestoreFailed) throw new ResumeModelUnavailableError()
       throw new ResumeTranscriptError()
     }
   }
+  restoring = false
   let metaIndex = 0
   for (const message of messages) {
     if (message.role !== 'user') continue

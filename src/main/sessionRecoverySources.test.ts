@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultRecoveryRoots, discoverRecoverySources, readRecoveryArchiveBlob, readRecoverySource, recoveryLines, type RecoverySource } from './sessionRecoverySources'
 
-vi.mock('./piSettings', () => ({ defaultPiAgentDir: () => { throw new Error('fixture must set agent dir') } }))
+vi.mock('./omp', () => ({ detectCli: () => { throw new Error('fixture must set agent dir') } }))
 
 let root: string
 beforeEach(async () => { root = await realpath(await mkdtemp(path.join(tmpdir(), 'recovery-inventory-'))) })
@@ -169,6 +169,20 @@ describe('recovery inventory', () => {
     }
   })
 
+  it('reads Windows editor backups without a UTF-16 byte-order marker', async () => {
+    const oldHeader = JSON.stringify({ type: 'session', id: 'windows-backup', cwd: 'D:\\旧项目\\工作区' })
+    const title = JSON.stringify({ type: 'session_info', name: '跨电脑恢复测试' })
+    const journal = Buffer.from([oldHeader, title, first].join('\r\n'), 'utf16le')
+    await writeFile(path.join(root, 'windows-le.jsonl'), journal)
+    await writeFile(path.join(root, 'windows-be.jsonl.bak'), Buffer.from(journal).swap16())
+    const { sources } = await discoverRecoverySources([root])
+    expect(sources).toHaveLength(2)
+    for (const source of sources) {
+      expect(source).toMatchObject({ uuid: 'windows-backup', title: '跨电脑恢复测试', cwd: 'D:\\旧项目\\工作区' })
+      expect(await lines(source)).toEqual([oldHeader, title, first])
+    }
+  })
+
   it('keeps inventory bounded on gzip headers occupying megabytes before any transcript data', async () => {
     const gzip = gzipSync(header + '\n' + first)
     const frame = Buffer.from(gzip.subarray(0, 10))
@@ -250,5 +264,39 @@ describe('recovery inventory', () => {
     expect(await defaultRecoveryRoots(custom, root)).toEqual([path.join(custom, 'sessions'), path.join(custom, 'archive', 'sessions')])
     vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', path.join(root, 'journal-override'))
     expect(await defaultRecoveryRoots(custom, root)).toContain(path.join(root, 'journal-override'))
+  })
+
+  it('finds old standard and other named profiles when OMP is using a named profile', async () => {
+    vi.stubEnv('PI_CONFIG_DIR', '')
+    vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', '')
+    const standard = path.join(root, '.omp', 'agent')
+    const profiles = path.join(root, '.omp', 'profiles')
+    const active = path.join(profiles, 'active', 'agent')
+    const archived = path.join(profiles, 'old', 'agent', 'archive', 'sessions')
+    await Promise.all([active, archived].map(dir => mkdir(dir, { recursive: true })))
+    const journal = path.join(archived, 'previous-machine.jsonl')
+    await writeFile(journal, header + '\n' + first)
+    const roots = await defaultRecoveryRoots(active, root)
+    expect(roots).toEqual(expect.arrayContaining([
+      path.join(active, 'sessions'), path.join(standard, 'sessions'), path.join(root, '.pi', 'agent', 'sessions'), archived
+    ]))
+    expect((await discoverRecoverySources(roots, roots)).sources).toEqual([
+      expect.objectContaining({ filePath: journal, uuid: 'identifier' })
+    ])
+  })
+
+  it('finds other profiles in the custom OMP configuration root without scanning the standard account', async () => {
+    vi.stubEnv('PI_CONFIG_DIR', '.config/omp-team')
+    vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', '')
+    const config = path.join(root, '.config', 'omp-team')
+    const active = path.join(config, 'profiles', 'active', 'agent')
+    const old = path.join(config, 'profiles', 'old', 'agent')
+    await Promise.all([active, old].map(dir => mkdir(dir, { recursive: true })))
+    const roots = await defaultRecoveryRoots(active, root)
+    expect(roots).toEqual(expect.arrayContaining([
+      path.join(config, 'agent', 'sessions'), path.join(old, 'sessions'), path.join(active, 'sessions')
+    ]))
+    expect(roots).not.toContain(path.join(root, '.omp', 'agent', 'sessions'))
+    expect(roots).not.toContain(path.join(root, '.pi', 'agent', 'sessions'))
   })
 })

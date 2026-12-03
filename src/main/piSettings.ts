@@ -12,19 +12,33 @@ import { detectCli } from './omp'
  */
 
 export function defaultPiAgentDir(cliCommand?: string): string {
+  const command = cliCommand ?? detectCli().command
+  const isOmp = command === 'omp'
+  const profile = isOmp ? (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim() : undefined
+  const namedProfile = profile && profile !== 'default' ? profile : undefined
   const override = process.env.PI_CODING_AGENT_DIR
-  if (override !== undefined && override !== '' && override.trim() && !override.includes('\0') && path.isAbsolute(override)) {
-    const profile = process.env.OMP_PROFILE ?? process.env.PI_PROFILE
-    // A named OMP profile ignores this variable. Keep the pre-existing fallback
-    // for this unsupported combination rather than selecting the wrong override.
-    if (!profile || profile === 'default' || (cliCommand ?? detectCli().command) !== 'omp') {
-      return path.normalize(override)
-    }
+  // OMP ignores the agent-directory override when a named profile is active.
+  if (!namedProfile && override?.trim() && !override.includes('\0') && path.isAbsolute(override)) {
+    return path.normalize(override)
   }
-  // Unsupported relative/invalid values retain the prior CLI-specific fallback;
-  // they are not resolved against arbitrary Main or session working directories.
-  const dir = (cliCommand ?? detectCli().command) === 'omp' ? '.omp' : '.pi'
-  return path.join(homedir(), dir, 'agent')
+
+  const home = homedir()
+  if (!isOmp) return path.join(home, '.pi', 'agent')
+
+  const root = ompConfigRoot(home)
+  if (namedProfile && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(namedProfile) && !namedProfile.endsWith('.') &&
+    !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/.test(namedProfile)) {
+    return path.join(root, 'profiles', namedProfile, 'agent')
+  }
+  return path.join(root, 'agent')
+}
+
+/** Pinned OMP accepts a HOME-relative config root. Keep the default for ambiguous paths. */
+export function ompConfigRoot(home = homedir()): string {
+  const config = process.env.PI_CONFIG_DIR
+  return config && !/[:\x00]/.test(config) && !path.isAbsolute(config) &&
+    !config.startsWith('\\') && !config.split(/[/\\]/).includes('..')
+    ? path.join(home, config) : path.join(home, '.omp')
 }
 
 export interface PiSettings {

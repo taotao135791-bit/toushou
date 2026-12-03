@@ -50,7 +50,8 @@ export function parseSessionEntries(content: string): SessionEntry[] {
   for (const line of content.split('\n')) {
     if (!line.trim()) continue
     try {
-      entries.push(JSON.parse(line) as SessionEntry)
+      const entry: unknown = JSON.parse(line)
+      if (isRecord(entry) && !Array.isArray(entry)) entries.push(entry as SessionEntry)
     } catch {
       // skip malformed line
     }
@@ -58,17 +59,17 @@ export function parseSessionEntries(content: string): SessionEntry[] {
   return entries
 }
 
-/**
- * Resolve the active path (leaf -> root, reversed) with cycle protection.
- * The active leaf is the LAST entry — matching OMP's session index, which sets
- * the leaf to the last inserted entry on rebuild.
- */
+/** Resolve the active path (leaf -> root, reversed) with cycle protection. */
 export function resolveActivePath(entries: SessionEntry[]): SessionEntry[] {
   const byId = new Map<string, SessionEntry>()
+  let leaf: SessionEntry | undefined
   for (const entry of entries) {
-    if (typeof entry.id === 'string') byId.set(entry.id, entry)
+    if (typeof entry.id !== 'string') continue
+    byId.set(entry.id, entry)
+    // OMP defaults to the last indexed row and records explicit branch switches.
+    if (entry.activeLeafId === null) leaf = undefined
+    else leaf = (typeof entry.activeLeafId === 'string' && byId.get(entry.activeLeafId)) || entry
   }
-  const leaf = entries.length > 0 ? entries[entries.length - 1] : undefined
   if (!leaf) return []
 
   const active: SessionEntry[] = []

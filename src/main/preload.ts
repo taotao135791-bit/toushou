@@ -5,7 +5,7 @@ import type { BoardRefreshRequest, BoardRefreshResult } from '../shared/boardRef
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
 import { IPC_CHANNELS } from '../shared/constants'
 import type { SessionImportResult, SessionImportSource } from '../shared/sessionImport'
-import type { RecoveryPreviewResult, RecoveryResult, RecoveryScanResult } from '../shared/sessionRecovery'
+import type { HistoryResumeError, RecoveryPreviewResult, RecoveryResult, RecoveryScanResult } from '../shared/sessionRecovery'
 import type { SaveReadingSnapshotInput } from '../shared/readingSnapshot'
 import type { SaveReadingSnapshotResult } from './readingSnapshots'
 import type { ReadingSnapshotExportResult } from './readingSnapshotExport'
@@ -464,15 +464,15 @@ export interface ElectronAPI {
   recoverSessions: (sourceIds: string[], modelSelector: string) => Promise<RecoveryResult>
   /**
    * Resume an opaque history entry under the workspace grant that listed it.
-   * Fails with `{ error: 'transcript_unavailable' }` when the session opened
-   * but its conversation could not be loaded — callers must keep the row and
-   * surface the failure instead of opening a blank chat.
+   * An explicit model recovers a copy of the journal and starts that copy.
+   * On failure keep the source row and its readable preview.
    */
   resumeSession: (
     grantId: string,
-    historyId: string
+    historyId: string,
+    modelSelector?: string
   ) => Promise<
-    | { error: 'transcript_unavailable' }
+    | { error: HistoryResumeError }
     | { session: Session; messages: ChatMessage[]; historicalAgents: HistoricalAgentRecord[] }
     | null
   >
@@ -1096,8 +1096,8 @@ const api: ElectronAPI = {
   scanSessionRecovery: (chooseFolder = false) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_SCAN, chooseFolder),
   previewRecoverySource: id => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_PREVIEW, id),
   recoverSessions: (sourceIds, modelSelector) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_RESTORE, sourceIds, modelSelector),
-  resumeSession: (grantId: string, historyId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.OMP_RESUME_SESSION, grantId, historyId),
+  resumeSession: (grantId: string, historyId: string, modelSelector?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.OMP_RESUME_SESSION, grantId, historyId, modelSelector),
   peekSession: (grantId: string, historyId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.OMP_PEEK_SESSION, grantId, historyId),
   forkSession: (grantId: string, payload: { historyId?: string; liveSessionId?: string; reply?: ReplyForkTarget; keepUserTurns?: number; completeTurnsOnly?: boolean }) =>
