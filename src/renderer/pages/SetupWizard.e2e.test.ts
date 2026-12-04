@@ -60,8 +60,10 @@ const install = {
   available: false,
   command: 'omp',
   version: null as string | null,
+  versionOnRetry: null as string | null,
   calls: 0,
   detectArgs: [] as Array<boolean | undefined>,
+  versionRetries: 0,
   probes: [] as string[],
   status: (_status: unknown) => {},
   resolve: (_ok: boolean) => {}
@@ -77,7 +79,13 @@ Object.assign(window, {
       install.detectArgs.push(force)
       return { available: install.available, command: install.command }
     },
-    getCapabilities: async () => ({ cliVersion: install.version, protocol: 1 }),
+    getCapabilities: async (retryVersion?: boolean) => {
+      if (retryVersion) {
+        install.versionRetries++
+        install.version = install.versionOnRetry ?? install.version
+      }
+      return { cliVersion: install.version, protocol: 1 }
+    },
     getAppVersion: async () => '3.0.4',
     getStore: async () => undefined,
     memoryList: async () => ({ global: [], project: [] }),
@@ -127,8 +135,8 @@ Object.assign(window, {
       useAppStore.setState({ cliAvailable: false, language, installStatus: { type: 'idle' } })
       root.render(<MemoryRouter><SetupWizard key={platform} /></MemoryRouter>)
     },
-    mountAbout(available: boolean, command: string, version: string | null, language: 'en' | 'zh' = 'en') {
-      Object.assign(install, { available, command, version, probes: [] })
+    mountAbout(available: boolean, command: string, version: string | null, language: 'en' | 'zh' = 'en', versionOnRetry: string | null = null) {
+      Object.assign(install, { available, command, version, versionOnRetry, versionRetries: 0, detectArgs: [], probes: [] })
       useAppStore.setState({ language, installStatus: { type: 'idle' } })
       this.returnToAbout()
     },
@@ -211,12 +219,22 @@ app.whenReady().then(async () => {
     await js('setupFixture.mountAbout(false, "omp", null)')
     await wait('setupFixture.updater.statusCalls === 1')
     await wait(aboutText('Not detected'))
+    await wait(hasButton('Install ' + targetVersion))
     assert.equal(await js(hasButton(updateLabel)), false)
 
     await js('setupFixture.mountAbout(true, "omp", null)')
     await wait('setupFixture.updater.statusCalls === 2')
-    await wait(aboutText('Compatibility'))
+    await wait(aboutText('Version unknown'))
+    await wait(hasButton(updateLabel))
+    assert.equal(await js('setupFixture.install.versionRetries'), 1)
+    assert.equal(await js('setupFixture.install.detectArgs.includes(true)'), false)
+
+    await js('setupFixture.leaveAbout()')
+    await wait('document.body.textContent === "Temporary route"')
+    await js('setupFixture.mountAbout(true, "omp", null, "en", setupFixture.buildVersion)')
+    await wait(aboutText('v' + targetVersion))
     assert.equal(await js(hasButton(updateLabel)), false)
+    assert.equal(await js('setupFixture.install.calls'), 2)
 
     await js('setupFixture.mountAbout(true, "omp", setupFixture.buildVersion)')
     await wait(aboutText('v' + targetVersion))

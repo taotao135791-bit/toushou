@@ -1188,8 +1188,8 @@ export function registerIpc() {
   })
 
   // CLI version + RPC feature surface for the settings page.
-  ipcMain.handle(IPC_CHANNELS.OMP_CAPABILITIES, async () => {
-    return getCapabilities()
+  ipcMain.handle(IPC_CHANNELS.OMP_CAPABILITIES, async (_event, retryVersion?: boolean) => {
+    return getCapabilities(retryVersion === true)
   })
 
   ipcMain.handle(

@@ -233,13 +233,13 @@ export default function SettingsPage() {
   const setComposerSendMagnetism = useAppStore(s => s.setComposerSendMagnetism)
   const t = useT()
   const [cli, setCli] = useState<CliInfo | null>(null)
-  const [caps, setCaps] = useState<CliCapabilities | null>(null)
+  const [caps, setCaps] = useState<CliCapabilities | null>()
   const [detecting, setDetecting] = useState(false)
   const cliProbeGeneration = useRef(0)
   const ompInstallStatus = useAppStore((s) => s.installStatus)
   const ompInstalling = ompInstallStatus.type === 'downloading' || ompInstallStatus.type === 'installing'
-  const canUpdateOmp = Boolean(cli?.available && caps?.cliVersion &&
-    (cli.command !== 'omp' || caps.cliVersion !== OMP_TARGET_VERSION))
+  const canUpdateOmp = cli !== null && (caps !== undefined || !cli.available) &&
+    (!cli.available || cli.command !== 'omp' || caps?.cliVersion !== OMP_TARGET_VERSION)
   const [cleared, setCleared] = useState(false)
   const [version, setVersion] = useState('')
   const [notifications, setNotificationsState] = useState(true)
@@ -266,7 +266,7 @@ export default function SettingsPage() {
   // as factual when the CLI is actually detected — getCapabilities() defaults
   // the protocol to 1 before any handshake, which would otherwise read as
   // "RPC protocol v1 · Supported" right above a "Not detected" row.
-  const ompProtocol: number | null = cli?.available && caps ? caps.protocol : null
+  const ompProtocol: number | null = cli?.available && (caps?.cliVersion || caps?.profile) ? caps.protocol : null
 
   // One forced overview probe with its in-flight window tracked. The probe
   // usually completes within a second or two and repopulates (or replaces) a
@@ -282,28 +282,31 @@ export default function SettingsPage() {
   }, [])
 
   useEffect(() => {
+    let active = true
     const probeGeneration = cliProbeGeneration.current
-    window.electronAPI.detectCli().then((next) => {
-      if (probeGeneration === cliProbeGeneration.current) setCli(next)
-    }).catch(() => {})
-    window.electronAPI.getCapabilities().then((next) => {
-      if (probeGeneration === cliProbeGeneration.current) setCaps(next)
-    }).catch(() => {})
+    const isCurrentProbe = () => active && probeGeneration === cliProbeGeneration.current
+    void (async () => {
+      const info = await window.electronAPI.detectCli()
+      if (!isCurrentProbe()) return
+      setCli(info)
+      const capabilities = await window.electronAPI.getCapabilities().catch(() => null)
+      if (!isCurrentProbe()) return
+      setCaps(capabilities)
+      if (!info.available || capabilities?.cliVersion) return
+
+      const retryCapabilities = await window.electronAPI.getCapabilities(true)
+      if (!isCurrentProbe()) return
+      setCaps(retryCapabilities)
+    })().catch(() => {
+      if (isCurrentProbe()) setCaps(null)
+    })
     window.electronAPI.getAppVersion().then(setVersion)
     // Explicit error tracking: a failed overview must NOT fall back to Legacy.
     probeOverview()
     useAppStore.getState().loadRuntimeModels()
     window.electronAPI.getStore('notifications').then((v) => setNotificationsState(v ?? true))
     window.electronAPI.getStore('notificationPreviews').then((v) => setNotifyPreviewsState(v ?? false))
-    // Self-heal the About version row: a cold first probe can miss its
-    // timeout; the main side re-probes on later getCapabilities calls, so
-    // re-fetch once after a delay instead of showing 未检测到 forever.
-    const capsHealTimer = setTimeout(() => {
-      window.electronAPI.getCapabilities().then((next) => {
-        if (probeGeneration === cliProbeGeneration.current) setCaps((prev) => (prev?.cliVersion ? prev : next))
-      }).catch(() => {})
-    }, 12_000)
-    return () => clearTimeout(capsHealTimer)
+    return () => { active = false }
   }, [probeOverview])
 
   useEffect(() => subscribeUpdaterStatus(setUpdater), [])
@@ -357,6 +360,7 @@ export default function SettingsPage() {
   }
 
   const updateOmp = () => {
+    cliProbeGeneration.current += 1
     void installOmpRuntime(t('setup.downloading'), t('setup.installFailed'))
   }
 
@@ -873,11 +877,15 @@ export default function SettingsPage() {
                         : <Download size={11} />}
                       {ompInstalling || ompInstallStatus.type === 'success'
                         ? t('setup.installing')
-                        : t('settings.ompUpdate', { version: OMP_TARGET_VERSION })}
+                        : t(cli?.available ? 'settings.ompUpdate' : 'settings.ompInstallPinned', { version: OMP_TARGET_VERSION })}
                     </button>
                   )}
                   <span className="whitespace-nowrap font-mono text-xs text-cream-dim">
-                    {caps?.cliVersion ? `v${caps.cliVersion}` : t('settings.ompNotDetected')}
+                    {cli?.available && caps?.cliVersion
+                      ? `v${caps.cliVersion}`
+                      : t(caps === undefined && cli?.available !== false
+                        ? 'settings.detecting'
+                        : cli?.available ? 'settings.ompVersionUnknown' : 'settings.ompNotDetected')}
                   </span>
                 </div>
                 <OmpInstallProgress status={ompInstallStatus} />

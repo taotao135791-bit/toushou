@@ -168,7 +168,7 @@ import {
 export interface ElectronAPI {
   detectCli: (force?: boolean) => Promise<CliInfo>
   /** CLI version + RPC feature surface of the detected CLI. */
-  getCapabilities: () => Promise<CliCapabilities>
+  getCapabilities: (retryVersion?: boolean) => Promise<CliCapabilities>
   listSessions: () => Promise<Session[]>
   /** Cross-project read-only history rows (metadata; no resume capability). */
   listAllSessionHistory: () => Promise<HistorySessionRow[]>
@@ -768,7 +768,7 @@ function sanitizeTikTokCredentialInput(input: TikTokCredentialInput): TikTokCred
 
 const api: ElectronAPI = {
   detectCli: (force?: boolean) => ipcRenderer.invoke(IPC_CHANNELS.OMP_DETECT, force),
-  getCapabilities: () => ipcRenderer.invoke(IPC_CHANNELS.OMP_CAPABILITIES),
+  getCapabilities: (retryVersion?: boolean) => ipcRenderer.invoke(IPC_CHANNELS.OMP_CAPABILITIES, retryVersion),
   listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.OMP_LIST_SESSIONS),
   listAllSessionHistory: () =>
     ipcRenderer.invoke(IPC_CHANNELS.OMP_LIST_ALL_SESSION_HISTORY) as Promise<HistorySessionRow[]>,
