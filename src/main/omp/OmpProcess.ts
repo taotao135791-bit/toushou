@@ -11,6 +11,7 @@ import { executableSearchDirs } from './OmpCapabilities'
 import { EnvMode, resolveSubprocessEnv } from './env'
 import { spawnCommand } from '../command'
 import { browserUseEnv } from '../browserUse'
+import { chromeBridgeEnv } from '../chromeBridge'
 import { computerUseEnv } from '../computerUseBridge'
 import { feishuBridgeEnv } from '../integrations/feishu/feishuBridge'
 import { dingTalkBridgeEnv } from '../dingTalkBridge'
@@ -270,6 +271,7 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
       // bridge could not start; the tools then report a clear error). The
       // per-session token binds bridge actions to this session.
       ...browserUseEnv(sessionId),
+      ...chromeBridgeEnv(sessionId),
       ...desktopEnv,
       ...feishuBridgeEnv(sessionId),
       ...dingTalkBridgeEnv(sessionId),

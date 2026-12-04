@@ -1,6 +1,7 @@
 import { useAppStore } from '../store'
 import Sidebar from './Sidebar'
 import UpdateBanner from './UpdateBanner'
+import BridgeBanner from './BridgeBanner'
 import WorkspacePanel from './WorkspacePanel'
 import { useLocation, useMatch } from 'react-router-dom'
 
@@ -28,6 +29,7 @@ export default function Layout({ children }: LayoutProps) {
     >
       <Sidebar />
       <main className="app-main flex min-w-0 flex-1 flex-col">
+        <BridgeBanner />
         <UpdateBanner />
         {children}
       </main>

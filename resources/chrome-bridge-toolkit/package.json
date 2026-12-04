@@ -1,0 +1,32 @@
+{
+  "name": "toushou-chrome-bridge",
+  "version": "0.1.4",
+  "description": "投手浏览器桥接：在用户现有浏览器（Chrome/Edge/Opera/Firefox）里后台读取和操作已登录页面",
+  "displayName": "浏览器桥接",
+  "author": "投手团队",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "chrome"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions/index.ts"
+    ],
+    "skills": [
+      "skills"
+    ]
+  },
+  "omp": {
+    "extensions": [
+      "extensions/index.ts"
+    ],
+    "skills": [
+      "skills"
+    ]
+  },
+  "files": [
+    "extensions",
+    "skills"
+  ]
+}

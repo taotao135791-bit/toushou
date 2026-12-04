@@ -3,6 +3,7 @@ import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
 import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { chromeBridgeEnvironment, chromeBridgeInstallInfo, chromeBridgePolicy, chromeBridgeSetupTargets, openChromeBridgeAudit, openChromeBridgeExtensionPage, prepareChromeBridgeExtension, probeChromeBridge, revealChromeBridgeExtension, revokeChromeBridgeTokens, setChromeBridgeEnabled, setChromeBridgeHostPolicy } from './chromeBridge'
 import { attachmentPathFromReply, isAttachmentReplyKey } from './attachmentMentions'
 import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
 import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
@@ -440,6 +441,7 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
+    revokeChromeBridgeTokens(event.sessionId)
   }
   if (event.type === 'status' && event.status === 'idle') {
     if (event.isTerminal !== false) endComputerUseTurn(event.sessionId)
@@ -1929,6 +1931,18 @@ export function registerIpc() {
       return 'ok'
     } catch { return 'unavailable' }
   })
+  // 本地预览：Chrome 桥的原生主机安装/信息/卸载（写 HKCU 注册表，仅本机）。
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_INFO, () => chromeBridgeInstallInfo())
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_SET_ENABLED, (_event, enabled: unknown) => setChromeBridgeEnabled(enabled === true))
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_POLICY_GET, () => chromeBridgePolicy())
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_POLICY_SET, (_event, allowed: unknown, blocked: unknown) => setChromeBridgeHostPolicy(allowed, blocked))
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_OPEN_AUDIT, () => openChromeBridgeAudit())
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_SETUP_TARGETS, () => chromeBridgeSetupTargets())
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_OPEN_EXTENSION_PAGE, (_event, browser: unknown) => openChromeBridgeExtensionPage(browser))
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_REVEAL_EXTENSION, (_event, browser: unknown) => revealChromeBridgeExtension(browser))
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_PREPARE_EXTENSION, (_event, browser: unknown) => prepareChromeBridgeExtension(browser))
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_PROBE, () => probeChromeBridge())
+  ipcMain.handle(IPC_CHANNELS.CHROME_BRIDGE_ENVIRONMENT, () => chromeBridgeEnvironment())
   async function authorizedSelectedChatMedia(
     event: IpcMainInvokeEvent, context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: string, selected?: string
   ) {
