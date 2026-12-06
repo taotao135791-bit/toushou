@@ -29,6 +29,8 @@
 - Missing, zero, pending attribution, immature cohorts, and small samples: keep these states distinct; exercised by both synthetic scenarios.
 - Re-imported rows and changed report schemas: preview duplicates/updates and require confirmation for changed mappings; exercised by `mixed-grain-and-coverage.md`.
 - Product-specific targets and custom events: never infer a target or event from another product; exercised by `custom-product-profile.md` and generated-output review.
+- Explicit platform ownership and a current CAC goal: scope by the confirmed channel, preserve the CAC denominator, check units, and keep undated ad detail separate; exercised by `tiktok-channel-cac-target.md`.
+- Daily report import and by-day entity analysis: require idempotent local imports, correction preview, KPI impact ranking, heatmap, and detailed group/campaign drilldown; exercised by `daily-import-heatmap-impact.md`.
 
 ---
 
