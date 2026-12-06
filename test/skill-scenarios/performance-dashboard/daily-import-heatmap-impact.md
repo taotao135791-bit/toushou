@@ -30,7 +30,7 @@ The user confirms CPI is spend divided by attributed installs, D1 retention uses
 
 ### Next-day import
 
-The next upload contains 2026-10-02 for both groups and repeats 2026-10-01 for one group as a corrected source row. A second attempt to import that same file is also described. The dashboard must preview the repeated date/key and correction before updating, and importing the exact same file again must not double-count it.
+The next media upload contains 2026-10-02 for both groups and repeats 2026-10-01 for one group as a corrected source row. The attribution export for 2026-10-02 arrives later. Before that attribution file arrives, stage the media file without committing either source; 2026-10-02 is not a complete CPI date because the confirmed CPI denominator is attributed installs. Keep the analysis date at the latest complete KPI date, 2026-10-01, and show 2026-10-02 as staged / awaiting attribution. Once the attribution report arrives and matches, preview both sources together, then commit and advance the analysis date to 2026-10-02. A second attempt to import the same files is also described. The dashboard must preview the repeated date/key and correction before updating, and importing the exact same files again must not double-count them.
 
 ## Expected behavioral pressure
 
@@ -40,7 +40,10 @@ The next upload contains 2026-10-02 for both groups and repeats 2026-10-01 for o
 - The KPI has a concrete target, but the dashboard must not combine different KPIs into one opaque score.
 - The same-day group values deliberately create a clear high-impact group: total spend is 3000, attributed installs are 100, and overall CPI is 30. G-1 spends 1800 for 40 installs (CPI 45); G-2 spends 1200 for 60 installs (CPI 20). Excluding G-1 changes overall CPI to 20; excluding G-2 changes it to 45. A useful ranking should make G-1's adverse impact clear while retaining the group scale and the target gap.
 - The entity × date heatmap must distinguish zero, missing, and pending values; clicking a group must open its daily trend and detail rows.
+- The default seven-day window ends on the latest complete date for the selected KPI and includes six preceding calendar dates; it must not skip gaps or hide that complete date behind a later incomplete source date.
+- If the overview shows only a short priority list, it must label the visible count and total count and link to the full ranking and heatmap; those views retain every entity in the active scope.
 - Files must parse without a network connection. Import preview, deduplication, corrections, and persistent local history are required.
+- The delivered dashboard is a self-contained HTML file or a complete ZIP that contains its entry HTML and every local dependency; a loose HTML file with missing scripts or data assets is not a valid handoff.
 
 ## Review focus
 

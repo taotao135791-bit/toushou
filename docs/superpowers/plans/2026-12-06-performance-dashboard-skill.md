@@ -31,6 +31,8 @@
 - Product-specific targets and custom events: never infer a target or event from another product; exercised by `custom-product-profile.md` and generated-output review.
 - Explicit platform ownership and a current CAC goal: scope by the confirmed channel, preserve the CAC denominator, check units, and keep undated ad detail separate; exercised by `tiktok-channel-cac-target.md`.
 - Daily report import and by-day entity analysis: require idempotent local imports, correction preview, KPI impact ranking, heatmap, and detailed group/campaign drilldown; exercised by `daily-import-heatmap-impact.md`.
+- Compact intake and readable visual hierarchy: ask only for unresolved decisions after inspecting the reports; keep platform scope separate from one-at-a-time analysis grain.
+- Seven-day heatmap navigation: default to seven recent calendar dates, preserve older history, let a date header change the analysis day, and let a heatmap cell open entity detail at that day.
 
 ---
 
@@ -172,6 +174,19 @@
   Confirm the agent inspects supplied data, asks for unresolved metric mappings, and can produce or update the independent local HTML dashboard after confirmation.
 
   Pending user review: the isolated preview profile has no model provider configured, so the Skill can be inspected in the Library but not invoked in this session.
+
+### Task 6: Refine the Skill's first-run questions and dashboard interaction contract
+
+**Files:**
+- Modify: `resources/performance-dashboard-toolkit/skills/performance-dashboard/SKILL.md`
+- Modify: `docs/superpowers/specs/2026-12-06-performance-dashboard-daily-import-design.md`
+- Modify: `CHANGELOG.md`
+
+**Behavior:**
+- After inspecting supplied files, present a short numbered list (up to four core setup items) containing only unresolved product name, KPI/goal, platform scope, and analysis level choices. Ask source mapping and metric-definition questions only when the inspected data leaves them unresolved.
+- Keep platform selection separate from entity-grain selection; display one available grain at a time and avoid combining overlapping rollups.
+- Show the latest seven dated days by default, retain full history with week navigation, use date selection to update daily overview/ranking, and use a heatmap-cell click to open that entity's detail focused on the clicked day.
+- Use a scan-first layout: concise controls, KPI and trend summary, a clear view switcher, readable heatmap, and daily entity detail with available diagnostics.
 
 ## Spec Coverage
 
