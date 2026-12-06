@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import * as command from '../command'
 import type { spawnCommand } from '../command'
 import { OMP_TARGET_VERSION } from '../../shared/ompRuntime'
 import {
@@ -11,6 +12,8 @@ import {
   executableCandidateNames,
   executableSearchDirs,
   findExecutableInDirs,
+  getCapabilities,
+  noteSubagentCapabilityOutcome,
   probeCliVersion
 } from '../omp/OmpCapabilities'
 
@@ -32,6 +35,7 @@ function writeCandidate(dir: string, name: string): string {
 
 afterEach(() => {
   configureManagedOmpPath(null)
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
   while (tempRoots.length > 0) {
     const dir = tempRoots.pop()
@@ -42,6 +46,32 @@ afterEach(() => {
 describe('managed OMP selection', () => {
   it('agrees with the runtime compatibility gate version', () => {
     expect(readFileSync(new URL('../../../.omp-compat-version', import.meta.url), 'utf8').trim()).toBe(OMP_TARGET_VERSION)
+  })
+
+  it('awaits one shared version retry and keeps proven RPC capabilities', async () => {
+    const filename = writeCandidate(tempDir(), process.platform === 'win32' ? 'omp.exe' : 'omp')
+    configureManagedOmpPath(filename)
+    const coldChild = new EventEmitter() as ReturnType<typeof spawnCommand>
+    const stdout = new EventEmitter()
+    const warmChild = Object.assign(new EventEmitter(), { stdout }) as ReturnType<typeof spawnCommand>
+    const spawn = vi.spyOn(command, 'spawnCommand')
+      .mockReturnValueOnce(coldChild)
+      .mockReturnValueOnce(warmChild)
+
+    const initial = getCapabilities()
+    coldChild.emit('close', 1)
+    expect((await initial).cliVersion).toBeNull()
+    noteSubagentCapabilityOutcome('subagentMessages', { kind: 'success', data: {} })
+
+    const retries = [getCapabilities(true), getCapabilities(true)]
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect((await getCapabilities()).cliVersion).toBeNull()
+    stdout.emit('data', Buffer.from(`omp ${OMP_TARGET_VERSION}`))
+    warmChild.emit('close', 0)
+    for (const result of await Promise.all(retries)) {
+      expect(result).toMatchObject({ cliVersion: OMP_TARGET_VERSION, subagentMessages: 'supported' })
+    }
+    expect(detectCli()).toMatchObject({ path: filename, available: true })
   })
 
   it('falls back to the existing CLI until the managed runtime is installed', () => {

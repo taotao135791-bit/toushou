@@ -40,6 +40,7 @@ import { useNotice, showNotice } from '../lib/notice'
 import { cleanSessionName } from '@shared/promptTitle'
 import { useModalBoundary } from '../lib/modalBoundary'
 import { finishHistoryResume, historyResumeGrant, openGlobalHistory } from '../lib/historyResume'
+import { discardStaleHistoryPreview, historyResumeError, markHistoryPreviewFailed, showHistoryPreview } from '../lib/historyPreview'
 import { ConfirmDialog } from './ConfirmDialog'
 import { UndoableDeleteBanner, useUndoableDelete } from './UndoableDelete'
 import { runThemeTransition } from '../lib/themeTransition'
@@ -63,7 +64,7 @@ import HoldToDelete, { HOLD_TO_DELETE_MS } from './effects/HoldToDelete'
 import SidebarList from './SidebarList'
 import { runtimeFilingKey, useFiledProjects } from './useFiledProjects'
 import { moveSidebarRow, useSidebarDrag, useSidebarOrder } from './sidebarOrder'
-import { useProjects } from '../store/projects'
+import { activateConversationProject, useProjects } from '../store/projects'
 import { sidebarConversations, type SidebarConversation } from '../lib/sidebarConversations'
 import { beginNavigationIntent, currentNavigationIntent, historyPreviewRouteState, isCurrentNavigationIntent } from '../lib/navigationIntent'
 import './Sidebar.appearance.css'
@@ -85,20 +86,8 @@ const clampSidebarWidth = (width: number): number => {
   return Math.round(Math.min(SIDEBAR_MAX_WIDTH, windowBound, Math.max(SIDEBAR_MIN_WIDTH, width)))
 }
 
-/** Registered projects must not fall back to the older path-only recent list. */
-export async function activateSidebarProject(cwd: string, intent: number, options?: { preserveSession?: boolean }): Promise<'registered' | 'legacy' | 'unavailable'> {
-  if (!useProjects.getState().loaded) await useProjects.getState().refresh()
-  if (!useProjects.getState().loaded || !isCurrentNavigationIntent(intent)) return 'unavailable'
-  const project = useProjects.getState().projects.find(item => item.path === cwd)
-  if (!project) return 'legacy'
-  const current = useAppStore.getState().currentWorkspace
-  if (current?.realPath === cwd && !project.missing && !project.archived) return 'registered'
-  if (!(await useProjects.getState().activate(project.id, intent, options))) return 'unavailable'
-  return isCurrentNavigationIntent(intent) && useAppStore.getState().currentWorkspace?.realPath === cwd ? 'registered' : 'unavailable'
-}
-
 async function resolveLiveWorkspace(cwd: string, intent: number, options?: { preserveSession?: boolean }) {
-  const target = await activateSidebarProject(cwd, intent, options)
+  const target = await activateConversationProject(cwd, intent, options)
   if (target === 'unavailable') return null
   const before = useAppStore.getState()
   if (target === 'legacy' && before.currentWorkspace?.realPath !== cwd) {
@@ -446,7 +435,7 @@ export default function Sidebar() {
     }
     const targetWorkspace = expectedWorkspace ?? useAppStore.getState().currentWorkspace?.realPath
     const targetProject = useProjects.getState().projects.find(project => project.path === targetWorkspace)
-    if (targetProject && (targetProject.missing || targetProject.archived) && await activateSidebarProject(targetProject.path, epoch, { preserveSession: true }) === 'unavailable') return false
+    if (targetProject && (targetProject.missing || targetProject.archived) && await activateConversationProject(targetProject.path, epoch, { preserveSession: true }) === 'unavailable') return false
     if (!isCurrentNavigationIntent(epoch)) return false
     const access = historyResumeGrant(useAppStore.getState(), info, expectedWorkspace)
     if (!access.ok) {
@@ -462,44 +451,24 @@ export default function Sidebar() {
     // conversation renders in milliseconds while the real resume continues.
     // A failed or slow resume then degrades to a readable preview instead
     // of a blank chat.
-    const previewId = `preview:${info.id}`
-    const preview = { title: info.title, cwd: grant.realPath, uuid: info.uuid }
-    // Seed the stable recency BEFORE any registry push can land: the runtime's
-    // 'connected' sync adds the row with createdAt = spawn time, which sorted
-    // it to the top for one frame before the resume response repositioned it
-    // (the visible bounce). Seeded by durable uuid, matched via resumeFrom.
+    // Seed recency before the runtime registry can show the resumed row.
     useAppStore.getState().seedResumeRecency(info.uuid, info.timestamp)
-    let previewShown = false
+    const previewId = await showHistoryPreview(info, grant, epoch, () => navigate('/', { state: historyPreviewRouteState }))
     try {
-      const peek = await window.electronAPI.peekSession(grant.id, info.id)
-      if (peek?.ok && isCurrentNavigationIntent(epoch)) {
-        const store = useAppStore.getState()
-        store.setMessages(previewId, peek.messages)
-        store.setSessionPreview(previewId, { ...preview, failed: false })
-        store.setCurrentSessionId(previewId, epoch)
-        navigate('/', { state: historyPreviewRouteState })
-        previewShown = true
-      }
-    } catch {
-      // Peek is best-effort: fall through to the plain (slow) resume path.
-    }
-    try {
+      if (!isCurrentNavigationIntent(epoch)) return false
       const result = await window.electronAPI.resumeSession(grant.id, info.id)
       if (result && 'error' in result) {
-        // The session opened but its transcript could not be loaded. Keep the
-        // row (it is NOT dead) and tell the user instead of showing a blank
-        // chat that reads as data loss. The peeked preview (if any) stays
-        // readable with a failed marker.
+        // Keep the durable row and any preview when the runtime cannot resume.
         if (isCurrentNavigationIntent(epoch)) {
-          if (previewShown) useAppStore.getState().setSessionPreview(previewId, { ...preview, failed: true })
+          markHistoryPreviewFailed(previewId, epoch)
           setRestoreFailedHistoryId(info.id)
-          showNotice('history.transcriptUnavailable')
+          showNotice(historyResumeError(result.error))
         }
         return false
       }
       if (!result) {
         if (!isCurrentNavigationIntent(epoch)) return false
-        if (previewShown) useAppStore.getState().setSessionPreview(previewId, { ...preview, failed: true })
+        markHistoryPreviewFailed(previewId, epoch)
         setRestoreFailedHistoryId(info.id)
         showNotice('history.restoreFailed')
         // A dead row (file rewritten in place or removed) must not linger as
@@ -523,14 +492,14 @@ export default function Sidebar() {
           addSession({ ...session, title, lastActivityAt: info.timestamp }, false)
           setMessages(session.id, restored)
           // The live row replaces the old opaque history capability.
-          removeHistorySession(info.id)
+          if (session.resumedHistoryId === info.id) removeHistorySession(info.id)
           useAppStore.getState().applyHistoricalAgents(session.id, historicalAgents ?? [])
         },
         currentWorkspace: () => isCurrentNavigationIntent(epoch) ? useAppStore.getState().currentWorkspace : null,
         select: () => {
           setCurrentSessionId(session.id, epoch)
-          if (previewShown) useAppStore.getState().clearSessionPreview(previewId)
-          if (!previewShown) navigate('/')
+          if (previewId) useAppStore.getState().clearSessionPreview(previewId)
+          else navigate('/')
           onSelected?.({ ...session, title })
         }
       })
@@ -538,19 +507,13 @@ export default function Sidebar() {
       return selected
     } catch {
       if (isCurrentNavigationIntent(epoch)) {
-        if (previewShown && useAppStore.getState().currentSessionId === previewId) {
-          useAppStore.getState().setSessionPreview(previewId, { ...preview, failed: true })
-        }
+        markHistoryPreviewFailed(previewId, epoch)
         setRestoreFailedHistoryId(info.id)
         showNotice('history.restoreFailed')
       }
       return false
     } finally {
-      if (previewShown && !isCurrentNavigationIntent(epoch)) {
-        const store = useAppStore.getState()
-        if (store.currentSessionId === previewId) store.setCurrentSessionId(null, currentNavigationIntent())
-        store.clearSessionPreview(previewId)
-      }
+      discardStaleHistoryPreview(previewId, epoch)
       resumingHistoryRef.current = false
       setResumingHistoryId(null)
       flushQueuedOpen()
@@ -676,9 +639,8 @@ export default function Sidebar() {
 
   /**
    * Open a cross-project durable history row. Rows of the CURRENT workspace
-   * mint capabilities in place; other rows switch to their project first when
-   * that project is in the recents list (the only trusted authority source),
-   * then resume. Everything else asks the user to add the folder first.
+   * mint capabilities in place; other rows activate their registered project
+   * or legacy recent workspace before resuming.
    */
   const handleOpenGlobal = async (row: HistorySessionRow, epoch = beginNavigationIntent(), onSelected?: (session: Session) => void) => {
     if (resumingGlobalRef.current || resumingHistoryRef.current || openingLiveRef.current) {
@@ -688,9 +650,8 @@ export default function Sidebar() {
     resumingGlobalRef.current = true
     setResumingGlobalUuid(row.uuid)
     try {
-      if (await activateSidebarProject(row.cwd, epoch, { preserveSession: true }) === 'unavailable') return
-      if (!isCurrentNavigationIntent(epoch)) return
       const result = await openGlobalHistory(row, {
+        activateProject: cwd => activateConversationProject(cwd, epoch, { preserveSession: true }),
         getState: useAppStore.getState,
         activateWorkspace: async id => {
           const before = useAppStore.getState()

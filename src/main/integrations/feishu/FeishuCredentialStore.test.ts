@@ -2,7 +2,8 @@ import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FeishuCredentialStore, SecretBackend } from './FeishuCredentialStore'
+import { FeishuCredentialStore } from './FeishuCredentialStore'
+import type { SecretBackend } from '../credentialStorage'
 import { SecureStorageCoordinator } from '../secureStorageCoordinator'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -96,7 +97,7 @@ describe('FeishuCredentialStore', () => {
     const fake: SecretBackend = { ...backend, isAvailable: vi.fn(backend.isAvailable), encrypt: vi.fn(backend.encrypt) }
     const store = new FeishuCredentialStore({ filePath, backend: fake, coordinator })
     const credentials = { appId: 'cli_test', appSecret: 'secret-value', brand: 'feishu' as const }
-    await expect(store.save(credentials)).rejects.toThrow('安全存储暂不可用')
+    await expect(store.save(credentials)).rejects.toThrow('暂时无法保存飞书凭据')
     expect(fake.isAvailable).not.toHaveBeenCalled()
     expect(await store.loadForNewConnection()).toEqual({ status: 'absent' })
     await store.save(credentials, { retryEpoch })

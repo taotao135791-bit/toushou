@@ -1,8 +1,9 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { LarkBrand } from '../../../shared/connections'
+import { credentialStorage, type SecretBackend } from '../credentialStorage'
 import { SecureStorageCoordinator, secureStorageCoordinator } from '../secureStorageCoordinator'
 
 export interface FeishuStoredCredentials {
@@ -19,19 +20,7 @@ export interface FeishuStoredCredentials {
   savedAt: number
 }
 
-export interface SecretBackend {
-  isAvailable(): boolean
-  encrypt(value: string): Buffer
-  decrypt(value: Buffer): string
-}
-
-const electronBackend: SecretBackend = {
-  isAvailable: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (value) => safeStorage.encryptString(value),
-  decrypt: (value) => safeStorage.decryptString(value)
-}
-
-export const FEISHU_CREDENTIAL_UNAVAILABLE = '已保存的飞书凭据暂时无法读取，原数据已保留。请检查系统安全存储后点击重试。'
+export const FEISHU_CREDENTIAL_UNAVAILABLE = '已保存的飞书凭据暂时无法读取，原数据已保留。请在连接页重试。'
 export type FeishuCredentialLoadResult =
   | { status: 'absent' }
   | { status: 'unavailable' }
@@ -52,9 +41,10 @@ export class FeishuCredentialStore {
   private cached: { encoded: string; credentials: FeishuStoredCredentials } | null = null
 
   constructor(options: { filePath?: string; backend?: SecretBackend; coordinator?: SecureStorageCoordinator } = {}) {
-    this.filePath = options.filePath ?? path.join(app.getPath('userData'), 'feishu-credentials.bin')
-    this.backend = options.backend ?? electronBackend
-    this.coordinator = options.coordinator ?? (options.backend ? new SecureStorageCoordinator() : secureStorageCoordinator)
+    const storage = credentialStorage(options.filePath ?? path.join(app.getPath('userData'), 'feishu-credentials.bin'), options.backend)
+    this.filePath = storage.filePath
+    this.backend = storage.backend
+    this.coordinator = options.coordinator ?? (options.backend || process.platform === 'darwin' ? new SecureStorageCoordinator() : secureStorageCoordinator)
   }
 
   async save(credentials: Omit<FeishuStoredCredentials, 'savedAt'>, options: { retryEpoch?: number | null } = {}): Promise<void> {
@@ -70,7 +60,7 @@ export class FeishuCredentialStore {
       this.failed = true
       this.failedOnEmptyStore = current.status === 'absent'
       this.cached = null
-      throw new Error(current.status === 'ready' ? FEISHU_CREDENTIAL_UNAVAILABLE : '系统安全存储暂不可用，未保存飞书凭据。请检查系统安全存储后点击重试。')
+      throw new Error(current.status === 'ready' ? FEISHU_CREDENTIAL_UNAVAILABLE : '暂时无法保存飞书凭据。请检查本机存储后重试。')
     }
     await mkdir(path.dirname(this.filePath), { recursive: true })
     const tempPath = `${this.filePath}.${randomUUID()}.tmp`
@@ -120,7 +110,7 @@ export class FeishuCredentialStore {
   private async readResult(retry = false, retryEpoch: number | null = null): Promise<FeishuCredentialLoadResult> {
     let encoded: string
     try {
-      // A fresh profile has no envelope: avoid consulting Keychain at all.
+      // A fresh profile has no envelope and needs no credential backend.
       // Only an existing file needs the secure-storage backend.
       encoded = await readFile(this.filePath, 'utf8')
     } catch (error) {

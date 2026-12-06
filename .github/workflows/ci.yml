@@ -73,12 +73,34 @@ jobs:
           src/renderer/pages/boards/htmlBoardSecurity.e2e.test.ts
           src/renderer/components/Projects.e2e.test.ts
           src/renderer/components/SidebarConversations.e2e.test.ts
+          src/renderer/components/SessionRecoverySection.e2e.test.ts
           src/renderer/components/MenuPortal.e2e.test.ts
           src/renderer/components/ChatPanelPerf.e2e.test.ts
           src/renderer/lib/transcriptScroll.e2e.test.ts
           src/renderer/pages/SetupWizard.e2e.test.ts
       - name: Windows OMP command shim detection
         run: pnpm exec vitest run src/main/__tests__/ompCliDetection.test.ts src/main/__tests__/command.test.ts
+      - name: Windows session recovery files and workspace routing
+        run: >-
+          pnpm exec vitest run
+          src/main/sessionRecoverySources.test.ts
+          src/main/__tests__/sessionDirLayout.test.ts
+          src/main/__tests__/sessionMetadata.test.ts
+          src/main/__tests__/sessionTranscript.test.ts
+          src/main/sessionRecovery.test.ts
+          src/main/recoverSessionFile.test.ts
+          src/renderer/lib/historyResume.test.ts
+      - name: Continue recovered conversations with pinned Windows OMP
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < .omp-compat-version)"
+          test -n "$version"
+          npm install -g "@oh-my-pi/pi-coding-agent@$version"
+          omp_path="$(npm prefix -g)/omp.cmd"
+          test -f "$omp_path"
+          test "$("$omp_path" --version)" = "omp/$version"
+          OMP_REQUIRED="$omp_path" OMP_BIN="$omp_path" pnpm test:omp integration/omp/session-recovery.compat.test.ts
       - name: Windows chat attachments and connector recovery
         run: >-
           pnpm exec vitest run

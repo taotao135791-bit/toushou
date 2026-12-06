@@ -29,6 +29,7 @@ import ExecutionActivity from './ExecutionActivity'
 import Composer from './Composer'
 import ComputerUseRow from './ComputerUseRow'
 import ProjectRecovery from './ProjectRecovery'
+import HistoryPreviewRecovery from './HistoryPreviewRecovery'
 import ExtensionUiDialog from './ExtensionUiDialog'
 import GitChip from './GitChip'
 import OpenWithMenu from './OpenWithMenu'
@@ -589,12 +590,12 @@ export default function ChatPanel() {
             )}
           </div>
         )}
-        {previewActive && (
-          <div className="msg-in flex items-center gap-2 px-6 pb-2 text-[12px] text-cream-faint">
-            {sessionPreview?.failed ? <CircleAlert size={13} className="text-amber-600" /> : <Loader2 size={13} className="animate-spin" />}
-            {sessionPreview?.failed ? t('chat.previewFailed') : t('chat.previewRestoring')}
-          </div>
-        )}
+        {sessionPreview && currentSessionId && (sessionPreview.failed
+          ? <HistoryPreviewRecovery key={currentSessionId} previewId={currentSessionId} preview={sessionPreview} />
+          : <div className="msg-in flex items-center gap-2 px-6 pb-2 text-[12px] text-cream-faint">
+            <Loader2 size={13} className="animate-spin" />
+            {t('chat.previewRestoring')}
+          </div>)}
         {creatingSession && (
           <div className="msg-in flex items-center gap-2 px-6 pb-6 text-[12px] text-cream-faint">
             <Loader2 size={13} className="animate-spin" />

@@ -23,6 +23,7 @@ const PI_CLI: CliInfo = { command: 'pi', path: '/usr/local/bin/pi', available: t
 
 interface ProbeScript {
   providers?: { id: string; name: string; available: boolean; authenticated: boolean }[]
+  models?: unknown[]
   probeFails?: boolean
   bootstrap?: boolean
 }
@@ -39,6 +40,9 @@ function fakeProbe(script: ProbeScript) {
             success: true,
             data: { providers: script.providers ?? [] }
           }
+        }
+        if (cmd.type === 'get_available_models') {
+          return { type: 'response', command: 'get_available_models', success: true, data: { models: script.models ?? [] } }
         }
         return null
       },
@@ -485,6 +489,34 @@ describe('RuntimeSettings · model catalog', () => {
     expect(models[0].selector).toBe('deepseek/deepseek-v4-flash')
     expect(models[0].thinking).toEqual(['low', 'high', 'max'])
     expect(models[0].reasoning).toBe(true)
+  })
+
+  it('labels mandatory reasoning from the configured native transport across providers', async () => {
+    const thinking = ['low', 'high', 'max']
+    const china = { provider: 'moonshot-cn', id: 'kimi-k3.1-pro', selector: 'moonshot-cn/kimi-k3.1-pro',
+      name: 'Kimi K3.1 Pro', reasoning: true, thinking }
+    const global = { ...china, provider: 'moonshot', selector: 'moonshot/kimi-k3.1-pro' }
+    const gemini = { provider: 'google', id: 'gemini-3.1-pro-preview', selector: 'google/gemini-3.1-pro-preview',
+      name: 'Gemini 3.1 Pro Preview', reasoning: true, thinking: ['low', 'high'] }
+    const astra = { provider: 'openai', id: 'gpt-6.2-astra', selector: 'openai/gpt-6.2-astra',
+      name: 'GPT-6.2 Astra', reasoning: true, thinking: ['low', 'medium', 'high', 'xhigh', 'max'] }
+    const officialChina = { ...china, baseUrl: 'https://api.moonshot.cn/v1', api: 'openai-completions', thinkingRequired: true }
+    const officialGlobal = { ...global, baseUrl: 'https://api.moonshot.ai/v1', api: 'openai-completions', thinkingRequired: true }
+    const officialGemini = { ...gemini, baseUrl: 'https://generativelanguage.googleapis.com/v1beta', api: 'google-generative-ai', thinkingRequired: true }
+    const officialAstra = { ...astra, baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', thinkingRequired: true }
+    const { run } = fakeRunner({ 'models --json': { stdout: JSON.stringify({ models: [china, global, gemini, astra] }) } })
+    const runtimeThinking = { mode: 'effort', efforts: thinking, requiresEffort: true }
+    const svc = new RuntimeSettings({ cli: OMP_CLI, runner: run,
+      capabilityCatalog: () => new Map([[china.selector, officialChina], [global.selector, officialGlobal],
+        [gemini.selector, officialGemini], [astra.selector, officialAstra]]),
+      spawnProbe: fakeProbe({ models: [{ ...officialChina, thinking: runtimeThinking },
+        { ...officialGlobal, thinking: runtimeThinking, baseUrl: 'https://relay.example/v1' },
+        { ...officialGemini, thinking: { mode: 'google-level', efforts: gemini.thinking, requiresEffort: true } }, officialAstra] }) })
+    const models = await svc.listModels()
+    expect(models.find(model => model.selector === china.selector)?.thinkingRequired).toBe(true)
+    expect(models.find(model => model.selector === global.selector)?.thinkingRequired).toBeUndefined()
+    expect(models.find(model => model.selector === gemini.selector)?.thinkingRequired).toBe(true)
+    expect(models.find(model => model.selector === astra.selector)?.thinkingRequired).toBe(true)
   })
 
   it('returns an empty catalog on CLI failure without throwing', async () => {

@@ -23,7 +23,7 @@ import { TIKTOK_ADS_SKILL_FILE_NAME, TIKTOK_ADS_SKILL_MARKDOWN } from './tiktokA
  * the server would be silently skipped. 投手 therefore owns the flow:
  *
  *   discover → register (RFC 7591) → PKCE + loopback redirect → browser auth
- *   → token exchange → safeStorage envelope → mcp.json entry with a bearer
+ *   → token exchange → encrypted envelope → mcp.json entry with a bearer
  *   header → bundled skill installed into the library.
  *
  * Tokens live ONLY in the encrypted envelope; the mcp.json entry is the one
@@ -33,12 +33,23 @@ import { TIKTOK_ADS_SKILL_FILE_NAME, TIKTOK_ADS_SKILL_MARKDOWN } from './tiktokA
 
 const MCP_SERVER_NAME = 'tiktok-ads'
 const MCP_ENDPOINT = 'https://business-api.tiktok.com/open_mcp/tt-ads-mcp-layer'
+const MCP_TIMEOUT_MS = 120_000
 const PROTECTED_RESOURCE_WELL_KNOWN =
   'https://business-api.tiktok.com/.well-known/oauth-protected-resource/open_mcp/tt-ads-mcp-layer'
 const DEFAULT_SCOPE = 'mcp:tt4b'
 /** Refresh this long before expiry so a spawned session never sees a stale bearer. */
 const REFRESH_MARGIN_MS = 10 * 60 * 1000
 const FLOW_TIMEOUT_MS = 10 * 60 * 1000
+
+/** Match only the legacy OAuth recipe, never manually edited or foreign entries. */
+function matchesManagedTikTokOAuth(entry: Record<string, unknown>): boolean {
+  if (Object.keys(entry).length !== 4 || entry.type !== 'http' ||
+      entry.url !== MCP_ENDPOINT || entry.timeout !== MCP_TIMEOUT_MS) return false
+  const headers = entry.headers
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers) || Object.keys(headers).length !== 1) return false
+  const authorization = (headers as Record<string, unknown>).Authorization
+  return typeof authorization === 'string' && /^Bearer \S+$/.test(authorization)
+}
 
 const TIKTOK_DEFINITION: ConnectionDefinition = {
   id: 'tiktok-ads',
@@ -133,6 +144,15 @@ export class TikTokAdsConnectionManager {
 
   /** App-start hook: restore a stored connection (self-healing the mcp entry). */
   async initialize(): Promise<void> {
+    // Retire the old bearer before the first window can start an OMP session.
+    if (this.credentialStore.hasUnmigratedKeychainEnvelope()) {
+      this.credentials = null
+      const removal = removeMcpConnection(MCP_SERVER_NAME, this.mcpPaths, matchesManagedTikTokOAuth)
+      this.state = removal.ok ? 'idle' : 'degraded'
+      this.lastError = removal.ok ? undefined : '无法清理旧版 TikTok MCP 授权，请检查 MCP 配置权限后重新连接。'
+      this.emitState()
+      return
+    }
     const generation = this.credentialGeneration
     const authorizationGeneration = this.authorizationGeneration
     const isCurrent = () => generation === this.credentialGeneration && authorizationGeneration === this.authorizationGeneration
@@ -776,7 +796,7 @@ export class TikTokAdsConnectionManager {
       {
         type: 'http',
         url: MCP_ENDPOINT,
-        timeout: 120000,
+        timeout: MCP_TIMEOUT_MS,
         headers: { Authorization: `Bearer ${token}` }
       },
       this.mcpPaths

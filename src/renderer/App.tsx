@@ -3,13 +3,14 @@ import { Component, Suspense, lazy, type ErrorInfo, type ReactNode, useEffect, u
 import { Routes, Route, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { HistorySessionDescriptor, SessionEvent } from '@shared/types'
 import { flushComposerDrafts, useAppStore } from './store'
-import { useProjects } from './store/projects'
+import { activateConversationProject } from './store/projects'
 import { translate, useT } from './i18n'
 import { useWindowDropGuard } from './lib/useWindowDropGuard'
 import { basename } from './lib/path'
 import { showNotice } from './lib/notice'
 import { finishHistoryResume, historyResumeGrant, openGlobalHistory } from './lib/historyResume'
-import { beginNavigationIntent, isCurrentNavigationIntent, recordRouteNavigation } from './lib/navigationIntent'
+import { discardStaleHistoryPreview, historyResumeError, markHistoryPreviewFailed, showHistoryPreview } from './lib/historyPreview'
+import { beginNavigationIntent, historyPreviewRouteState, isCurrentNavigationIntent, recordRouteNavigation } from './lib/navigationIntent'
 import Layout from './components/Layout'
 import CommandPalette, { type CommandPaletteHandlers } from './components/CommandPalette'
 import ChatPage from './pages/ChatPage'
@@ -376,58 +377,74 @@ function App() {
       return false
     }
     const grant = access.grant
-    const result = await window.electronAPI.resumeSession(grant.id, info.id)
-    if (result && 'error' in result) {
-      // Transcript could not be loaded — the row is not dead; keep it and
-      // tell the user instead of opening a blank chat.
-      if (isCurrentNavigationIntent(intent)) showNotice('history.transcriptUnavailable')
-      return false
-    }
-    if (!result) {
+    state.seedResumeRecency(info.uuid, info.timestamp)
+    const previewId = await showHistoryPreview(info, grant, intent, () => navigate('/', { state: historyPreviewRouteState }))
+    try {
       if (!isCurrentNavigationIntent(intent)) return false
-      showNotice('history.restoreFailed')
-      // Dead rows (rewritten/removed files) must vanish instead of lingering.
-      void state.loadHistorySessions(state.currentWorkspace?.id ?? null)
-      void state.loadAllHistorySessions()
+      const result = await window.electronAPI.resumeSession(grant.id, info.id)
+      if (!result || 'error' in result) {
+        if (!isCurrentNavigationIntent(intent)) return false
+        markHistoryPreviewFailed(previewId, intent)
+        showNotice(historyResumeError(result?.error))
+        if (!result) {
+          void state.loadHistorySessions(state.currentWorkspace?.id ?? null)
+          void state.loadAllHistorySessions()
+        }
+        return false
+      }
+      const { session, messages: restored, historicalAgents } = result
+      const projectName = basename(grant.displayPath)
+      const title =
+        (!session.title || session.title === projectName) && info.title !== 'Untitled'
+          ? info.title
+          : session.title
+      const selected = finishHistoryResume(grant, {
+        save: () => {
+          state.addSession({ ...session, title, lastActivityAt: info.timestamp }, false)
+          state.setMessages(session.id, restored)
+          if (session.resumedHistoryId === info.id) state.removeHistorySession(info.id)
+          state.applyHistoricalAgents(session.id, historicalAgents ?? [])
+        },
+        currentWorkspace: () => isCurrentNavigationIntent(intent) ? useAppStore.getState().currentWorkspace : null,
+        select: () => {
+          state.setCurrentSessionId(session.id, intent)
+          if (previewId) state.clearSessionPreview(previewId)
+          else navigate('/')
+        }
+      })
+      if (!selected && isCurrentNavigationIntent(intent)) showNotice('history.restoredInOtherProject')
+      return selected
+    } catch {
+      if (isCurrentNavigationIntent(intent)) {
+        markHistoryPreviewFailed(previewId, intent)
+        showNotice('history.restoreFailed')
+      }
       return false
+    } finally {
+      discardStaleHistoryPreview(previewId, intent)
     }
-    const { session, messages: restored, historicalAgents } = result
-    const projectName = basename(grant.displayPath)
-    const title =
-      (!session.title || session.title === projectName) && info.title !== 'Untitled'
-        ? info.title
-        : session.title
-    const selected = finishHistoryResume(grant, {
-      save: () => {
-        state.addSession({ ...session, title, lastActivityAt: info.timestamp }, false)
-        state.setMessages(session.id, restored)
-        state.removeHistorySession(info.id)
-        state.applyHistoricalAgents(session.id, historicalAgents ?? [])
-      },
-      currentWorkspace: () => isCurrentNavigationIntent(intent) ? useAppStore.getState().currentWorkspace : null,
-      select: () => { state.setCurrentSessionId(session.id, intent); navigate('/') }
-    })
-    if (!selected && isCurrentNavigationIntent(intent)) showNotice('history.restoredInOtherProject')
-    return selected
   }
 
   /**
-   * Open a durable history row by uuid — same flow as the sidebar's
-   * cross-project rows: resume in place for the current project, otherwise
-   * activate that project first (recent workspaces are the only trusted
-   * grant source) and resume there.
+   * Open a durable row from the palette or another page with the same
+   * project grant and history lookup used by the sidebar.
    */
   const openHistoryRecord = async (target: { uuid: string; cwd: string }, intent = beginNavigationIntent()) => {
     if (openingHistory.current) { queuedHistory.current = { target, intent }; return }
     openingHistory.current = true
     try {
-      const project = useProjects.getState().projects.find(row => row.path === target.cwd && !row.archived && !row.missing)
-      if (useAppStore.getState().currentWorkspace?.realPath !== target.cwd && project) await useProjects.getState().activate(project.id, intent)
-      if (!isCurrentNavigationIntent(intent)) return
       const result = await openGlobalHistory(target, {
+        activateProject: cwd => activateConversationProject(cwd, intent, { preserveSession: true }),
         getState: useAppStore.getState,
         activateWorkspace: id => useAppStore.getState().activateRecentWorkspace(id, intent),
         loadHistory: id => useAppStore.getState().loadHistorySessions(id),
+        selectLive: id => {
+          const state = useAppStore.getState()
+          if (!isCurrentNavigationIntent(intent) || !state.sessions.some(session => session.id === id && session.status !== 'error')) return false
+          state.setCurrentSessionId(id, intent)
+          navigate('/')
+          return true
+        },
         resume: (info, workspace) => resumeHistoryDescriptor(info, workspace, intent)
       })
       if (!isCurrentNavigationIntent(intent)) return
@@ -472,9 +489,12 @@ function App() {
       const session = state.sessions.find(item => item.id === sessionId)
       if (!session) return
       if (state.currentWorkspace?.realPath !== session.cwd) {
-        const project = useProjects.getState().projects.find(row => row.path === session.cwd && !row.archived && !row.missing)
-        if (project) await useProjects.getState().activate(project.id, intent)
-        else {
+        const project = await activateConversationProject(session.cwd, intent, { preserveSession: true })
+        if (project === 'unavailable') {
+          if (isCurrentNavigationIntent(intent)) showNotice('history.restoreFailed')
+          return
+        }
+        if (project === 'legacy') {
           const recent = state.recentWorkspaces.find(row => row.displayPath === session.cwd)
           if (recent) await state.activateRecentWorkspace(recent.id, intent)
         }

@@ -1,6 +1,7 @@
 /* CI only: run the actual staged packaged executable against a synthetic profile. */
 const { spawn } = require('node:child_process')
-const { mkdtempSync, mkdirSync, existsSync, statSync, writeFileSync } = require('node:fs')
+const { randomUUID } = require('node:crypto')
+const { mkdtempSync, mkdirSync, existsSync, lstatSync, readFileSync, statSync, writeFileSync } = require('node:fs')
 const { rm } = require('node:fs/promises')
 const { createServer } = require('node:net')
 const os = require('node:os')
@@ -198,17 +199,90 @@ async function launch(port) {
     if (!/^\d+\.\d+\.\d+-beta\.\d+$/.test(beta?.version) || beta.check?.status !== 'error' || beta.check?.operation !== 'check' || beta.download?.status !== 'error' || beta.download?.operation !== 'download' || !beta.check.message.includes('Beta')) throw new Error('Beta stable-updater guard is absent')
   }
 }
+const legacyCredentialNames = [
+  'feishu-credentials.bin',
+  'tiktok-ads-credentials.bin',
+  'appsflyer-credentials.bin',
+  'adjust-mcp-credentials.bin',
+  'ads-copy-models.bin'
+]
+const legacyCredentialFixture = Buffer.from('v10 synthetic legacy credential envelope').toString('base64')
+
+function seedLegacyCredentials() {
+  for (const name of legacyCredentialNames) {
+    writeFileSync(path.join(profile, name), legacyCredentialFixture, { flag: 'wx', mode: 0o600 })
+  }
+}
+
+async function verifyCredentialProjection(fixture) {
+  const visible = await evaluate(cdp, 'window.electronAPI.adsCopyModelsList()')
+  const saved = visible?.providers?.[0]
+  if (visible?.storeUnavailable || visible?.providers?.length !== 1 || !saved?.id ||
+      saved.name !== fixture.name || saved.model !== fixture.model || saved.baseUrl !== fixture.baseUrl) {
+    throw new Error('Packaged Mac app could not read its saved copywriting model')
+  }
+  if (Object.hasOwn(saved, 'apiKey') || JSON.stringify(visible).includes(fixture.apiKey)) {
+    throw new Error('Packaged Mac app exposed a credential to the renderer')
+  }
+  return saved.id
+}
+
+async function saveLocalCredentialFixture(fixture) {
+  const initial = await evaluate(cdp, 'window.electronAPI.adsCopyModelsList()')
+  if (initial?.storeUnavailable || initial?.providers?.length !== 0) {
+    throw new Error('A legacy envelope interfered with the packaged Mac credential store')
+  }
+  const saved = await evaluate(cdp, `window.electronAPI.adsCopyModelsUpsert(${JSON.stringify(fixture)})`)
+  if (!saved?.ok) throw new Error('Packaged Mac app could not save a local credential')
+  return verifyCredentialProjection(fixture)
+}
+
+function verifyCredentialFiles(fixture) {
+  const directory = path.join(profile, 'local-credentials')
+  const directoryStat = lstatSync(directory)
+  if (!directoryStat.isDirectory() || (directoryStat.mode & 0o777) !== 0o700) {
+    throw new Error('Packaged Mac credential directory permissions are incorrect')
+  }
+  const key = path.join(directory, 'key')
+  const envelope = path.join(directory, 'ads-copy-models.bin')
+  for (const file of [key, envelope]) {
+    const stat = lstatSync(file)
+    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600) {
+      throw new Error('Packaged Mac credential file permissions are incorrect')
+    }
+  }
+  const payload = Buffer.from(readFileSync(envelope, 'utf8'), 'base64')
+  if (readFileSync(key).byteLength !== 32 || payload.subarray(0, 5).toString('ascii') !== 'TSLC1' ||
+      payload.includes(Buffer.from(fixture.apiKey))) {
+    throw new Error('Packaged Mac app did not save an encrypted local credential envelope')
+  }
+  for (const name of legacyCredentialNames) {
+    if (readFileSync(path.join(profile, name), 'utf8') !== legacyCredentialFixture) {
+      throw new Error('Packaged Mac app changed a legacy credential envelope')
+    }
+  }
+}
+
 async function run() {
   // electron-store reads this file when Main starts. Seed only the two values
   // this synthetic profile needs, before the renderer can hydrate them. The
   // exclusive create prevents overwriting an unexpected existing profile file.
   writeFileSync(path.join(profile, 'omp-gui-settings.json'), JSON.stringify({ setupComplete: true, language: 'en' }), { flag: 'wx', mode: 0o600 })
+  const macCredential = process.platform === 'darwin' ? {
+    name: 'Synthetic package copywriting model',
+    baseUrl: 'https://example.invalid/v1',
+    protocol: 'openai',
+    model: 'synthetic-model',
+    apiKey: randomUUID()
+  } : null
+  if (macCredential) seedLegacyCredentials()
   const firstPort = await freePort()
   await launch(firstPort)
   const setup = await evaluate(cdp, `(async () => ({setupComplete:await window.electronAPI.getStore('setupComplete'),language:await window.electronAPI.getStore('language')}))()`)
   if (setup?.setupComplete !== true || setup?.language !== 'en') {
     throw new Error(`Could not read isolated first-run preferences: ${JSON.stringify({ setupComplete: setup?.setupComplete === true, languageIsEnglish: setup?.language === 'en' })}`)
   }
+  const credentialId = macCredential ? await saveLocalCredentialFixture(macCredential) : null
   const seed = await evaluate(cdp, `(async () => {
     const windowRange={start:'2026-01-01',end:'2026-01-02'};
     const snapshot={kind:'reading-snapshot',version:1,rangeLabel:'Synthetic range',window:windowRange,capturedAt:1000,accounts:[{platform:'tiktok',accountId:'SYNTHETIC_ID',name:'Synthetic account',status:'ok',statusDetail:null,window:windowRange,previousWindow:null,sourceAt:900,timezone:'UTC',currency:'USD',spend:42,previousSpend:null,impressions:100,clicks:3,conversions:1}]};
@@ -239,6 +313,13 @@ async function run() {
   const restartPort = await freePort()
   if (restartPort === firstPort) throw new Error('Could not allocate a fresh restart port')
   await launch(restartPort)
+  if (macCredential) {
+    if (await verifyCredentialProjection(macCredential) !== credentialId) {
+      throw new Error('The packaged Mac app did not reopen the same local credential')
+    }
+    verifyCredentialFiles(macCredential)
+    console.log('Packaged Mac credential assertions passed: legacy envelopes preserved and new credentials encrypted across restart.')
+  }
   const reopened = await evaluate(cdp, `(async () => {const r=await window.electronAPI.findHtmlBoardForReading({boardId:${JSON.stringify(seed.boardId)},widgetId:${JSON.stringify(seed.widgetId)}});const all=await window.electronAPI.listBoards();const b=all.find(x=>x.id===${JSON.stringify(seed.modularBoardId)});return await window.electronAPI.getStore('setupComplete')===true && await window.electronAPI.getStore('language')==='en' && r.ok&&r.document.html.includes('Packaged smoke layout') && b?.widgets.some(w=>w.id===${JSON.stringify(seed.focusWidgetId)}&&w.type==='reading-module') && b.widgets.some(w=>w.id===${JSON.stringify(seed.sourceWidgetId)}&&w.type==='reading-snapshot') && ${JSON.stringify(seed.chartIds)}.every(id=>b.widgets.some(w=>w.id===id&&w.config.module?.kind==='spend-chart'))})()`)
   if (!reopened) throw new Error('Saved HTML did not survive application restart')
   // Reload the unmodified renderer to exercise persisted data through its UI.

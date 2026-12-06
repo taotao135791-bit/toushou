@@ -92,6 +92,7 @@ import {
   getSessionStats,
   listSessionCommands,
   compactSession,
+  ResumeModelUnavailableError,
   ResumeTranscriptError,
   steer,
   followUp,
@@ -183,6 +184,7 @@ import { createSessionDeletionLocks } from './sessionDeletionLocks'
 import { readSessionTranscript, readSessionFileTranscript } from './sessionTranscript'
 import { defaultImportSourceDirectory, importSessionHistory } from './sessionImport'
 import type { SessionImportResult } from '../shared/sessionImport'
+import { isRecoveryWorkspacePathTooLong, SessionRecovery } from './sessionRecovery'
 import { HistorySessionGrantManager } from './historySessionGrant'
 import { forkNumberedSessionFile, forkSessionFile } from './sessionFork'
 import { applyWindowTheme, setThemeSourceMode } from './windowTheme'
@@ -240,6 +242,7 @@ import { OmpLoginFlow } from './omp/settings/OmpLoginFlow'
 import { configPath, makeExecRunner } from './omp/settings/OmpConfigCli'
 import { listOmpModelCatalog, refreshModelCatalog } from './omp/settings/OmpModelCatalog'
 import {
+  activeCustomProviderConfig,
   clearProviderKey,
   deleteCustomProvider,
   listCustomProviders,
@@ -1187,8 +1190,8 @@ export function registerIpc() {
   })
 
   // CLI version + RPC feature surface for the settings page.
-  ipcMain.handle(IPC_CHANNELS.OMP_CAPABILITIES, async () => {
-    return getCapabilities()
+  ipcMain.handle(IPC_CHANNELS.OMP_CAPABILITIES, async (_event, retryVersion?: boolean) => {
+    return getCapabilities(retryVersion === true)
   })
 
   ipcMain.handle(
@@ -1463,8 +1466,7 @@ export function registerIpc() {
 
   ipcMain.handle(
     IPC_CHANNELS.OMP_RESUME_SESSION,
-    async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown) => {
-      await runtimeSettings().waitForModelDiscovery()
+    async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown, modelSelector?: unknown) => {
       const resolved = requireGrant(grantId)
       if (!resolved || typeof historyId !== 'string') return null
       bindHistorySessionGrantOwnerCleanup(event)
@@ -1476,12 +1478,20 @@ export function registerIpc() {
           ownerWebContentsId: event.sender.id
         },
         async (filePath) => {
+          if (isRecoveryWorkspacePathTooLong(resolved.realPath)) return { error: 'workspace_path_too_long' }
+          await runtimeSettings().waitForModelDiscovery()
+          const isRepair = modelSelector !== undefined
+          const repaired = isRepair
+            ? await sessionRecovery.repairHistory(filePath, historySessionGrantManager.descriptorUuid(historyId) ?? undefined, resolved.realPath, modelSelector)
+            : null
+          if (repaired && !repaired.ok) return { error: repaired.error }
+          const journal = repaired?.filePath ?? filePath
           await sessionOriginIndex.ready()
           // Provenance survives the restart through the origin index: pass it
           // back into the resumed session so the live row regains its badge,
           // and refresh the recording (the file may have been re-created).
           const origin = sessionOriginIndex.lookup(filePath)
-          if (origin) sessionOriginIndex.record(filePath, origin)
+          if (origin) sessionOriginIndex.record(journal, origin)
           // The session must be BORN with its durable overlay title: the
           // renderer pulls the live registry on the 'connected' event, seconds
           // before this handler's response arrives — a title patched after
@@ -1489,10 +1499,12 @@ export function registerIpc() {
           const overlay = sessionTitleOverlays().get(normalizeSessionTitleFile(filePath))
           const overlayTitle = overlay?.title
           const disk = overlayTitle ? null : await readSessionHistoryMetadata(filePath)
-          const initialTitle = overlayTitle ?? disk?.title
+          const initialTitle = repaired?.title ?? overlayTitle ?? disk?.title
           let resumed: Awaited<ReturnType<typeof resumeSession>>
           try {
-            resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, filePath, {
+            resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, journal, {
+              inPlace: true,
+              ...(typeof modelSelector === 'string' ? { modelSelector } : {}),
               ...(origin ? { origin } : {}),
               ...(initialTitle ? { initialTitle } : {}),
               ...(overlay?.metadata ? { initialTitleMetadata: overlay.metadata } : {})
@@ -1502,9 +1514,10 @@ export function registerIpc() {
             // Report this distinctly so the GUI keeps the row and tells the
             // user, instead of opening a blank chat that reads as data loss.
             if (error instanceof ResumeTranscriptError) return { error: 'transcript_unavailable' }
-            throw error
+            if (error instanceof ResumeModelUnavailableError) return { error: 'saved_model_unavailable' }
+            return { error: 'resume_failed' }
           }
-          if (!resumed) return null
+          if (!resumed) return { error: 'resume_failed' }
           const metadata = overlay?.metadata
           const source = metadata?.source ?? (overlayTitle ? 'manual' : undefined)
           if (source) {
@@ -1517,7 +1530,7 @@ export function registerIpc() {
           const { resumeFrom: _resumeFrom, sessionFile: _sessionFile, ...session } = resumed.session
           return {
             ...resumed,
-            session: { ...session, resumedHistoryId: historyId }
+            session: isRepair ? session : { ...session, resumedHistoryId: historyId }
           }
         }
       )
@@ -2098,7 +2111,7 @@ export function registerIpc() {
   // section there). Writes are runtime-verified with rollback in main.
 
   ipcMain.handle(IPC_CHANNELS.CUSTOM_PROVIDERS_LIST, async (): Promise<CustomProvidersListResult> => {
-    return listCustomProviders()
+    return listCustomProviders(await activeCustomProviderConfig())
   })
 
   ipcMain.handle(
@@ -2106,7 +2119,7 @@ export function registerIpc() {
     async (_event, raw: unknown): Promise<CustomProviderSaveResult> => {
       const spec = sanitizeCustomProviderSpec(raw)
       if (!spec) return { ok: false, error: 'invalid-spec' }
-      const result = await saveCustomProvider(spec)
+      const result = await saveCustomProvider(spec, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result
     }
@@ -2116,7 +2129,7 @@ export function registerIpc() {
     IPC_CHANNELS.CUSTOM_PROVIDERS_DELETE,
     async (_event, id: unknown): Promise<CustomProviderDeleteResult> => {
       if (typeof id !== 'string' || !PROVIDER_ID_PATTERN.test(id)) return { ok: false }
-      const result = await deleteCustomProvider(id)
+      const result = await deleteCustomProvider(id, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result
     }
@@ -2166,7 +2179,7 @@ export function registerIpc() {
       // models.yml override — the spawn-free credential path. The RPC login
       // flow stays available for interactive login (AUTH_START_LOGIN) but is
       // not used here: it can hang on prompt drift and leave the UI stuck.
-      const result = await saveProviderKey(providerId, key)
+      const result = await saveProviderKey(providerId, key, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result.ok
         ? { ok: true }
@@ -2195,7 +2208,7 @@ export function registerIpc() {
       return { ok: false, error: 'invalid provider id' }
     }
     // Clears both the models.yml override and any vault credential.
-    const result = await clearProviderKey(providerId)
+    const result = await clearProviderKey(providerId, await activeCustomProviderConfig())
     if (result.ok) runtimeSettings().invalidate()
     return result
   })
@@ -2245,13 +2258,23 @@ export function registerIpc() {
 
   // Project identity and destructive operations stay in Main; renderers pass opaque IDs only.
   const workspacePaths = getWorkspaceSystemPaths()
-  const projectRegistry = new ProjectRegistry({
+  const sessionRecovery = new SessionRecovery({
+    agentDir: defaultPiAgentDir,
+    projects: () => projectRegistry.list(),
+    project: id => projectRegistry.get(id),
+    models: () => runtimeSettings().listModels(),
+    titles: () => {
+      const overlays = sessionTitleOverlays()
+      return file => overlays.get(normalizeSessionTitleFile(file))?.title
+    }
+  })
+  const projectRegistry: ProjectRegistry = new ProjectRegistry({
     file: path.join(app.getPath('userData'), 'projects.json'),
     defaultPath: workspacePaths.defaultWorkspace,
     protectedPaths: workspacePaths.protectedPaths,
     sessionStoragePath: sessionsRoot,
     recentPaths: () => getStore('recentProjects') ?? [],
-    isBusy: projectPath => hasProjectSessionsInFlight(projectPath) || listTasks().some(task => {
+    isBusy: projectPath => sessionRecovery.writingTo(projectPath) || hasProjectSessionsInFlight(projectPath) || listTasks().some(task => {
       if (typeof task.cwd !== 'string') return false
       let cwd = path.resolve(task.cwd)
       try { cwd = canonicalExistingPath(cwd) } catch { /* retain lexical path */ }
@@ -2274,6 +2297,19 @@ export function registerIpc() {
       if (isFile) forgetSessionTitle(target)
     }
   })
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_SCAN, (event, chooseFolder: unknown) => {
+    if (typeof chooseFolder !== 'boolean') return { ok: false, error: '无效的扫描请求。' }
+    return sessionRecovery.scan(event.sender, chooseFolder ? async () => {
+      const parent = BrowserWindow.fromWebContents(event.sender)
+      const options = { properties: ['openDirectory' as const] }
+      const choice = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+      return choice.canceled ? undefined : choice.filePaths[0]
+    } : undefined)
+  })
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_PREVIEW, (event, id: unknown) =>
+    sessionRecovery.preview(event.sender, id))
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_RESTORE, (event, ids: unknown, model: unknown) =>
+    sessionRecovery.restore(event.sender, ids, model))
   let importingHistory = false
   ipcMain.handle(IPC_CHANNELS.IMPORT_AGENT_HISTORY, async (event, source: unknown, chooseFolder: unknown): Promise<SessionImportResult> => {
     if ((source !== 'codex' && source !== 'claude') || typeof chooseFolder !== 'boolean') {

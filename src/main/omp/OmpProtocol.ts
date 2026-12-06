@@ -4,7 +4,8 @@ import { assistantReplyKey } from '../assistantReplyKey'
 import { messageContentImages } from '../imageValidation'
 import { safeBrowserPanelUrl } from '../navigation'
 import { safeExtensionExternalUrl } from './extensionLinks'
-import { modelThinkingEfforts } from './modelThinking'
+import { isOpenAiGpt62ThinkingRequired, modelThinkingEfforts, modelThinkingRequired } from './modelThinking'
+import { isFixedKimiCodeThinking } from './settings/KimiModelCatalog'
 
 /**
  * Semantic normalization for pi/omp `--mode rpc` frames: raw RPC objects in,
@@ -43,13 +44,26 @@ import { modelThinkingEfforts } from './modelThinking'
 
 export type ExtensionUiMethod = 'select' | 'confirm' | 'input' | 'editor'
 
-/** The live RPC model uses nested efforts; the model-list command uses a flat array. */
-export function sessionModelThinking(model: unknown): SessionState['modelThinking'] {
+/** Prefer selectable session efforts, which can be narrower than the model's nested capability. */
+export function sessionModelThinking(model: unknown, thinkingLevels?: unknown): SessionState['modelThinking'] {
   if (!model || typeof model !== 'object') return undefined
-  const { reasoning, thinking } = model as { reasoning?: unknown; thinking?: unknown }
+  const { reasoning, thinking, provider, id, api, baseUrl } = model as Record<string, unknown>
+  const fixedKimi = reasoning === true && typeof provider === 'string' && typeof id === 'string' &&
+    typeof api === 'string' && typeof baseUrl === 'string' && isFixedKimiCodeThinking({ provider, id, api, baseUrl })
+  const required = reasoning === false ? undefined : fixedKimi || isOpenAiGpt62ThinkingRequired({ provider, id, api, baseUrl }) || modelThinkingRequired(thinking)
+  const capabilities = {
+    ...(typeof reasoning === 'boolean' ? { reasoning } : {}),
+    ...(required !== undefined ? { thinkingRequired: required } : {})
+  }
+  if (Array.isArray(thinkingLevels)) {
+    return {
+      ...capabilities,
+      thinking: modelThinkingEfforts(thinkingLevels),
+      effortsReported: true
+    }
+  }
   const efforts = modelThinkingEfforts(thinking)
-  if (typeof reasoning === 'boolean') return { reasoning, thinking: efforts }
-  return efforts.length > 0 ? { thinking: efforts } : undefined
+  return typeof reasoning === 'boolean' || required !== undefined || efforts.length > 0 ? { ...capabilities, thinking: efforts } : undefined
 }
 
 /**

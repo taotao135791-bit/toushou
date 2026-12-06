@@ -37,6 +37,7 @@ import { TIKTOK_ADS_SKILL_FILE_NAME, TIKTOK_ADS_SKILL_MARKDOWN } from './tiktokA
 import { SecureStorageCoordinator } from '../secureStorageCoordinator'
 
 const ISSUER = 'https://business-api.tiktok.com/open_mcp/tt-ads-mcp-layer/oauth'
+const OFFICIAL_MCP = 'https://business-api.tiktok.com/open_mcp/tt-ads-mcp-layer'
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
@@ -145,6 +146,16 @@ function fakeBackend() {
   }
 }
 
+function makeMacCredentialStore(filePath: string): TikTokCredentialStore {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+  try {
+    return new TikTokCredentialStore({ filePath })
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+}
+
 describe('TikTokAdsConnectionManager connect flow', () => {
   it('saves a first user OAuth grant when another store had locked shared secure storage', async () => {
     const coordinator = new SecureStorageCoordinator()
@@ -212,9 +223,9 @@ describe('TikTokAdsConnectionManager connect flow', () => {
     const manager = new TikTokAdsConnectionManager({ credentialStore: new TikTokCredentialStore({ filePath: file, backend }), fetchImpl: fetch, openExternal: async () => {}, mcpPaths: { mcpJson: path.join(paths.userData, 'mcp.json'), registry: path.join(paths.userData, 'mcp-registry.json') } })
     await manager.initialize()
     expect(manager.getSnapshot()).toMatchObject({ status: 'degraded', connected: false })
-    expect(manager.getSnapshot().lastError).toContain('钥匙串')
-    await expect(manager.loadFreshCredentials()).rejects.toThrow('钥匙串')
-    await expect(manager.loadFreshCredentials()).rejects.toThrow('钥匙串')
+    expect(manager.getSnapshot().lastError).toContain('原凭据已保留')
+    await expect(manager.loadFreshCredentials()).rejects.toThrow('原凭据已保留')
+    await expect(manager.loadFreshCredentials()).rejects.toThrow('原凭据已保留')
     expect(isAvailable).toHaveBeenCalledTimes(1)
     expect(log).toHaveLength(0)
     expect(await readFile(file, 'utf8')).toBe(existing)
@@ -325,7 +336,7 @@ describe('TikTokAdsConnectionManager connect flow', () => {
     now = 1_900_000
     const concurrent = await Promise.allSettled([manager.loadFreshCredentials(), manager.loadFreshCredentials()])
     expect(concurrent.every((result) => result.status === 'rejected')).toBe(true)
-    await expect(manager.loadFreshCredentials()).rejects.toThrow('钥匙串')
+    await expect(manager.loadFreshCredentials()).rejects.toThrow('原凭据已保留')
     expect(log.filter((entry) => entry.url === `${ISSUER}/token`)).toHaveLength(1)
     expect(manager.getSnapshot().status).toBe('degraded')
     expect(await readFile(file, 'utf8')).toBe(original)
@@ -732,6 +743,78 @@ describe('TikTokAdsConnectionManager connect flow', () => {
 })
 
 describe('TikTokAdsConnectionManager lifecycle', () => {
+  it.skipIf(process.platform === 'win32')('removes the old managed bearer on macOS and regenerates it after reauthorization', async () => {
+    const legacy = path.join(paths.userData, 'tiktok-ads-credentials.bin')
+    const mcpJson = path.join(paths.userData, 'mcp.json')
+    const registry = path.join(paths.userData, 'mcp-registry.json')
+    const other = { type: 'http', url: 'https://example.com/mcp' }
+    const oldEnvelope = 'synthetic legacy envelope'
+    await writeFile(legacy, oldEnvelope)
+    await writeFile(mcpJson, JSON.stringify({
+      mcpServers: {
+        'tiktok-ads': { type: 'http', url: OFFICIAL_MCP, timeout: 120_000, headers: { Authorization: 'Bearer fixture-legacy' } },
+        other
+      },
+      disabledServers: ['other']
+    }))
+    await writeFile(registry, JSON.stringify({ managed: ['tiktok-ads', 'other'] }))
+    const { fetch, log } = makeFetch({})
+    const opened: string[] = []
+    const manager = new TikTokAdsConnectionManager({
+      credentialStore: makeMacCredentialStore(legacy), mcpPaths: { mcpJson, registry }, fetchImpl: fetch,
+      openExternal: async url => { opened.push(url) }
+    })
+    try {
+      await manager.initialize()
+      expect(manager.getSnapshot().status).toBe('disconnected')
+      expect(log).toHaveLength(0)
+      expect(JSON.parse(await readFile(mcpJson, 'utf8'))).toMatchObject({ mcpServers: { other }, disabledServers: ['other'] })
+      expect(JSON.parse(await readFile(mcpJson, 'utf8')).mcpServers).not.toHaveProperty('tiktok-ads')
+      expect(JSON.parse(await readFile(registry, 'utf8')).managed).toEqual(['other'])
+      expect(await readFile(legacy, 'utf8')).toBe(oldEnvelope)
+
+      expect((await manager.begin()).status).toBe('waiting_for_user')
+      await driveCallback(opened[0])
+      await vi.waitFor(() => expect(manager.getSnapshot().status).toBe('connected'))
+      expect(JSON.parse(await readFile(mcpJson, 'utf8')).mcpServers['tiktok-ads']).toMatchObject({
+        type: 'http', url: OFFICIAL_MCP, headers: { Authorization: 'Bearer at-1' }
+      })
+      expect(await readFile(legacy, 'utf8')).toBe(oldEnvelope)
+      await manager.initialize()
+      expect(manager.getSnapshot().status).toBe('connected')
+      expect(JSON.parse(await readFile(mcpJson, 'utf8')).mcpServers).toHaveProperty('tiktok-ads')
+    } finally {
+      await manager.disconnect()
+    }
+  })
+
+  it.each([
+    { label: 'an unmanaged official entry', managed: false, legacy: true, url: OFFICIAL_MCP, timeout: 120_000 },
+    { label: 'a managed external entry', managed: true, legacy: true, url: 'https://example.com/mcp', timeout: 120_000 },
+    { label: 'a manually edited entry', managed: true, legacy: true, url: OFFICIAL_MCP, timeout: 30_000 },
+    { label: 'an entry without evidence of legacy credentials', managed: true, legacy: false, url: OFFICIAL_MCP, timeout: 120_000 }
+  ])('keeps $label when the new local credential is absent', async ({ managed, legacy, url, timeout }) => {
+    const filePath = path.join(paths.userData, 'tiktok-ads-credentials.bin')
+    const mcpJson = path.join(paths.userData, 'mcp.json')
+    const registry = path.join(paths.userData, 'mcp-registry.json')
+    if (legacy) await writeFile(filePath, 'synthetic legacy envelope')
+    const config = JSON.stringify({
+      mcpServers: { 'tiktok-ads': { type: 'http', url, timeout, headers: { Authorization: 'Bearer fixture-token' } } }
+    })
+    const registryContents = JSON.stringify({ managed: managed ? ['tiktok-ads'] : [] })
+    await writeFile(mcpJson, config)
+    await writeFile(registry, registryContents)
+    const { fetch, log } = makeFetch({})
+    const manager = new TikTokAdsConnectionManager({
+      credentialStore: makeMacCredentialStore(filePath), mcpPaths: { mcpJson, registry }, fetchImpl: fetch
+    })
+    await manager.initialize()
+    expect(manager.getSnapshot().status).toBe('disconnected')
+    expect(log).toHaveLength(0)
+    expect(await readFile(mcpJson, 'utf8')).toBe(config)
+    expect(await readFile(registry, 'utf8')).toBe(registryContents)
+  })
+
   it('initialize restores a stored connection and self-heals the mcp entry', async () => {
     const { fetch } = makeFetch({})
     const mcpJson = path.join(paths.userData, 'mcp.json')

@@ -133,6 +133,10 @@ beforeEach(async () => {
 })
 
 describe('Feishu credential recovery', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  beforeEach(() => { Object.defineProperty(process, 'platform', { ...platform, value: 'win32' }) })
+  afterEach(() => { Object.defineProperty(process, 'platform', platform) })
+
   it('reports unreadable credentials, blocks replacement and retries only on user action', async () => {
     const file = path.join(paths.userData, 'feishu-credentials.bin')
     await writeFile(file, 'unreadable-envelope')

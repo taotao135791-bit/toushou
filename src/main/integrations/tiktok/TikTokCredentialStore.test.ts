@@ -12,7 +12,7 @@ import { TikTokCredentialStore } from './TikTokCredentialStore'
 import { TikTokCredentialStorageError } from './tiktokCredentialStorageError'
 import { FeishuCredentialStore } from '../feishu/FeishuCredentialStore'
 import { SecureStorageCoordinator } from '../secureStorageCoordinator'
-import type { SecretBackend } from '../feishu/FeishuCredentialStore'
+import type { SecretBackend } from '../credentialStorage'
 
 /** Identity backend so tests can also write plaintext envelopes directly. */
 function passthroughBackend(): SecretBackend {

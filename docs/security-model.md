@@ -108,6 +108,14 @@ path and UUID. If OMP replaced the journal inode, its header must also match.
 A removed or replaced entry loses its old id, as does a closed workspace or
 window.
 
+Settings recovery scans local OMP session stores and directories chosen in the
+native picker. Main binds each scanned source to its window and rechecks the
+file identity on read. A recovered transcript gets a new UUID in an authorized
+workspace. Restoring copies readable history, including historical tool
+results, into the new transcript and records the chosen runtime model. Preview
+and reconstruction both run locally. Old credentials and live job state stay
+out of the copy.
+
 Historical agent records are reconstructed from OMP's durable `task` tool
 results. Background/async agents end up in the same `task` result format; the
 reconstruction layer upserts by agent id so a later final result overrides an
@@ -158,6 +166,14 @@ directory. The existing system CLI and user configuration stay in place.
 The GUI does not store Current OMP credentials. Provider auth goes through the
 runtime's native login flow; keys live in the runtime's own store. GUI metadata
 (`electron-store`) never contains API keys, OAuth tokens, or credentials.
+
+On macOS, GUI connections that previously used Electron's Keychain-backed
+storage use the `local-credentials` folder in the app's data directory.
+The folder has mode `0700`. The AES-GCM key and encrypted credential files
+have mode `0600`. Programs running as the same macOS account can read both
+the key and the encrypted records. On the first upgrade, reconnect affected
+providers and re-add dedicated copywriting models. The prior credential files
+stay available to the old version.
 
 ## RPC capability semantics
 

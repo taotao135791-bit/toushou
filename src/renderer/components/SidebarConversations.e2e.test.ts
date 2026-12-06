@@ -80,6 +80,11 @@ describe('project conversations in the real Sidebar', () => {
       expect(data.lateFork).toEqual({ snapshot: { current: null, workspace: '/synthetic/client-b/project' }, calls: [{ grantId: 'grant-beta', liveSessionId: 'live-b' }] })
       expect(data.lockedLiveDelete).toEqual({ retained: true, kills: ['live-a'], deleteCalls: 0 })
       expect(data.liveDelete).toEqual({ beforeUndoKills: 1, kills: ['live-a', 'live-b'], retained: false, visible: false })
+      expect(data.previewRecovery).toEqual({
+        failedRecoveryPreview: true, sourceVisible: true, models: ['synthetic/offline', 'another/available'], historyPreserved: true,
+        sent: { id: 'fixture-recovered-session', text: 'Continue the recovered conversation.' },
+        snapshot: { current: 'fixture-recovered-session', workspace: '/synthetic/TouShou workspace' }
+      })
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

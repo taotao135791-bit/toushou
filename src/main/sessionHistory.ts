@@ -162,8 +162,10 @@ export function sessionDirCandidatesFor(
  * GUI's candidates match runtime-written directories for non-ASCII projects.
  */
 function hashLabelCandidates(rawLabel: string): string[] {
-  const sanitized = rawLabel.replace(/[^\w.-]/g, '')
-  return sanitized ? [rawLabel, sanitized] : [rawLabel, 'project']
+  const sanitized = rawLabel.replace(/[^\w.-]/g, '') || 'project'
+  // A non-HOME project can leave separators or a drive prefix in the raw
+  // relative hint. Runtime hashes use a single storage directory component.
+  return path.basename(rawLabel) === rawLabel && !rawLabel.includes(':') ? [rawLabel, sanitized] : [sanitized]
 }
 
 /**
@@ -241,7 +243,14 @@ export function ompSessionDirCandidatesFor(
   }
   const label = path.basename(cwd).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(-80) || 'project'
   const hash = createHash('sha256').update(cwd.replaceAll('\\', '/')).digest('hex')
-  return [path.join(sessionsRoot(agentDir), encoded), path.join(sessionsRoot(agentDir), `${scope}-${label}-${hash}`)]
+  const root = sessionsRoot(agentDir)
+  const candidates = [path.join(root, encoded), path.join(root, `${scope}-${label}-${hash}`)]
+  // A temporary user home can also be inside TMPDIR. OMP can choose the
+  // temp-scoped slug on resume, including when startup fails after the move.
+  if (scope === 'home' && inside(tempRelative)) {
+    candidates.push(path.join(root, encodeRelative('-tmp', tempRelative)), path.join(root, `tmp-${label}-${hash}`))
+  }
+  return candidates
 }
 
 interface CachedHistory { version: string; info: HistorySessionFile }
