@@ -55,8 +55,11 @@ export function isValidFbReadingBusinessId(value: unknown): value is string | nu
   return value === null || (typeof value === 'string' && /^\d{6,20}$/.test(value))
 }
 
-/** Resolve a widget config into an account ref; legacy aliases fall back to builtins. */
-export function resolveFbReadingWidgetAccount(config: Record<string, unknown>): FbReadingAccountRef | null {
+/** Resolve a saved binding, or match an older alias-only widget to one local account. */
+export function resolveFbReadingWidgetAccount(
+  config: Record<string, unknown>,
+  localAccounts: readonly FbReadingAccountRef[] = []
+): FbReadingAccountRef | null {
   const alias = typeof config.account === 'string' ? config.account.trim() : ''
   if (!alias) return null
   if (isValidFbReadingAct(config.act)) {
@@ -66,8 +69,11 @@ export function resolveFbReadingWidgetAccount(config: Record<string, unknown>): 
       businessId: isValidFbReadingBusinessId(config.businessId) ? config.businessId : null
     }
   }
-  const builtin = FB_READING_ACCOUNT_TARGETS[alias]
-  return builtin ? { alias, act: builtin.act, businessId: builtin.businessId } : null
+  if ((config.act != null && config.act !== '') || (config.businessId != null && config.businessId !== '')) {
+    return null
+  }
+  const matches = localAccounts.filter((account) => account.alias === alias)
+  return matches.length === 1 ? matches[0] : null
 }
 
 /** Resolve the account list snapshotted into a summary-widget config. */
@@ -86,10 +92,6 @@ export function resolveFbReadingSummaryAccounts(config: Record<string, unknown>)
     })
   }
   return accounts
-}
-
-export const FB_READING_ACCOUNT_TARGETS: Record<string, { act: string; businessId: string }> = {
-  三国IOS: { act: '2131017261144314', businessId: '1734414010144999' }
 }
 
 export function fbDateString(date: Date): string {
@@ -421,15 +423,6 @@ export function summarizeFbReadings(
     balanceText: null,
     accounts: projected
   }
-}
-
-export function buildBoardReadingUrl(account: string, range: FbReadingRange, today: Date = new Date()): string {
-  const target = FB_READING_ACCOUNT_TARGETS[account]
-  return buildFbReadingUrlForRef(
-    target ? { alias: account, act: target.act, businessId: target.businessId } : null,
-    range,
-    today
-  )
 }
 
 /** Canonical Ads Manager URL for one registry account reference. */
