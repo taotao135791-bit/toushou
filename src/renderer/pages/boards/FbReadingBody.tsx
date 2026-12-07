@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, RefreshCw } from 'lucide-react'
 import { BoardWidget } from '@shared/types'
 import { boardReadingRangeDates, fbReadingMatchesWindow, resolveFbReadingWidgetAccount } from '@shared/fbReading'
-import type { FbReadingHistoryEntry } from '@shared/fbReading'
+import type { FbReadingAccountEntry, FbReadingHistoryEntry } from '@shared/fbReading'
 import type { FbAccountBalance } from '@shared/fbBillingParser'
 import { formatReadingWindow } from '@shared/todayReading'
 import { fbPanelReadingEvidence, type ReadingEvidence } from '@shared/readingEvidence'
@@ -53,7 +53,20 @@ export function FbReadingBody({ widget }: { widget: BoardWidget }) {
   const t = useT()
   const inChat = useAppStore((s) => s.workspacePanel) === null
   const setWorkspacePanel = useAppStore((s) => s.setWorkspacePanel)
-  const accountRef = resolveFbReadingWidgetAccount(widget.config)
+  const [localAccounts, setLocalAccounts] = useState<FbReadingAccountEntry[]>([])
+  const savedAccount = resolveFbReadingWidgetAccount(widget.config)
+  const legacyAlias = !savedAccount && typeof widget.config.account === 'string' ? widget.config.account.trim() : ''
+  useEffect(() => {
+    if (!legacyAlias) return
+    let active = true
+    void window.electronAPI.listFbReadingAccounts().then((accounts) => {
+      if (active) setLocalAccounts(accounts)
+    }).catch(() => {
+      if (active) setLocalAccounts([])
+    })
+    return () => { active = false }
+  }, [legacyAlias])
+  const accountRef = savedAccount ?? resolveFbReadingWidgetAccount(widget.config, localAccounts)
   const account = accountRef?.alias ?? (typeof widget.config.account === 'string' ? widget.config.account : '')
   const range = (typeof widget.config.range === 'string' ? widget.config.range : 'last7') as
     | 'today'

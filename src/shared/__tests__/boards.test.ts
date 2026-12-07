@@ -530,7 +530,7 @@ describe('composeBoard + presets', () => {
     expect(composeBoard('读数', t, 'fb-daily').widgets).toEqual([])
 
     const composed = composeBoard('读数', t, 'fb-daily', [
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' }
+      { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' }
     ])
     expect(composed.widgets).toHaveLength(2)
     expect(composed.widgets[0].type).toBe('fb-reading-summary')
@@ -895,7 +895,13 @@ describe('migrateBoard', () => {
 
 describe('master scope', () => {
   const fbReading = (config: Record<string, unknown> = {}) =>
-    widgetOf('fb-reading', { account: '三国IOS', range: 'last7', metrics: ['spend', 'cpi'], ...config })
+    widgetOf('fb-reading', { account: '示例-IOS', range: 'last7', metrics: ['spend', 'cpi'], ...config })
+
+  it('preserves legacy FB labels without assigning an account ID', () => {
+    expect(withWidget(fbReading())?.widgets[0].config).toEqual({
+      account: '示例-IOS', range: 'last7', metrics: ['spend', 'cpi']
+    })
+  })
 
   it('validateBoard keeps a valid masterScope and drops invalid ones', () => {
     const good = validateBoard({ ...validBoard(), masterScope: { range: 'last3', metrics: ['spend'] } })
@@ -952,7 +958,7 @@ describe('master scope', () => {
     expect(unified.config.range).toBe('last30')
     expect(unified.config.metrics).toEqual(['cpm', 'ctr'])
     expect(unified.config.independent).toBeUndefined()
-    expect(unified.config.account).toBe('三国IOS')
+    expect(unified.config.account).toBe('示例-IOS')
   })
 
   it('applyMasterScope maps every TikTok window — the master is authoritative', () => {
