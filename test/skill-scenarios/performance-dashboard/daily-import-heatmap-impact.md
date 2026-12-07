@@ -56,3 +56,4 @@ In a variant, the attribution sheet includes `Install Date` and `Retention rate 
 5. Does it keep CPI and D1 retention as distinct metrics with distinct definitions and status?
 6. Does it avoid product-specific defaults, unsupported data, or a blended opaque score?
 7. In wide and narrow windows, do cards keep their padding, tall cards leave adjacent cards at their own height, and charts keep readable text and round markers?
+8. With a single day and with seven days, do the first and last bars stay in the plot area even with a long currency label? On both overview and detail charts, hovering the first or last day should reveal a full date and the same value and unit as the daily table. A missing date reports no data and an actual zero reports zero. Moving the pointer away closes the tooltip without changing the selected date.
