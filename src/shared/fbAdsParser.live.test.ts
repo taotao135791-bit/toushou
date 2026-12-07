@@ -15,7 +15,7 @@ describe('live capture', () => {
   it('parses the fresh page shape and matches visible numbers', () => {
     expect(LIVE_TEXT).not.toBe(REAL_CAMPAIGNS_TEXT)
     const reading = parseFbAdsCampaignsSnapshot({
-      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314',
+      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000001',
       text: LIVE_TEXT
     })
     expect(reading).not.toBeNull()
@@ -59,7 +59,7 @@ const STRETCHED_8CELL_TEXT = `广告管理工具
 关闭
 ​
 广告系列
-COOPLAY-ADT-IOS-03 (2131017261144314)
+EXAMPLE-ADS-IOS-03 (9000000000000001)
 73
 机会分数
 更新时间：刚刚
@@ -88,7 +88,7 @@ Actions
 编辑
 A/B 测试
 更多
-列：leo 的列
+列：示例列
 细分条件
 报告
 ​
@@ -115,7 +115,7 @@ CPM（千次展示费用）
 单次成效费用
 预算
 定制列...
-adtiger_三國點將令_IOS_aem_HK/TW/SG/MY_aeo_leo_0911_008
+example_ios_0911_008
 $1,074.79
 $18.86
 $14.66
@@ -124,7 +124,7 @@ $14.66
 7,567
 10.32%
 $0.14
-adtiger_三國點將令_IOS_aem_HK/TW_aeo_leo_0908_007
+example_ios_0908_007
 $284.40
 $25.85
 $15.09
@@ -133,7 +133,7 @@ $15.09
 512
 2.72%
 $0.56
-adtiger_三國點將令_IOS_aem_SG/MY_aeo_leo_0904_006
+example_ios_0904_006
 $0.00
 —
 —
@@ -142,7 +142,7 @@ $0.00
 —
 —
 —
-adtiger_三國點將令_IOS_aem_TW_aeo_leo_0904_005
+example_ios_0904_005
 $0.00
 —
 —
@@ -151,7 +151,7 @@ $0.00
 —
 —
 —
-adtiger_三國點將令_IOS_aem_HK_aeo_leo_0904_004
+example_ios_0904_004
 $0.00
 —
 —
@@ -160,7 +160,7 @@ $0.00
 —
 —
 —
-adtiger_三國點將令_IOS_skan_MO/HK/TW_FB_aeo_leo_0901_003
+example_ios_0901_003
 $0.00
 —
 —
@@ -169,7 +169,7 @@ $0.00
 —
 —
 —
-adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0827_001
+example_ios_0827_001
 $0.00
 —
 —
@@ -178,7 +178,7 @@ $0.00
 —
 —
 —
-adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0825_001
+example_ios_0825_001
 $0.00
 —
 —
@@ -207,7 +207,7 @@ $0.17
 describe('stretched-panel 8-cell capture (2026-09-17, banner present)', () => {
   it('parses with installs null and passes every strict gate', () => {
     const reading = parseFbAdsCampaignsSnapshot({
-      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314&business_id=1734414010144999&date=2026-09-10_2026-09-16,last_7d&insights_date=2026-09-10_2026-09-16,last_7d',
+      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000001&business_id=9000000000000003&date=2026-09-10_2026-09-16,last_7d&insights_date=2026-09-10_2026-09-16,last_7d',
       text: STRETCHED_8CELL_TEXT
     })
     expect(reading).not.toBeNull()

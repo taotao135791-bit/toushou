@@ -28,7 +28,6 @@ import { validateWidgetDateScope } from './boardWindows'
 import {
   FB_READING_SUMMARY_ACCOUNT_LIMIT,
   FB_READING_SUMMARY_METRICS,
-  FB_READING_ACCOUNT_TARGETS,
   isValidFbReadingAct,
   isValidFbReadingBusinessId,
   type FbReadingAccountRef
@@ -1081,7 +1080,6 @@ function validateWidgetConfig(
     }
     case 'fb-reading': {
       // Reading-module config: account reference + date window + metric set.
-      // Legacy alias-only configs are upgraded via the builtin account table.
       const range = raw.range
       if (range !== 'today' && range !== 'yesterday' && range !== 'last3' && range !== 'last7' && range !== 'last30') return null
       const allowed = ['spend', 'cpi', 'cpm', 'cpa', 'ctr', 'balance']
@@ -1093,28 +1091,16 @@ function validateWidgetConfig(
       }
       const alias = typeof raw.account === 'string' ? raw.account.trim() : ''
       if (alias.length > BOARD_LIMITS.maxWidgetTitleLength) return null
-      // A new module is explicitly unbound. Never select an unrelated saved
-      // client merely to make the placeholder pass validation.
-      if (!alias) {
-        if ((raw.act != null && raw.act !== '') || (raw.businessId != null && raw.businessId !== '')) return null
-        return { account: '', range, metrics, ...(raw.independent === true ? { independent: true } : {}) }
+      const config: Record<string, unknown> = { account: alias, range, metrics }
+      if (raw.independent === true) config.independent = true
+      if (alias && isValidFbReadingAct(raw.act) && isValidFbReadingBusinessId(raw.businessId ?? null)) {
+        return { ...config, act: raw.act, businessId: raw.businessId ?? null }
       }
-      if (isValidFbReadingAct(raw.act) && isValidFbReadingBusinessId(raw.businessId ?? null)) {
-        const config: Record<string, unknown> = {
-          account: alias, act: raw.act, businessId: raw.businessId ?? null, range, metrics
-        }
-        if (raw.independent === true) config.independent = true
-        return config
-      }
-      const builtin = FB_READING_ACCOUNT_TARGETS[alias]
-      if (builtin) {
-        const config: Record<string, unknown> = {
-          account: alias, act: builtin.act, businessId: builtin.businessId, range, metrics
-        }
-        if (raw.independent === true) config.independent = true
-        return config
-      }
-      return null
+      // Keep alias-only legacy cards as unbound so strict loading preserves the whole board.
+      if ((raw.act != null && raw.act !== '') || (raw.businessId != null && raw.businessId !== '')) return null
+      if (raw.act !== undefined) config.act = raw.act
+      if (raw.businessId !== undefined) config.businessId = raw.businessId
+      return config
     }
     case 'fb-reading-summary': {
       const range = raw.range

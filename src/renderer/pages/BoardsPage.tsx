@@ -41,7 +41,7 @@ import {
 } from 'lucide-react'
 import { BoardDataset, BoardDesignSpec, BoardMasterScope, BoardStyle, BoardWidget, BoardWidgetStyle, KanbanBoard, WidgetType } from '@shared/types'
 import BoardsIcon from '../components/BoardsIcon'
-import { FB_READING_SUMMARY_ACCOUNT_LIMIT, FB_READING_SUMMARY_METRICS } from '@shared/fbReading'
+import { FB_READING_SUMMARY_ACCOUNT_LIMIT, FB_READING_SUMMARY_METRICS, resolveFbReadingWidgetAccount } from '@shared/fbReading'
 import { formatReadingWindow } from '@shared/todayReading'
 import { fbReadingMetricLabel } from './boards/metricLabel'
 import type { FbReadingAccountEntry } from '@shared/fbReading'
@@ -69,18 +69,6 @@ import { DatasetImportError } from '@shared/datasets'
 import { useT, I18nKey } from '../i18n'
 import { useAppStore } from '../store'
 import { ConfirmDialog, type ConfirmDialogRequest } from '../components/ConfirmDialog'
-import { createSessionForCurrentProject } from '../lib/session'
-import { beginNavigationIntent } from '../lib/navigationIntent'
-import { deliverBoardReading } from '../lib/readingAnalysis'
-import {
-  BOARD_READING_ACCOUNTS,
-  BOARD_READING_METRIC_LABELS,
-  BOARD_READING_RANGE_LABELS,
-  buildBoardReadingPrompt,
-  type BoardReadingAccount,
-  type BoardReadingMetric,
-  type BoardReadingRange
-} from '../lib/boardReading'
 import { WidgetBody } from './boards/WidgetBody'
 import { managedReadingStatus } from './boards/readingStatus'
 import { widgetCardStyle } from './boards/widgetCardStyle'
@@ -136,7 +124,7 @@ export function boardScopeNeedsRefresh(previous: KanbanBoard, next: KanbanBoard,
     const bindings = boardWidgetDatasetBindings(widget)
     const hasSource = widget.type === 'tt-reading' ||
       (widget.type === 'meta-reading' && typeof widget.config.accountId === 'string' && widget.config.accountId !== '') ||
-      (widget.type === 'fb-reading' && !!widget.config.account) ||
+      (widget.type === 'fb-reading' && !!resolveFbReadingWidgetAccount(widget.config)) ||
       (widget.type === 'fb-reading-summary' && Array.isArray(widget.config.accounts) && widget.config.accounts.length > 0) ||
       widget.type === 'fb-report-reading' || bindings.some(binding => {
         if (binding.datasetId.startsWith('meta-reading:')) {
@@ -309,12 +297,6 @@ export default function BoardsPage() {
   const [createMenuOpen, setCreateMenuOpen] = useState(false)
   const [composeOpen, setComposeOpen] = useState(false)
   const [composeText, setComposeText] = useState('')
-  const [readingOpen, setReadingOpen] = useState(false)
-  const [readingAccount, setReadingAccount] = useState<BoardReadingAccount>(BOARD_READING_ACCOUNTS[0])
-  const [readingRange, setReadingRange] = useState<BoardReadingRange>('last7')
-  const [readingMetrics, setReadingMetrics] = useState<BoardReadingMetric[]>(['spend', 'cpi'])
-  const [readingSubmitting, setReadingSubmitting] = useState(false)
-  const [readingError, setReadingError] = useState<I18nKey | null>(null)
   const [boardMenuOpen, setBoardMenuOpen] = useState(false)
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
   const undoableDelete = useUndoableDelete()
@@ -1497,47 +1479,6 @@ export default function BoardsPage() {
       )
     )
     navigate('/')
-  }
-
-  /**
-   * One-click reading (Phase A): create the NEW session here so the launch can
-   * be tracked by id, then hand the prompt to the existing composer
-   * prefill + autosend path. The button's phase is projected from the same
-   * messages/busy slices the chat uses — never from a timer.
-   */
-  const submitBoardReading = async () => {
-    if (readingSubmitting) return
-    const prompt = buildBoardReadingPrompt(readingAccount, readingRange, readingMetrics)
-    if (!prompt) {
-      setReadingError('boards.reading.needMetric')
-      return
-    }
-    const intent = beginNavigationIntent()
-    setReadingSubmitting(true)
-    setReadingError(null)
-    try {
-      const sessionId = await createSessionForCurrentProject(undefined, intent)
-      if (!sessionId) {
-        setReadingError('boards.reading.createFailed')
-        setReadingSubmitting(false)
-        return
-      }
-      const delivery = deliverBoardReading(sessionId, prompt, intent)
-      if (delivery === 'failed') { setReadingError('boards.reading.createFailed'); setReadingSubmitting(false); return }
-      setReadingOpen(false)
-      setReadingSubmitting(false)
-      if (delivery === 'foreground') navigate('/')
-    } catch (err) {
-      console.error('Board reading session creation failed:', err)
-      setReadingError('boards.reading.createFailed')
-      setReadingSubmitting(false)
-    }
-  }
-
-  const toggleReadingMetric = (metric: BoardReadingMetric) => {
-    setReadingMetrics((prev) =>
-      prev.includes(metric) ? prev.filter((m) => m !== metric) : [...prev, metric]
-    )
   }
 
   // ---------------------------------------------------------------- datasets
@@ -3103,104 +3044,6 @@ const menuItemClass =
         </div>
       )}
 
-      {readingOpen && (
-        <div
-          className="dialog-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => {
-            if (!readingSubmitting) setReadingOpen(false)
-          }}
-        >
-          <div
-            className="fade-in w-full max-w-[400px] rounded-2xl border border-line bg-ink-900 p-5 shadow-pop"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[14px] font-semibold text-cream">{t('boards.reading.title')}</span>
-              <button
-                onClick={() => {
-                  if (!readingSubmitting) setReadingOpen(false)
-                }}
-                title={t('boards.cancel')}
-                className="rounded-md p-1 text-cream-faint transition hover:bg-overlay hover:text-cream"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <label className="mt-4 block">
-              <span className="mb-1 block text-[11px] text-cream-faint">{t('boards.reading.account')}</span>
-              <select
-                value={readingAccount}
-                onChange={(e) => setReadingAccount(e.target.value as BoardReadingAccount)}
-                className="w-full rounded-lg border border-line bg-ink-850 px-2.5 py-1.5 text-[12.5px] text-cream outline-none transition focus:border-accent/50"
-              >
-                {BOARD_READING_ACCOUNTS.map((account) => (
-                  <option key={account} value={account}>
-                    {account}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="mt-3">
-              <span className="mb-1 block text-[11px] text-cream-faint">{t('boards.reading.range')}</span>
-              <div className="flex flex-wrap gap-1.5">
-                {(Object.keys(BOARD_READING_RANGE_LABELS) as BoardReadingRange[]).map((range) => (
-                  <button
-                    key={range}
-                    onClick={() => setReadingRange(range)}
-                    className={
-                      readingRange === range
-                        ? 'rounded-full border border-accent/60 bg-accent-soft px-3 py-1 text-[12px] text-accent'
-                        : 'rounded-full border border-line px-3 py-1 text-[12px] text-cream-dim transition hover:border-accent/50 hover:text-cream'
-                    }
-                  >
-                    {BOARD_READING_RANGE_LABELS[range]}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="mt-3">
-              <span className="mb-1 block text-[11px] text-cream-faint">{t('boards.reading.metrics')}</span>
-              <div className="flex flex-wrap gap-1.5">
-                {(Object.keys(BOARD_READING_METRIC_LABELS) as BoardReadingMetric[]).map((metric) => (
-                  <button
-                    key={metric}
-                    onClick={() => toggleReadingMetric(metric)}
-                    className={
-                      readingMetrics.includes(metric)
-                        ? 'rounded-full border border-accent/60 bg-accent-soft px-3 py-1 text-[12px] text-accent'
-                        : 'rounded-full border border-line px-3 py-1 text-[12px] text-cream-dim transition hover:border-accent/50 hover:text-cream'
-                    }
-                  >
-                    {BOARD_READING_METRIC_LABELS[metric]}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {readingError && (
-              <p className="mt-3 text-[11.5px] leading-5 text-red-500">{t(readingError)}</p>
-            )}
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                onClick={() => {
-                  if (!readingSubmitting) setReadingOpen(false)
-                }}
-                disabled={readingSubmitting}
-                className="rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim transition hover:border-ink-600 hover:text-cream disabled:opacity-40"
-              >
-                {t('boards.cancel')}
-              </button>
-              <button
-                onClick={() => void submitBoardReading()}
-                disabled={readingSubmitting || readingMetrics.length === 0}
-                className="flex items-center gap-1 rounded-lg bg-cream px-3 py-1.5 text-[12px] font-medium text-ink-950 transition hover:opacity-90 disabled:opacity-40"
-              >
-                <Activity size={11} className={readingSubmitting ? 'animate-pulse' : undefined} />
-                {readingSubmitting ? t('boards.reading.submitting') : t('boards.reading.submit')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {pendingConfirm && <ConfirmDialog request={pendingConfirm} onClose={() => setPendingConfirm(null)} />}
     </div>
   )

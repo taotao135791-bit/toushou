@@ -12,7 +12,7 @@ import { REAL_CAMPAIGNS_TEXT, REAL_URL } from '../../shared/fbAdsParser.test'
 import { appendFbReading, listFbReadings, normalizeFbReadings, toFbReadingEntry } from '../fbReadings'
 
 const LAST_ROW = [
-  'adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0825_001',
+  'example_ios_0825_001',
   '$933.76',
   '$15.31',
   '$17.88',
@@ -55,7 +55,7 @@ describe('toFbReadingEntry', () => {
   it('accepts a fully verified reading and shapes it for history', () => {
     const entry = toFbReadingEntry(verifiedReading(), '2026-09-14T06:00:00.000Z')
     expect(entry).not.toBeNull()
-    expect(entry?.accountId).toBe('2131017261144314')
+    expect(entry?.accountId).toBe('9000000000000001')
     expect(entry?.totalSpend).toBe(3146.47)
     expect(entry?.rows).toHaveLength(8)
     expect(entry?.rows[1].spend).toBe(529.08)
@@ -72,7 +72,7 @@ describe('normalizeFbReadings', () => {
     const make = (id: string, at: string) => ({
       id,
       capturedAt: at,
-      accountId: '2131017261144314',
+      accountId: '9000000000000001',
       accountName: null,
       dateRangeLabel: '今天：2026年9月14日',
       campaignCount: 8,
@@ -116,7 +116,7 @@ describe('appendFbReading / listFbReadings', () => {
     const listed = listFbReadings(undefined, file)
     expect(listed).toHaveLength(2)
     expect(listed[0].id).not.toBe(listed[1].id)
-    expect(listFbReadings('2131017261144314', file)).toHaveLength(2)
+    expect(listFbReadings('9000000000000001', file)).toHaveLength(2)
     expect(listFbReadings('999999999999', file)).toHaveLength(0)
     expect(JSON.parse(readFileSync(file, 'utf-8'))).toBeInstanceOf(Array)
   })

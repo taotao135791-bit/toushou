@@ -13,9 +13,9 @@ vi.mock('../fbReadingAccounts', () => ({
   listFbReadingAccounts: () => [
     {
       id: 'a1',
-      alias: '三国IOS',
-      act: '2131017261144314',
-      businessId: '1734414010144999',
+      alias: '示例IOS',
+      act: '9000000000000001',
+      businessId: '9000000000000003',
       createdAt: 1
     }
   ]
@@ -90,7 +90,7 @@ describe('board refresh admission and failures', () => {
 
   it('joins repeated clicks and refuses a different refresh while the panel is in use', async () => {
     const execute = prepare()
-    const ref = { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' }
+    const ref = { alias: '示例IOS', act: '9000000000000001', businessId: '9000000000000003' }
     const first = refreshBoardFbReading(ref, 'last3')
     expect(refreshBoardFbReading(ref, 'last3')).toBe(first)
     expect(await refreshBoardFbReading(ref, 'last7')).toEqual({ ok: false, error: 'browser-busy' })
@@ -130,7 +130,7 @@ describe('board refresh admission and failures', () => {
     const execute = prepare()
     vi.mocked(loadBrowserPanelUrl).mockRejectedValueOnce(new Error('ERR_NETWORK_CHANGED (-21) loading private URL'))
     const result = refreshBoardFbReading(
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' },
+      { alias: '示例IOS', act: '9000000000000001', businessId: '9000000000000003' },
       'last3'
     )
     await vi.advanceTimersByTimeAsync(300)
@@ -157,7 +157,7 @@ describe('board refresh admission and failures', () => {
       executeJavaScript: execute
     } } as unknown as NonNullable<ReturnType<typeof getActiveBrowserPanel>>)
     const result = refreshBoardFbReading(
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' },
+      { alias: '示例IOS', act: '9000000000000001', businessId: '9000000000000003' },
       'last3'
     )
     await vi.advanceTimersByTimeAsync(35_000)
@@ -186,7 +186,7 @@ describe('board refresh admission and failures', () => {
       executeJavaScript: execute
     } } as unknown as NonNullable<ReturnType<typeof getActiveBrowserPanel>>)
     const result = refreshBoardFbReading(
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' },
+      { alias: '示例IOS', act: '9000000000000001', businessId: '9000000000000003' },
       'last3'
     )
     await vi.advanceTimersByTimeAsync(70_000)
@@ -276,9 +276,9 @@ describe('parseBrowserUseRequest', () => {
 
   it('accepts history with a bounded account id and limit', () => {
     expect(parseBrowserUseRequest({ action: 'history' })).toEqual({ action: 'history', accountId: undefined, limit: 10 })
-    expect(parseBrowserUseRequest({ action: 'history', accountId: '2131017261144314', limit: 20 })).toEqual({
+    expect(parseBrowserUseRequest({ action: 'history', accountId: '9000000000000001', limit: 20 })).toEqual({
       action: 'history',
-      accountId: '2131017261144314',
+      accountId: '9000000000000001',
       limit: 20
     })
     expect(parseBrowserUseRequest({ action: 'history', accountId: 'abc', limit: 999 })).toEqual({
@@ -366,7 +366,7 @@ describe('FB_ADS_TABLE_SNAPSHOT_SCRIPT', () => {
   }
 
   it('rebuilds one table when frozen campaign names have no innerText', () => {
-    const names = REAL_CAMPAIGNS_TEXT.split('\n').filter((line) => line.startsWith('adtiger_'))
+    const names = REAL_CAMPAIGNS_TEXT.split('\n').filter((line) => line.startsWith('example_'))
     const namelessPage = names.reduce((text, name) => text.replace(name + '\n', ''), REAL_CAMPAIGNS_TEXT)
     const headerCells = ['关/开', '广告系列', '已花费金额', '单次应用安装费用', 'CPM（千次展示费用）', '成效', '点击量（全部）', '点击率（全部）', '单次点击费用（全部）', '应用安装量', '移动应用安装量', '投放', '操作', '归因设置', '单次成效费用', '预算', '定制列...']
     const rows = [

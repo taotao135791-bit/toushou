@@ -188,6 +188,35 @@ describe('saveBoard', () => {
     expect(listBoards()).toHaveLength(1)
   })
 
+  it('preserves alias-only FB cards and MCP cards when loading and saving the same board', () => {
+    const oldBoard = makeBoard('mixed')
+    const widgets = [
+      createWidget('fb-reading', 'Legacy FB', { x: 0, y: 0 }, {
+        account: '示例旧账户', range: 'last7', metrics: ['spend']
+      }),
+      createWidget('fb-reading', 'Bound FB', { x: 6, y: 0 }, {
+        account: '示例另一个账户', act: '73000001', businessId: null, range: 'last7', metrics: ['spend']
+      }),
+      createWidget('tt-reading', 'TikTok', { x: 0, y: 5 }, {
+        advertiserIds: '73000002', range: '7'
+      }),
+      createWidget('meta-reading', 'Meta', { x: 0, y: 10 }, {
+        accountId: 'act_73000003', range: 'last7'
+      })
+    ]
+    oldBoard.widgets = widgets
+    const otherBoard = makeBoard('other')
+    writeFileSync(file, JSON.stringify([oldBoard, otherBoard]))
+
+    const [loadedBoard] = listBoards()
+    expect(loadedBoard.widgets).toEqual(widgets)
+    expect(saveBoard({ ...loadedBoard, name: 'Renamed' })).toEqual({ ok: true })
+    expect(listBoards()).toEqual([
+      { ...oldBoard, name: 'Renamed', updatedAt: expect.any(Number) },
+      otherBoard
+    ])
+  })
+
   it('copies valid legacy bytes privately and never syncs new changes back', () => {
     const original = `  ${JSON.stringify([makeBoard('old')])}\n`
     writeFileSync(file, original)

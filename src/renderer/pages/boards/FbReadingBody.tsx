@@ -271,10 +271,12 @@ export function FbReadingBody({ widget }: { widget: BoardWidget }) {
           </button>
         </div>
       </div>
-      {failure && (
+      {(!accountRef || failure) && (
         <ReadingErrorNotice
-          notice={inChatNotice(fbReadingNotice(failure, t))}
-          detail={failure}
+          notice={failure && accountRef
+            ? inChatNotice(fbReadingNotice(failure, t))
+            : { message: t('boards.reading.accounts.noneSelected'), step: 'pick-account' }}
+          detail={failure ?? undefined}
           onAction={(step) => runStep(step, () => void refresh())}
           busy={busy || balanceBusy}
         />
@@ -297,9 +299,11 @@ export function FbReadingBody({ widget }: { widget: BoardWidget }) {
               </div>
             </div>
           )}
-          <div className="flex flex-1 items-center justify-center px-2 text-center text-[11px] leading-5 text-cream-faint">
-            {t(accountRef ? 'boards.reading.noData' : 'boards.reading.summary.noAccounts')}
-          </div>
+          {accountRef && (
+            <div className="flex flex-1 items-center justify-center px-2 text-center text-[11px] leading-5 text-cream-faint">
+              {t('boards.reading.noData')}
+            </div>
+          )}
         </>
       ) : (
         <>

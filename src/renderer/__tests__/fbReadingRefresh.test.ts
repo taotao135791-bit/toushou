@@ -3,8 +3,8 @@ import { boardReadingRangeDates } from '@shared/fbReading'
 import type { FbReadingHistoryEntry } from '@shared/fbReading'
 import { readingBlockKind, refreshAccountWithRetry } from '../pages/boards/fbReadingRefresh'
 
-const ACT = '2131017261144314'
-const PARAMS = { alias: '三国IOS', act: ACT, businessId: '1734414010144999', range: 'today' as const }
+const ACT = '9000000000000001'
+const PARAMS = { alias: '示例IOS', act: ACT, businessId: '9000000000000003', range: 'today' as const }
 
 /** A verified-shaped entry whose visible label matches today's window. */
 function entryFor(act: string = ACT, dayOffset = 0): FbReadingHistoryEntry {
@@ -92,7 +92,7 @@ describe('refreshAccountWithRetry (bounded renderer retry)', () => {
   })
 
   it('refuses a verified-looking entry for another account or window', async () => {
-    const invoke = invokeOf([{ ok: true, entry: entryFor('27893958520273993') }])
+    const invoke = invokeOf([{ ok: true, entry: entryFor('90000000000000002') }])
     expect(await refreshAccountWithRetry(PARAMS, { isCurrent: () => true, invoke }))
       .toEqual({ kind: 'failed', error: 'date-mismatch' })
     const otherDay = invokeOf([{ ok: true, entry: entryFor(ACT, 1) }])

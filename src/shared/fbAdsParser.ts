@@ -10,8 +10,8 @@
  * closed: we extend the dictionary against the archived snapshot instead of
  * guessing a position. Never silently wrong numbers.
  *
- * Shape (verified against a real archived-format capture, 2026-09-11):
- *   账户行:   "COOPLAY-ADT-IOS-03 (2131017261144314)"
+ * Example shape:
+ *   账户行:   "EXAMPLE-ADS-IOS-03 (9000000000000001)"
  *   日期:     "过去 30 天：2026年8月12日 – 2026年9月10日" (also 今天/昨天)
  *   列头区:   从 "关/开" 起、到 "定制列..." 止（表头驱动取数）
  *   数据行:   camp 名一行 + 连续值行（按表头映射；右侧未渲染列虚拟化裁剪）
