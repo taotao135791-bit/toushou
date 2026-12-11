@@ -129,10 +129,11 @@ function attachmentKind(isDirectory: boolean, name: string): ComposerFileKind {
   return 'file'
 }
 
-/** The outgoing `@path` reference block: one token per line under the text. */
+/** Attachments travel as one `@path` reference per line after any text. */
 function appendAttachmentRefs(text: string, files: DroppedAttachment[]): string {
   if (files.length === 0) return text
-  return `${text}\n${files.map((f) => `@${f.path}`).join('\n')}`
+  const refs = files.map((file) => `@${file.path}`).join('\n')
+  return text ? `${text}\n${refs}` : refs
 }
 
 function toDraftFile(file: DroppedAttachment): ComposerDraftFile {
@@ -880,11 +881,13 @@ export default memo(function Composer({
     return true
   }
 
-  const outgoingText = () => text.trim() || (images.length ? t('composer.imageOnlyPrompt') : '')
+  const outgoing = appendAttachmentRefs(
+    text.trim() || (images.length ? t('composer.imageOnlyPrompt') : ''),
+    pendingFiles
+  )
   const handleSend = () => {
-    const trimmed = outgoingText()
-    if (!trimmed || disabled || activeReaders.current.size) return
-    if (trimmed === '/compact' && onCompact && !images.length && !pendingFiles.length) {
+    if (!outgoing || disabled || activeReaders.current.size) return
+    if (outgoing === '/compact' && onCompact && !images.length) {
       if (compactUnavailable) return
       commitDraft('')
       setCaret(0)
@@ -893,10 +896,6 @@ export default memo(function Composer({
     }
     const sessionIdAtSend = currentSessionId
     const imgs = stagedImages()
-    // Attachment chips ride along as one @path token per line; they are
-    // cleared on send and restored only if delivery fails (see below).
-    const staged = pendingFiles
-    const outgoing = appendAttachmentRefs(trimmed, staged)
     if (busy) {
       // Mid-turn: park the message; the store drains the queue on idle.
       if (!currentSessionId) return
@@ -909,6 +908,7 @@ export default memo(function Composer({
       // The send is async: clear optimistically, but roll the draft back when
       // delivery failed (dead session, invalid grant) so it is never lost.
       const stagedImagesSnapshot = images
+      const stagedFilesSnapshot = pendingFiles
       let target = sessionIdAtSend ?? NEW_CHAT_DRAFT_KEY
       clearComposerDraft(target)
       let clearedVersion = useAppStore.getState().getComposerDraftVersion(target)
@@ -920,12 +920,12 @@ export default memo(function Composer({
         setComposerDraft(target, {
           text,
           images: toPromptImages(stagedImagesSnapshot),
-          files: toDraftFiles(staged)
+          files: toDraftFiles(stagedFilesSnapshot)
         })
         if ((store.currentSessionId ?? NEW_CHAT_DRAFT_KEY) !== target) return
         setText(text)
         setImages(stagedImagesSnapshot)
-        setPendingFiles(staged)
+        setPendingFiles(stagedFilesSnapshot)
         setCaret(text.length)
       }
       if (!sessionIdAtSend || useAppStore.getState().currentSessionId === sessionIdAtSend) {
@@ -994,12 +994,10 @@ export default memo(function Composer({
   // Queue so the user never has to discover the queued-chip Zap action first.
   const handleSteerCurrent = () => {
     const sessionId = currentSessionId
-    const trimmed = outgoingText()
-    if (!sessionId || !trimmed || disabled || activeReaders.current.size || !busy) return
+    if (!sessionId || !outgoing || disabled || activeReaders.current.size || !busy) return
     const staged = images
     const stagedFiles = pendingFiles
     const imgs = stagedImages()
-    const outgoing = appendAttachmentRefs(trimmed, stagedFiles)
     const store = useAppStore.getState()
     store.clearComposerDraft(sessionId)
     const clearedVersion = store.getComposerDraftVersion(sessionId)
@@ -1114,7 +1112,7 @@ export default memo(function Composer({
     autosize(textareaRef.current)
   }
 
-  const canSend = !disabled && !readingImages && Boolean(text.trim() || images.length)
+  const canSend = !disabled && !readingImages && Boolean(outgoing)
   const destination = currentWorkspace && currentWorkspace.source !== 'default'
     ? t('composer.destinationProject', {
         name: projects.find(project => project.path === currentWorkspace.realPath)?.name
