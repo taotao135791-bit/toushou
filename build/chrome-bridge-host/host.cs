@@ -91,11 +91,12 @@ internal static class Program
         catch { return null; }
     }
 
-    private static string HmacHex(string token, string nonce)
+    private static string HmacHex(string token, string role, string hostNonce, string appNonce, string process)
     {
         using (var hmac = new System.Security.Cryptography.HMACSHA256(Encoding.UTF8.GetBytes(token)))
         {
-            var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(nonce));
+            var payload = string.Join("\n", new[] { "toushou.chrome-bridge.v2", role, hostNonce, appNonce, process });
+            var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(payload));
             var builder = new StringBuilder(hash.Length * 2);
             foreach (var value in hash) builder.Append(value.ToString("x2"));
             return builder.ToString();
@@ -222,23 +223,24 @@ internal static class Program
                 var token = ReadToken();
                 if (token == null) { pipe.Dispose(); Thread.Sleep(1500); continue; }
                 var nonce = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
-                var processName = ParentProcessName();
+                var processName = (ParentProcessName() ?? "").ToLowerInvariant();
+                if (!Regex.IsMatch(processName, "^[a-z0-9 -]{0,64}$")) processName = "";
                 var processField = string.IsNullOrEmpty(processName) ? "" : ",\"process\":\"" + processName + "\"";
                 var challenge = Framed("{\"id\":0,\"method\":\"auth_challenge\",\"params\":{\"nonce\":\"" + nonce + "\"" + processField + "}}");
                 WriteAsync(pipe, challenge, 0, challenge.Length).GetAwaiter().GetResult();
                 string response;
                 if (!ReadFrameWithTimeout(pipe, 3000, out response)) { pipe.Dispose(); Thread.Sleep(1500); continue; }
                 var mac = ExtractMac(response);
-                if (mac == null || !string.Equals(mac, HmacHex(token, nonce), StringComparison.OrdinalIgnoreCase))
+                var appNonce = ExtractNonce(response);
+                if (mac == null || appNonce == null || !Regex.IsMatch(appNonce, "^[0-9a-f]{64}$") ||
+                    !string.Equals(mac, HmacHex(token, "app", nonce, appNonce, processName), StringComparison.OrdinalIgnoreCase))
                 {
                     pipe.Dispose();
                     Thread.Sleep(1500);
                     continue;
                 }
                 // 双向认证：应用也发一个 nonce，主机用令牌回 HMAC，证明自己也能读到令牌文件。
-                var appNonce = ExtractNonce(response);
-                if (appNonce == null) { pipe.Dispose(); Thread.Sleep(1500); continue; }
-                var confirm = Framed("{\"id\":0,\"method\":\"auth_confirm\",\"params\":{\"mac\":\"" + HmacHex(token, appNonce) + "\"}}");
+                var confirm = Framed("{\"id\":0,\"method\":\"auth_confirm\",\"params\":{\"mac\":\"" + HmacHex(token, "host", nonce, appNonce, processName) + "\"}}");
                 WriteAsync(pipe, confirm, 0, confirm.Length).GetAwaiter().GetResult();
                 _pipe = pipe;
                 byte[][] pending;

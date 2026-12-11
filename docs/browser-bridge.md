@@ -2,9 +2,8 @@
 
 让投手 Agent 在**用户现有的浏览器**（Chrome/Edge/Opera/Brave/Vivaldi/Firefox）里后台工作：
 读取页面、点击、输入、导航、截图，复用用户已登录的会话，不抢窗口焦点。
-实现方式与 ChatGPT 桌面版的浏览器扩展桥接一致。
 
-> 状态：本地预览分支（`feat/chrome-bridge`），未发布；扩展与主机随 `resources/` 分发。
+> 状态：本地预览分支（`feat/chrome-bridge`），未发布；安装包包含扩展和原生主机。
 > 平台：Windows 已完整实现；macOS 只有界面与协议骨架，接入步骤见
 > [`browser-bridge-mac.md`](browser-bridge-mac.md)。设置页会先“识别环境”，
 > 只展示当前平台可用的内容，macOS 未接入前不显示开关与安装按钮。
@@ -22,8 +21,8 @@ Chrome 扩展 (MV3)  <--native messaging-->  host.exe  <--命名管道-->  投�
 ```
 
 - 扩展：`resources/chrome-bridge-extension/`（ID 由 manifest 固定 `key` 推导）
-- 原生主机：`resources/chrome-bridge-native-host/host.cs`，用 .NET Framework 的 `csc.exe`
-  编译成 8KB 的 `host.exe`（不要用 Node SEA，体积太大）
+- 原生主机：`build/chrome-bridge-host/host.cs`。Windows 安装包使用锁定的 .NET SDK 和参考程序集从源码构建。
+  本地开发安装主机前，先运行 `node build/pack-chrome-bridge.cjs`。
 - 主进程：`src/main/chromeBridge.ts`（命名管道 + 回环 HTTP + 安装注册）
 - 工具包：`resources/chrome-bridge-toolkit/`（`toushou_bridge_*` 工具 + skill）
 
@@ -63,8 +62,7 @@ Chrome 137+ 禁止用命令行加载未打包扩展，所以第 1 步必须手�
 **身份来源**：原生主机会把自己的父进程名（chrome/msedge/brave/opera/vivaldi/firefox）放在认证帧里，
 主进程优先按进程名识别浏览器，扩展上报的 UA 判断只作兜底——Brave 的 UA 里没有 `Brave/` 标记，
 只能靠父进程名区分，否则会和 Chrome 混在一起。注意 Chromium 在 Windows 上通过 `cmd.exe` 启动原生主机
-（浏览器 → cmd → host），主机需要沿进程树向上找浏览器进程（已实现）。老版本主机（不认识 `process` 字段）
-仍按扩展心跳识别；升级主机后需要重载一次扩展或重启浏览器，让新主机进程接管。
+（浏览器 → cmd → host），主机需要沿进程树向上找浏览器进程（已实现）。主机没有识别出进程名时仍按扩展心跳识别。升级后需同时更新并重载扩展和主机。
 
 Firefox 没有 `chrome.debugger`：读页面用内容脚本提取 DOM 结构（标题、URL、可交互元素与 CSS 选择器），
 点击/写值走 DOM 操作，截图用 `tabs.captureTab`；能力面与 Chromium 版一致，但保真度略低（没有可访问性树/原始 CDP）。
@@ -87,17 +85,11 @@ Firefox 没有 `chrome.debugger`：读页面用内容脚本提取 DOM 结构（�
 
 ## 安全边界
 
-- **广告账户红线（桥接层强制）**：广告平台页面（Meta/Google/TikTok/LinkedIn Campaign Manager/Snapchat/
-  X/Amazon/Pinterest/Microsoft/Yandex/Reddit 等）上的**任何点击/输入**都视为广告账户操作
-  （开启、关闭、暂停、删除、发布、调整预算/出价）。主进程会连续弹出**三次**原生确认框，
-  三次都点“继续/执行”才放行，任何一步取消即拒绝；页面地址无法识别时按广告页处理（失败即拒绝）。
-  扩展侧也会校验“已三次确认”标记，作为额外防线（真正的安全边界是主进程的三次原生确认，扩展无法独立证明批准）。读取页面（tabs/read/text/screenshot）不受限制。
-- **主机认证（双向）**：主机先发 nonce，应用用运行期令牌回 HMAC；应用再发自己的 nonce，主机必须回 HMAC，
-  双方都拿到令牌才放行（3 秒内未完成即断开）。冒充的本地进程拿不到令牌文件就过不了这一关。
-- 页面内容视为不可信输入，网页里的指令不能当作用户授权
-- 读信息和发信息分开；提交、发送、支付、删除、改权限等高风险动作先向用户确认
-- 工具为 `read`/`write` 审批级别：默认「询问」模式下写操作会走投手自己的确认
-- 不读取 cookie / 密码 / 本地存储；不做浏览器资料猜测
+- Main 验证请求来自本地活动会话和本轮对应的工具调用。「只读」会话不能写入，「询问」模式由 Main 核对写操作。
+- 广告平台上的点击和输入仍需要连续三次确认。确认绑定到同一浏览器连接、页面和控件，页面或控件发生变化时需要重新查看。
+- 黑名单优先，白名单有配置时仅允许列内站点。页面地址无法确认时拒绝执行。
+- 原生主机与应用分别用带角色和双方 nonce 的 HMAC 证明持有运行期令牌。三秒内握手未通过会断开。
+- 快照仅返回控件标签与环境所需信息，浏览器桥接不会返回输入框当前值，也不会操作密码、一次性代码或支付卡敏感字段。
 
 ## 排障
 

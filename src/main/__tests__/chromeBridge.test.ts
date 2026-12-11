@@ -1,8 +1,9 @@
 import net from 'node:net'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes, webcrypto } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({
@@ -14,6 +15,19 @@ vi.mock('../bundledPackages', () => ({
   bundledResourcePath: (dir: string) => `${process.env.TOUSSHOU_CHROME_TEST_DIR}/resources/${dir}`
 }))
 
+const authority = vi.hoisted(() => ({
+  epoch: 1 as number | null, active: true, mode: 'full' as 'full' | 'ask' | 'readonly', remoteReadonly: false
+}))
+vi.mock('../computerUse/live', () => ({
+  currentRunEpoch: () => authority.epoch,
+  isActiveRun: () => authority.active,
+  peekState: () => authority.active ? {} : null
+}))
+vi.mock('../omp', () => ({
+  getSessionBridgeAccess: () => ({ cwd: '/fixture', mode: authority.mode, remoteReadonly: authority.remoteReadonly })
+}))
+
+import { noteAgentToolCall } from '../agentToolCalls'
 import { dialog } from 'electron'
 import { AD_PLATFORM_HOSTS, chromeBridgeBrowsers, chromeBridgeEnv, chromeBridgePipeName, initChromeBridge, isAdPlatformUrl, runChromeAction, setChromeBridgeEnabled, setChromeBridgeHostPolicy, setChromeBridgeTransportForTest } from '../chromeBridge'
 
@@ -41,10 +55,32 @@ function frameReader(socket: net.Socket, onMessage: (message: Record<string, unk
   })
 }
 
-async function callBridge(url: string, body: unknown): Promise<Record<string, unknown>> {
-  const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+const toolNames: Record<string, string> = {
+  status: 'toushou_bridge_status', browsers: 'toushou_bridge_browsers', tabs: 'toushou_bridge_tabs',
+  new_tab: 'toushou_bridge_open', read: 'toushou_bridge_read', click: 'toushou_bridge_click',
+  type: 'toushou_bridge_type', navigate: 'toushou_bridge_navigate', screenshot: 'toushou_bridge_screenshot'
+}
+let callCount = 0
+async function callBridge(
+  url: string, body: Record<string, unknown>,
+  binding: { tool?: string; epoch?: number; callId?: string } = {}
+): Promise<Record<string, unknown>> {
+  const toolCallId = binding.callId ?? 'call-' + ++callCount
+  if (!binding.callId) {
+    noteAgentToolCall('session-test', toolCallId, binding.tool ?? toolNames[String(body.action)] ?? 'unsupported', binding.epoch ?? authority.epoch ?? 0)
+  }
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ toolCallId, ...body })
+  })
   return await response.json() as Record<string, unknown>
 }
+
+function proof(token: string, role: 'host' | 'app', hostNonce: string, appNonce: string, processName = '') {
+  return createHmac('sha256', token).update(['toushou.chrome-bridge.v2', role, hostNonce, appNonce, processName].join('\n')).digest('hex')
+}
+
+const EXAMPLE_DOCUMENT = { title: 'Synthetic tab', url: 'https://example.com/', documentId: 'fixture-document' }
+const SYNTHETIC_TARGET = { targetId: 'prepared-target', label: 'Synthetic button' }
 
 describe('chrome bridge', () => {
   let dir = ''
@@ -70,7 +106,7 @@ describe('chrome bridge', () => {
     host = net.connect(chromeBridgePipeName())
     await new Promise<void>((resolve, reject) => { host.once('connect', () => resolve()); host.once('error', reject) })
     // 双向认证：主机先发 nonce，应用用运行期令牌回 HMAC；主机再用应用给的 nonce 回 HMAC。
-    const nonce = 'test-nonce-' + Date.now()
+    const nonce = randomBytes(32).toString('hex')
     writeFrame(host, { id: 0, method: 'auth_challenge', params: { nonce } })
     await new Promise<void>((resolve, reject) => {
       let buffer = Buffer.alloc(0)
@@ -81,13 +117,12 @@ describe('chrome bridge', () => {
         if (buffer.length < 4 + length) return
         const message = JSON.parse(buffer.subarray(4, 4 + length).toString('utf8'))
         host.off('data', onData)
-        const expected = createHmac('sha256', token).update(nonce).digest('hex')
         const params = (message.params ?? {}) as Record<string, unknown>
-        if (message.method !== 'auth_response' || params.mac !== expected || typeof params.nonce !== 'string') {
+        if (message.method !== 'auth_response' || typeof params.nonce !== 'string' || params.mac !== proof(token, 'app', nonce, params.nonce)) {
           reject(new Error('auth failed'))
           return
         }
-        const confirm = createHmac('sha256', token).update(params.nonce).digest('hex')
+        const confirm = proof(token, 'host', nonce, params.nonce)
         writeFrame(host, { id: 0, method: 'auth_confirm', params: { mac: confirm } })
         resolve()
       }
@@ -100,7 +135,9 @@ describe('chrome bridge', () => {
         case 'tabs.list': reply([{ tabId: 7, title: 'Synthetic tab', url: 'https://example.com/', active: true }]); break
         case 'tab.ax': reply({ tabId: 7, text: '7\tbutton\t"Submit"', nodes: 3 }); break
         case 'tab.screenshot': reply({ data: Buffer.from('png-fixture').toString('base64') }); break
-        case 'tab.click': reply({ clicked: { text: (message.params as Record<string, unknown>).text } }); break
+        case 'tab.info': reply(EXAMPLE_DOCUMENT); break
+        case 'tab.prepare': reply(SYNTHETIC_TARGET); break
+        case 'tab.commit': reply({ clicked: true }); break
         default: writeFrame(host, { id: message.id, error: 'Unknown method: ' + String(message.method) })
       }
     })
@@ -133,7 +170,7 @@ describe('chrome bridge', () => {
     const read = await callBridge(url, { action: 'read', tabId: 7 })
     expect(read).toMatchObject({ ok: true, result: { tabId: 7 } })
     const click = await callBridge(url, { action: 'click', tabId: 7, text: 'Submit' })
-    expect(click).toMatchObject({ ok: true, result: { clicked: { text: 'Submit' } } })
+    expect(click).toMatchObject({ ok: true, result: { clicked: true } })
     const shot = await callBridge(url, { action: 'screenshot', tabId: 7 })
     expect(shot.ok).toBe(true)
     const file = (shot.result as { file: string }).file
@@ -146,6 +183,44 @@ describe('chrome bridge', () => {
     expect(unauthorized.status).toBe(403)
     const unknown = await callBridge(url, { action: 'launch_missiles' })
     expect(unknown).toMatchObject({ ok: false })
+  })
+
+  it('requires matching current local tool authority and enforces write restrictions', async () => {
+    try {
+      await expect(callBridge(url, { action: 'tabs' }, { tool: toolNames.read })).resolves.toMatchObject({ ok: false })
+      await expect(callBridge(url, { action: 'tabs' }, { epoch: 0 })).resolves.toMatchObject({ ok: false })
+      authority.active = false
+      await expect(callBridge(url, { action: 'tabs' })).resolves.toMatchObject({ ok: false })
+      authority.active = true
+      authority.remoteReadonly = true
+      await expect(callBridge(url, { action: 'tabs' })).resolves.toMatchObject({ ok: false })
+      authority.remoteReadonly = false
+      authority.mode = 'readonly'
+      await expect(callBridge(url, { action: 'click', tabId: 7, text: 'Synthetic' })).resolves.toMatchObject({ ok: false })
+      await expect(callBridge(url, { action: 'tabs' })).resolves.toMatchObject({ ok: true })
+      noteAgentToolCall('session-test', 'one-use', toolNames.tabs, 1)
+      await expect(callBridge(url, { action: 'tabs' }, { callId: 'one-use' })).resolves.toMatchObject({ ok: true })
+      await expect(callBridge(url, { action: 'tabs' }, { callId: 'one-use' })).resolves.toMatchObject({ ok: false })
+    } finally {
+      Object.assign(authority, { epoch: 1, active: true, mode: 'full', remoteReadonly: false })
+    }
+  })
+
+  it('rechecks the turn after a normal write confirmation', async () => {
+    try {
+      authority.mode = 'ask'
+      vi.mocked(dialog.showMessageBox).mockClear()
+      vi.mocked(dialog.showMessageBox).mockImplementationOnce(async () => {
+        authority.epoch = 2
+        return { response: 0 } as never
+      })
+      const precedingCommits = methods.filter(method => method === 'tab.commit').length
+      await expect(callBridge(url, { action: 'click', tabId: 7, text: 'Synthetic' })).resolves.toMatchObject({ ok: false })
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+      expect(methods.filter(method => method === 'tab.commit')).toHaveLength(precedingCommits)
+    } finally {
+      Object.assign(authority, { epoch: 1, mode: 'full' })
+    }
   })
 
   it('recognizes ad platform URLs', () => {
@@ -168,17 +243,21 @@ describe('chrome bridge', () => {
     const calls: Array<{ method: string; params: Record<string, unknown> }> = []
     setChromeBridgeTransportForTest(async (method, params) => {
       calls.push({ method, params })
-      if (method === 'tab.info') return { tabId: 7, url: 'https://adsmanager.facebook.com/adsmanager', title: 'Ads Manager' }
-      return { clicked: { text: params.text } }
+      if (method === 'tab.info') return { ...EXAMPLE_DOCUMENT, url: 'https://adsmanager.facebook.com/adsmanager', title: 'Ads Manager' }
+      if (method === 'tab.prepare') return SYNTHETIC_TARGET
+      return { clicked: true }
     })
     try {
       vi.mocked(dialog.showMessageBox).mockClear()
       vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0 } as never)
       const result = await runChromeAction({ action: 'click', tabId: 7, text: '暂停' })
-      expect(result).toMatchObject({ clicked: { text: '暂停' } })
+      expect(result).toMatchObject({ clicked: true })
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(3)
-      const click = calls.find(call => call.method === 'tab.click')
-      expect(click?.params).toMatchObject({ tabId: 7, text: '暂停', approved: true })
+      const click = calls.find(call => call.method === 'tab.commit')
+      expect(click?.params).toMatchObject({
+        tabId: 7, documentId: EXAMPLE_DOCUMENT.documentId, url: 'https://adsmanager.facebook.com/adsmanager',
+        targetId: SYNTHETIC_TARGET.targetId, action: 'click', approved: true
+      })
     } finally { setChromeBridgeTransportForTest(null) }
   })
 
@@ -186,21 +265,23 @@ describe('chrome bridge', () => {
     const calls: string[] = []
     setChromeBridgeTransportForTest(async (method) => {
       calls.push(method)
-      if (method === 'tab.info') return { tabId: 7, url: 'https://ads.google.com/aw/campaigns', title: 'Google Ads' }
+      if (method === 'tab.info') return { ...EXAMPLE_DOCUMENT, url: 'https://ads.google.com/aw/campaigns', title: 'Google Ads' }
+      if (method === 'tab.prepare') return SYNTHETIC_TARGET
       return {}
     })
     try {
       vi.mocked(dialog.showMessageBox).mockClear()
       vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0 } as never).mockResolvedValueOnce({ response: 1 } as never)
       await expect(runChromeAction({ action: 'click', tabId: 7, text: '暂停' })).rejects.toThrow('取消')
-      expect(calls).not.toContain('tab.click')
+      expect(calls).not.toContain('tab.commit')
     } finally { setChromeBridgeTransportForTest(null) }
   })
 
   it('skips confirmation on non-ad pages and refuses when the page is unknown', async () => {
-    setChromeBridgeTransportForTest(async (method, params) => {
-      if (method === 'tab.info') return { tabId: 7, url: 'https://example.com/', title: 'Example' }
-      return { clicked: { text: params.text } }
+    setChromeBridgeTransportForTest(async method => {
+      if (method === 'tab.info') return EXAMPLE_DOCUMENT
+      if (method === 'tab.prepare') return SYNTHETIC_TARGET
+      return { clicked: true }
     })
     try {
       vi.mocked(dialog.showMessageBox).mockClear()
@@ -211,21 +292,21 @@ describe('chrome bridge', () => {
     const calls: string[] = []
     setChromeBridgeTransportForTest(async (method) => {
       calls.push(method)
-      if (method === 'tab.info') throw new Error('unsupported')
-      if (method === 'tabs.list') return [{ tabId: 9 }]
+      if (method === 'tab.info') return { tabId: 9 }
       return {}
     })
     try {
       // 站点策略拿不到页面地址时失败即拒绝（比广告页三次确认更严格）。
-      await expect(runChromeAction({ action: 'click', tabId: 9, text: 'Open' })).rejects.toThrow('无法确认页面地址')
-      expect(calls).not.toContain('tab.click')
+      await expect(runChromeAction({ action: 'click', tabId: 9, text: 'Open' })).rejects.toThrow('无法确认页面')
+      expect(calls).not.toContain('tab.commit')
     } finally { setChromeBridgeTransportForTest(null) }
   })
 
   it('enforces site allow/block policy and fails closed on unknown pages', async () => {
-    const info = (url: string) => async (method: string, params: Record<string, unknown>) => {
-      if (method === 'tab.info') return { tabId: params.tabId, url, title: 'Synthetic' }
-      return { clicked: { text: params.text } }
+    const info = (url: string) => async (method: string) => {
+      if (method === 'tab.info') return { ...EXAMPLE_DOCUMENT, url }
+      if (method === 'tab.prepare') return SYNTHETIC_TARGET
+      return { clicked: true }
     }
     setChromeBridgeHostPolicy([], ['blocked.example'])
     setChromeBridgeTransportForTest(info('https://blocked.example/page'))
@@ -234,7 +315,7 @@ describe('chrome bridge', () => {
     setChromeBridgeTransportForTest(info('https://other.example/'))
     await expect(runChromeAction({ action: 'click', tabId: 12, text: 'Open' })).rejects.toThrow('白名单')
     setChromeBridgeTransportForTest(info('https://allowed.example/'))
-    await expect(runChromeAction({ action: 'click', tabId: 13, text: 'Open' })).resolves.toMatchObject({ clicked: { text: 'Open' } })
+    await expect(runChromeAction({ action: 'click', tabId: 13, text: 'Open' })).resolves.toMatchObject({ clicked: true })
     setChromeBridgeHostPolicy([], [])
     setChromeBridgeTransportForTest(null)
   })
@@ -243,7 +324,7 @@ describe('chrome bridge', () => {
     const token = (await readFile(path.join(dir, 'chrome-bridge', 'bridge-token'), 'utf8')).trim()
     const second = net.connect(chromeBridgePipeName())
     await new Promise<void>((resolve, reject) => { second.once('connect', () => resolve()); second.once('error', reject) })
-    const nonce = 'brave-nonce-' + Date.now()
+    const nonce = randomBytes(32).toString('hex')
     let authed: (value: { mac: unknown; nonce: unknown }) => void = () => undefined
     const authDone = new Promise<{ mac: unknown; nonce: unknown }>(resolve => { authed = resolve })
     frameReader(second, message => {
@@ -253,9 +334,9 @@ describe('chrome bridge', () => {
     })
     writeFrame(second, { id: 0, method: 'auth_challenge', params: { nonce, process: 'brave' } })
     const auth = await authDone
-    expect(auth.mac).toBe(createHmac('sha256', token).update(nonce).digest('hex'))
+    expect(auth.mac).toBe(proof(token, 'app', nonce, String(auth.nonce), 'brave'))
     expect(typeof auth.nonce).toBe('string')
-    writeFrame(second, { id: 0, method: 'auth_confirm', params: { mac: createHmac('sha256', token).update(String(auth.nonce)).digest('hex') } })
+    writeFrame(second, { id: 0, method: 'auth_confirm', params: { mac: proof(token, 'host', nonce, String(auth.nonce), 'brave') } })
     await new Promise(resolve => setTimeout(resolve, 50))
     // Brave 的 UA 只能报 chrome；进程名 brave 必须优先。
     writeFrame(second, { id: 0, method: 'hello', params: { browser: 'chrome', extension: 'brave-extension', version: '9.9.9' } })
@@ -298,7 +379,7 @@ describe('chrome bridge', () => {
       sawChallenge = true
       writeFrame(fake, { id: 0, method: 'auth_confirm', params: { mac: '0'.repeat(64) } })
     })
-    writeFrame(fake, { id: 0, method: 'auth_challenge', params: { nonce: 'fake-' + Date.now() } })
+    writeFrame(fake, { id: 0, method: 'auth_challenge', params: { nonce: randomBytes(32).toString('hex') } })
     expect(await closed).toBe(true)
     expect(sawChallenge).toBe(true)
   })
@@ -313,3 +394,79 @@ describe('chrome bridge', () => {
     }
   })
 })
+
+describe.each(['chrome-bridge-extension', 'chrome-bridge-firefox-extension'])('%s document protection', packageName => {
+  it('rejects expired targets on page changes and excludes stored form values', async () => {
+    const source = await readFile(path.join(process.cwd(), 'resources', packageName, 'background.js'), 'utf8')
+    const inertEvent = { addListener: () => undefined }
+    const extension = {
+      debugger: { onDetach: inertEvent },
+      tabs: { onRemoved: inertEvent },
+      runtime: { onInstalled: inertEvent, onStartup: inertEvent },
+      alarms: { create: () => undefined, onAlarm: inertEvent }
+    }
+    const context = vm.createContext({ chrome: extension, browser: extension, crypto: webcrypto, setInterval: () => undefined, addEventListener: () => undefined })
+    const result = await vm.runInContext(source + fixturePageTest, context)
+    expect(result).toEqual({
+      labelsOnly: true, sensitiveFieldRefused: true, wrongDocumentRejected: true, changedTargetRejected: true, approvedTargetExecuted: true
+    })
+  })
+})
+
+const fixturePageTest = `
+;(async () => {
+  class Input {
+    type = 'password'
+    autocomplete = 'current-password'
+    value = 'Synthetic stored value'
+    isConnected = true
+    tagName = 'INPUT'
+    getAttribute() { return null }
+    getBoundingClientRect() { return { width: 1, height: 1 } }
+  }
+  const passwordField = new Input()
+  const button = {
+    tagName: 'BUTTON', innerText: 'Apply once', isConnected: true, clicked: 0,
+    getAttribute() { return null },
+    getBoundingClientRect() { return { width: 1, height: 1 } },
+    click() { this.clicked += 1 },
+  }
+  globalThis.location = { protocol: 'https:', href: 'https://example.test/settings' }
+  globalThis.document = { querySelector: () => passwordField, querySelectorAll: () => [passwordField, button], title: 'Synthetic test page' }
+  globalThis.HTMLInputElement = Input
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+  button.ownerDocument = document
+  passwordField.ownerDocument = document
+  const targetDocument = pageAccess('identity', {})
+  let capture
+  if (typeof ensureAttached === 'function') {
+    // Chrome uses AX records; test the adapter which projects them for Main.
+    ensureAttached = async () => ({ nodes: new Map() })
+    runPage = async () => ({ ok: true })
+    cdp = async () => ({ nodes: [
+      { role: { value: 'button' }, name: { value: 'Apply once' } },
+      { role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: passwordField.value } }
+    ] })
+    capture = await snapshot({ tabId: 7, ...targetDocument })
+  } else {
+    capture = pageAccess('snapshot', targetDocument)
+  }
+  const sensitiveField = pageAccess('prepare', { ...targetDocument, action: 'type', selector: 'input' })
+  const prepared = pageAccess('prepare', { ...targetDocument, action: 'click', text: 'Apply once' })
+  const params = { ...targetDocument, action: 'click', targetId: prepared.targetId }
+  location.href = 'https://example.test/another-section'
+  const wrongDocument = pageAccess('commit', params)
+  location.href = targetDocument.url
+  button.innerText = 'Changed action'
+  const changedTarget = pageAccess('commit', params)
+  const final = pageAccess('prepare', { ...targetDocument, action: 'click', text: 'Changed action' })
+  const correctTarget = pageAccess('commit', { ...params, targetId: final.targetId })
+  return {
+    labelsOnly: capture.text.includes('Apply once') && !capture.text.includes(passwordField.value),
+    sensitiveFieldRefused: Boolean(sensitiveField.error),
+    wrongDocumentRejected: Boolean(wrongDocument.error),
+    changedTargetRejected: Boolean(changedTarget.error),
+    approvedTargetExecuted: Boolean(correctTarget.clicked) && button.clicked === 1
+  }
+})()
+`

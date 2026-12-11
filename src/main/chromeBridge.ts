@@ -1,11 +1,13 @@
-import { randomBytes, createHash, createHmac } from 'node:crypto'
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, promises as fs } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { app, BrowserWindow, dialog, shell } from 'electron'
+import { waitAgentToolCall, type AgentToolCall } from './agentToolCalls'
 import { bundledResourcePath } from './bundledPackages'
+import { currentRunEpoch, isActiveRun, peekState } from './computerUse/live'
 import {
   BRIDGE_BROWSERS,
   BROWSER_EXE_NAMES,
@@ -68,7 +70,7 @@ const AD_PLATFORM_PATHS: Array<{ hostSuffix: string; path: RegExp }> = [
 export function isAdPlatformUrl(raw: string): boolean {
   try {
     const url = new URL(raw)
-    const host = url.hostname.toLowerCase()
+    const host = url.hostname.toLowerCase().replace(/\.$/, '')
     if (AD_PLATFORM_HOSTS.some(allowed => host === allowed || host.endsWith('.' + allowed))) return true
     return AD_PLATFORM_PATHS.some(rule => (host === rule.hostSuffix || host.endsWith('.' + rule.hostSuffix)) && rule.path.test(url.pathname))
   } catch { return false }
@@ -117,7 +119,10 @@ export function setChromeBridgeHostPolicy(allowed: unknown, blocked: unknown): C
 }
 
 function hostOf(raw: string): string | undefined {
-  try { return new URL(raw).hostname.toLowerCase() } catch { return undefined }
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname.toLowerCase().replace(/\.$/, '') : undefined
+  } catch { return undefined }
 }
 
 function hostMatches(host: string, list: string[]): boolean {
@@ -262,9 +267,10 @@ export function chromeBridgeBrowsers(): ChromeBrowserInfo[] {
 function chooseHost(browser: unknown): ChromeHost {
   const list = [...hosts.values()]
   if (typeof browser === 'string' && browser) {
-    const match = list.find(host => host.browser === browser)
-    if (!match) throw new Error('浏览器未连接：' + browser)
-    return match
+    const matches = list.filter(host => host.browser === browser)
+    if (!matches.length) throw new Error('浏览器未连接：' + browser)
+    if (matches.length !== 1) throw new Error('同一浏览器连接了多个资料，请保留本次要操作的浏览器连接')
+    return matches[0]
   }
   if (list.length === 0) throw new Error('Chrome 扩展未连接：请确认浏览器已打开、扩展已安装')
   if (list.length > 1) throw new Error('多个浏览器已连接，请用 browser 参数指定（toushou_chrome_browsers 查看）')
@@ -321,23 +327,27 @@ function frameReader(socket: net.Socket, onMessage: (message: Record<string, unk
   })
 }
 
-function sendToHost(method: string, params: Record<string, unknown>, browser?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
-  let host: ChromeHost
-  try { host = chooseHost(browser) } catch (error) { return Promise.reject(error) }
+function sendToHost(host: ChromeHost, method: string, params: Record<string, unknown>): Promise<unknown> {
   const socket = host.socket
+  if (hosts.get(socket) !== host || !socket.writable) return Promise.reject(new Error('浏览器连接已断开'))
   const id = nextRequestId++
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id)
       reject(new Error('Chrome 操作超时'))
-    }, timeoutMs)
+    }, DEFAULT_TIMEOUT_MS)
     pending.set(id, { resolve, reject, timer, socket })
     writeFrame(socket, { id, method, params })
   })
 }
 
-function transport(method: string, params: Record<string, unknown>, browser?: unknown): Promise<unknown> {
-  return transportOverride ? transportOverride(method, params) : sendToHost(method, params, browser)
+type BridgeTransport = (method: string, params: Record<string, unknown>) => Promise<unknown>
+
+/** Every phase of a request uses the same authenticated browser connection. */
+function bindTransport(browser: unknown): BridgeTransport {
+  if (transportOverride) return transportOverride
+  const host = chooseHost(browser)
+  return (method, params) => sendToHost(host, method, params)
 }
 
 export function chromeBridgeConnected(): boolean {
@@ -377,12 +387,19 @@ export async function probeChromeBridge(): Promise<ChromeBridgeProbeResult[]> {
 /** 启动命名管道（原生主机连进来）与回环 HTTP（工具调用进来）。 */
 let pipeServer: net.Server | null = null
 let pipeStart: Promise<void> | null = null
+let pipeGeneration = 0
+
+function handshakeMac(role: 'app' | 'host', hostNonce: string, appNonce: string, processName: string): Buffer {
+  return createHmac('sha256', bridgeToken)
+    .update(['toushou.chrome-bridge.v2', role, hostNonce, appNonce, processName].join('\n')).digest()
+}
 
 function onHostSocket(socket: net.Socket): void {
   const host: ChromeHost = { socket }
   let authenticated = false
+  let hostNonce = ''
   let appNonce = ''
-  let processBrowser: BridgeBrowser | undefined
+  let processName = ''
   const authTimer = setTimeout(() => { if (!authenticated) socket.destroy() }, 3000)
   socket.on('close', () => {
     clearTimeout(authTimer)
@@ -403,21 +420,28 @@ function onHostSocket(socket: net.Socket): void {
       if (message.method === 'auth_challenge') {
         const params = (message.params ?? {}) as Record<string, unknown>
         const nonce = typeof params.nonce === 'string' ? params.nonce : ''
-        if (!nonce || !bridgeToken) { socket.destroy(); return }
-        const processName = typeof params.process === 'string' ? params.process.toLowerCase() : ''
-        processBrowser = HOST_PROCESS_BROWSERS[processName]
+        if (hostNonce || !/^[0-9a-f]{64}$/.test(nonce) || !bridgeToken) { socket.destroy(); return }
+        const rawProcessName = typeof params.process === 'string' ? params.process.toLowerCase() : ''
+        if (!/^[a-z0-9 -]{0,64}$/.test(rawProcessName)) { socket.destroy(); return }
+        hostNonce = nonce
+        processName = rawProcessName
         appNonce = randomBytes(32).toString('hex')
-        const mac = createHmac('sha256', bridgeToken).update(nonce).digest('hex')
+        const mac = handshakeMac('app', hostNonce, appNonce, processName).toString('hex')
         writeFrame(socket, { id: 0, method: 'auth_response', params: { mac, nonce: appNonce } })
         return
       }
       if (message.method === 'auth_confirm') {
         const params = (message.params ?? {}) as Record<string, unknown>
-        const expected = appNonce && bridgeToken ? createHmac('sha256', bridgeToken).update(appNonce).digest('hex') : ''
-        if (!expected || params.mac !== expected) { socket.destroy(); return }
+        const mac = typeof params.mac === 'string' ? params.mac : ''
+        if (!hostNonce || !appNonce || !bridgeToken || !/^[0-9a-f]{64}$/.test(mac) ||
+            !timingSafeEqual(handshakeMac('host', hostNonce, appNonce, processName), Buffer.from(mac, 'hex'))) {
+          socket.destroy()
+          return
+        }
         authenticated = true
         clearTimeout(authTimer)
         // 主机自报父进程名（chrome/msedge/brave/...），比扩展的 UA 判断可靠。
+        const processBrowser = HOST_PROCESS_BROWSERS[processName]
         if (processBrowser) { host.browser = processBrowser; host.identifiedBy = 'process' }
         hosts.set(socket, host)
         // 立即要一次身份（重连后不必等心跳）。
@@ -449,25 +473,39 @@ function onHostSocket(socket: net.Socket): void {
 
 function startPipe(): Promise<void> {
   if (pipeStart) return pipeStart
-  if (!chromeBridgePolicy().enabled) return Promise.resolve()
-  // 在异步间隙之前固定管道名（测试会临时改环境变量，异步 listen 晚于它清理）。
+  if (pipeServer || !chromeBridgePolicy().enabled) return Promise.resolve()
   const pipeName = chromeBridgePipeName()
+  const generation = pipeGeneration
   pipeStart = (async () => {
     await rotateBridgeToken()
+    if (generation !== pipeGeneration) return
     await new Promise<void>((resolve, reject) => {
-      const server = net.createServer(onHostSocket)
+      const server = net.createServer(socket => {
+        if (generation !== pipeGeneration || !chromeBridgePolicy().enabled) socket.destroy()
+        else onHostSocket(socket)
+      })
       server.once('error', reject)
       server.listen(pipeName, () => {
-        server.unref()
-        pipeServer = server
+        if (generation !== pipeGeneration) server.close()
+        else {
+          server.unref()
+          pipeServer = server
+        }
         resolve()
       })
     })
-  })().finally(() => { pipeStart = null })
+  })().finally(() => {
+    pipeStart = null
+    if (generation !== pipeGeneration) {
+      bridgeToken = ''
+      if (chromeBridgePolicy().enabled) void startPipe().catch(() => undefined)
+    }
+  })
   return pipeStart
 }
 
 function stopPipe(): void {
+  pipeGeneration += 1
   for (const socket of hosts.keys()) socket.destroy()
   hosts.clear()
   for (const [id, waiter] of pending) {
@@ -477,14 +515,14 @@ function stopPipe(): void {
   }
   const server = pipeServer
   pipeServer = null
-  if (server) { try { server.close() } catch { /* ignore */ } }
+  if (server) server.close()
   bridgeToken = ''
 }
 
 /** 一键开关：关闭时停掉管道监听并踢掉所有浏览器主机连接。 */
 export function setChromeBridgeEnabled(enabled: boolean): ChromeBridgePolicy {
   setStore('chromeBridgeEnabled', enabled)
-  if (enabled) void startPipe()
+  if (enabled && platformEnvironment().supported) void startPipe().catch(() => undefined)
   else stopPipe()
   return chromeBridgePolicy()
 }
@@ -540,7 +578,7 @@ export function revokeChromeBridgeTokens(sessionId: string): void {
 
 function json(response: ServerResponse, status: number, body: unknown): void {
   if (response.destroyed) return
-  response.writeHead(status, { 'content-type': 'application/json' })
+  response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
   response.end(JSON.stringify(body))
 }
 
@@ -558,76 +596,137 @@ async function readBody(request: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>
 }
 
+const BRIDGE_TOOLS = new Map([
+  ['status', 'toushou_bridge_status'],
+  ['browsers', 'toushou_bridge_browsers'],
+  ['tabs', 'toushou_bridge_tabs'],
+  ['new_tab', 'toushou_bridge_open'],
+  ['read', 'toushou_bridge_read'],
+  ['click', 'toushou_bridge_click'],
+  ['type', 'toushou_bridge_type'],
+  ['navigate', 'toushou_bridge_navigate'],
+  ['screenshot', 'toushou_bridge_screenshot']
+])
+const WRITE_ACTIONS = new Set(['new_tab', 'click', 'type', 'navigate'])
+const usedCalls = new WeakSet<AgentToolCall>()
+
+type RecheckAction = () => void
+type ChromeActionAuthority = { recheck: RecheckAction; confirmWrite: boolean }
+
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const token = (request.url ?? '').split('/')[1] ?? ''
-  if (!tokens.has(token)) { json(response, 403, { ok: false, error: '无权访问 Chrome 桥' }); return }
-  if (request.method !== 'POST') { json(response, 405, { ok: false, error: '只接受 POST' }); return }
+  const token = (request.url ?? '').slice(1)
+  const sessionId = tokens.get(token)
+  if (!sessionId || request.method !== 'POST' || request.headers['content-type'] !== 'application/json') {
+    json(response, 403, { ok: false, error: '无权访问 Chrome 桥' })
+    return
+  }
+  const controller = new AbortController()
+  response.once('close', () => { if (!response.writableEnded) controller.abort() })
+  const epoch = currentRunEpoch(sessionId)
+  if (epoch === null || !isActiveRun(sessionId) || !peekState(sessionId)) {
+    json(response, 403, { ok: false, error: '浏览器桥接需要有效的本地会话' })
+    return
+  }
+  request.setTimeout(5000, () => request.destroy())
   let body: Record<string, unknown>
-  try { body = await readBody(request) } catch (error) { json(response, 400, { ok: false, error: (error as Error).message }); return }
+  try { body = await readBody(request) } catch { json(response, 400, { ok: false, error: '请求格式错误或过大' }); return }
+  request.setTimeout(0)
+  const tool = typeof body.action === 'string' ? BRIDGE_TOOLS.get(body.action) : undefined
+  const callId = body.toolCallId
+  if (!tool || typeof callId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(callId)) {
+    json(response, 403, { ok: false, error: '找不到本轮浏览器工具调用' })
+    return
+  }
+  const { getSessionBridgeAccess } = await import('./omp')
+  const access = getSessionBridgeAccess(sessionId)
+  const write = WRITE_ACTIONS.has(body.action as string)
+  const assertCurrent = () => {
+    const current = getSessionBridgeAccess(sessionId)
+    if (controller.signal.aborted || tokens.get(token) !== sessionId || currentRunEpoch(sessionId) !== epoch ||
+        !isActiveRun(sessionId) || !peekState(sessionId) || !access || !current || current.remoteReadonly ||
+        current.cwd !== access.cwd || (write && (current.mode === 'readonly' ||
+        (current.mode === 'ask' && access.mode !== 'ask')))) {
+      throw new Error('本轮浏览器操作权限已失效')
+    }
+  }
   try {
-    const result = await runChromeAction(body)
+    assertCurrent()
+    const binding = await waitAgentToolCall(sessionId, callId)
+    assertCurrent()
+    if (!binding || binding.tool !== tool || binding.epoch !== epoch || usedCalls.has(binding)) {
+      json(response, 403, { ok: false, error: '找不到本轮浏览器工具调用' })
+      return
+    }
+    usedCalls.add(binding)
+    const result = await runChromeAction(body, { recheck: assertCurrent, confirmWrite: write && access?.mode === 'ask' })
+    assertCurrent()
     json(response, 200, { ok: true, result })
   } catch (error) {
     json(response, 200, { ok: false, error: error instanceof Error ? error.message : String(error) })
   }
 }
 
-async function tabInfoFor(tabId: number, browser: unknown): Promise<{ url: string; title: string } | undefined> {
-  try {
-    const info = await transport('tab.info', { tabId }, browser) as { url?: unknown; title?: unknown }
-    if (info && typeof info.url === 'string') return { url: info.url, title: typeof info.title === 'string' ? info.title : '' }
-  } catch { /* 老扩展没有 tab.info，回落到列表 */ }
-  try {
-    const tabs = await transport('tabs.list', {}, browser) as Array<{ tabId?: number; url?: string; title?: string }>
-    const hit = Array.isArray(tabs) ? tabs.find(tab => tab.tabId === tabId) : undefined
-    if (hit && typeof hit.url === 'string') return { url: hit.url, title: typeof hit.title === 'string' ? hit.title : '' }
-  } catch { /* 未知页面 */ }
-  return undefined
+type BridgeDocument = { url: string; title: string; documentId: string }
+
+async function readTabDocument(tabId: number, transport: BridgeTransport): Promise<BridgeDocument> {
+  const info = await transport('tab.info', { tabId }) as Partial<BridgeDocument> | undefined
+  if (typeof info?.url !== 'string' || typeof info.documentId !== 'string' || !info.documentId) {
+    throw new Error('无法确认页面，请重新加载浏览器桥接扩展')
+  }
+  assertChromeBridgeHost(info.url)
+  return { url: info.url, title: typeof info.title === 'string' ? info.title : '', documentId: info.documentId }
 }
 
 /**
  * 广告账户操作的三次确认：每次都是独立的原生弹窗，必须连续三次点
  * “继续/执行”，任何一步取消即拒绝。按钮写动词，默认焦点在取消上。
  */
-async function confirmAdOperation(detail: { browser?: string; title: string; url: string; action: string }): Promise<boolean> {
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-  const steps = [
+async function confirmBrowserOperation(
+  detail: { browser?: string; title: string; url: string; action: string },
+  adPlatform: boolean,
+  assertCurrent: RecheckAction
+): Promise<void> {
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed())
+  const steps = adPlatform ? [
     { title: '广告账户操作确认（1/3）', button: '继续核对（1/3）' },
     { title: '广告账户操作确认（2/3）', button: '继续核对（2/3）' },
     { title: '广告账户操作确认（3/3）', button: '执行广告操作（3/3）' }
-  ]
+  ] : [{ title: '确认浏览器操作', button: '允许一次' }]
   for (const step of steps) {
+    assertCurrent()
     const options: Electron.MessageBoxOptions = {
       type: 'warning',
       title: step.title,
       message: step.title,
-      detail: `即将在${detail.browser ? ' ' + detail.browser + ' ' : ' '}的广告平台上执行操作：\n${detail.action}\n\n页面：${detail.title || '（无标题）'}\n${detail.url}\n\n这是广告账户操作（开启/关闭/暂停/删除/发布/调整预算/出价等），需要连续三次确认才会执行。`,
+      detail: [
+        detail.browser,
+        detail.action,
+        detail.title,
+        detail.url,
+        adPlatform ? '广告账户操作需要连续三次确认才会执行。' : ''
+      ].filter(Boolean).join('\n\n'),
       buttons: [step.button, '取消操作'],
       defaultId: 1,
       cancelId: 1,
       noLink: true
     }
     const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
-    if (result.response !== 0) return false
+    assertCurrent()
+    if (result.response !== 0) throw new Error(adPlatform ? '用户取消了广告账户操作' : '用户取消了浏览器操作')
   }
-  return true
 }
 
-/** 广告页上的点击/输入返回 true 表示用户已连续三次确认；非广告页返回 false。 */
-async function approveIfAdPlatform(info: { url: string; title: string }, browser: unknown, action: string): Promise<boolean> {
-  if (!isAdPlatformUrl(info.url)) return false
-  const confirmed = await confirmAdOperation({
-    browser: typeof browser === 'string' && browser ? browser : undefined,
-    title: info.title,
-    url: info.url,
-    action
-  })
-  if (!confirmed) throw new Error('用户取消了广告账户操作')
-  return true
+function displayUrl(raw: string): string {
+  const url = new URL(raw)
+  return url.origin + url.pathname
+}
+
+function displayLabel(raw: string): string {
+  return raw.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 160)
 }
 
 /** 校验并执行一个浏览器动作；也是工具层能触达的全部能力面。 */
-export async function runChromeAction(body: Record<string, unknown>): Promise<unknown> {
+export async function runChromeAction(body: Record<string, unknown>, authority?: ChromeActionAuthority): Promise<unknown> {
   const audit: ChromeBridgeAuditEntry = {
     ts: new Date().toISOString(),
     action: typeof body.action === 'string' ? body.action : '',
@@ -635,103 +734,136 @@ export async function runChromeAction(body: Record<string, unknown>): Promise<un
     outcome: 'ok'
   }
   try {
-    const result = await runChromeActionInner(body, audit)
+    const result = await runChromeActionInner(body, audit, authority)
     await appendAudit(audit)
     return result
   } catch (error) {
     audit.outcome = 'error'
-    audit.error = error instanceof Error ? error.message : String(error)
+    audit.error = 'browser-action-failed'
     await appendAudit(audit)
     throw error
   }
 }
 
-async function runChromeActionInner(body: Record<string, unknown>, audit: ChromeBridgeAuditEntry): Promise<unknown> {
+async function runChromeActionInner(
+  body: Record<string, unknown>, audit: ChromeBridgeAuditEntry, authority?: ChromeActionAuthority
+): Promise<unknown> {
   const action = body.action
   const tabId = body.tabId
-  const browser = body.browser
+  const browser = typeof body.browser === 'string' ? body.browser : undefined
+  const check: RecheckAction = () => {
+    if (!chromeBridgePolicy().enabled) throw new Error('Chrome 桥已关闭')
+    authority?.recheck()
+  }
   if (!chromeBridgePolicy().enabled) {
     if (action === 'status') return { enabled: false, connected: false, browsers: [] }
     if (action === 'browsers') return []
-    throw new Error('Chrome 桥已关闭')
   }
-  switch (action) {
-    case 'status': return { enabled: true, connected: chromeBridgeConnected(), browsers: chromeBridgeBrowsers() }
-    case 'browsers': return chromeBridgeBrowsers()
-    case 'tabs': {
-      const tabs = await transport('tabs.list', {}, browser) as Array<{ url?: unknown }>
-      const list = Array.isArray(tabs) ? tabs : []
-      const visible = list.filter(tab => {
-        if (typeof tab.url !== 'string') return false
-        try { assertChromeBridgeHost(tab.url); return true } catch { return false }
-      })
-      audit.detail = { total: list.length, visible: visible.length }
-      return visible
-    }
-    case 'new_tab': {
-      const url = webUrl(body.url)
-      assertChromeBridgeHost(url)
-      audit.url = url
-      return await transport('tabs.new', { url }, browser)
-    }
-    case 'read': case 'text': {
-      const tab = requireTab(tabId)
-      await tabPolicyCheck(tab, browser, audit)
-      return await transport(action === 'read' ? 'tab.ax' : 'tab.text', { tabId: tab }, browser)
-    }
-    case 'click': {
-      const text = typeof body.text === 'string' && body.text ? body.text.slice(0, 200) : undefined
-      const nodeId = Number.isInteger(body.nodeId) ? body.nodeId as number : undefined
-      if (text === undefined && nodeId === undefined) throw new Error('需要 text 或 nodeId')
-      const tab = requireTab(tabId)
-      const info = await tabPolicyCheck(tab, browser, audit)
-      audit.detail = { text: text?.slice(0, 120), nodeId }
-      const approved = await approveIfAdPlatform(info, browser, `点击「${text ?? ('元素 #' + nodeId)}」`)
-      return await transport('tab.click', { tabId: tab, text, nodeId, approved }, browser)
-    }
-    case 'type': {
-      const value = typeof body.value === 'string' ? body.value : ''
-      const selector = typeof body.selector === 'string' && body.selector ? body.selector.slice(0, 300) : undefined
-      const placeholder = typeof body.placeholder === 'string' && body.placeholder ? body.placeholder.slice(0, 120) : undefined
-      if (!selector && !placeholder) throw new Error('需要 selector 或 placeholder')
-      const tab = requireTab(tabId)
-      const info = await tabPolicyCheck(tab, browser, audit)
-      audit.detail = { selector, placeholder, valueLength: value.length }
-      const approved = await approveIfAdPlatform(info, browser, `在输入框写入「${value.slice(0, 120)}」`)
-      return await transport('tab.setValue', { tabId: tab, selector, placeholder, value, approved }, browser)
-    }
-    case 'navigate': {
-      const url = webUrl(body.url)
-      assertChromeBridgeHost(url)
-      const tab = requireTab(tabId)
-      audit.url = url
-      audit.detail = { tabId: tab }
-      return await transport('tab.navigate', { tabId: tab, url }, browser)
-    }
-    case 'screenshot': {
-      const tab = requireTab(tabId)
-      await tabPolicyCheck(tab, browser, audit)
-      const result = await transport('tab.screenshot', { tabId: tab }, browser) as { data?: unknown }
-      if (typeof result?.data !== 'string' || !result.data) throw new Error('截图失败')
-      const dir = path.join(app.getPath('userData'), 'chrome-bridge', 'shots')
-      await fs.mkdir(dir, { recursive: true })
-      const file = path.join(dir, `chrome-${Date.now()}.png`)
-      await fs.writeFile(file, Buffer.from(result.data, 'base64'))
-      const stat = await fs.stat(file)
-      audit.detail = { ...(audit.detail ?? {}), file, bytes: stat.size }
-      return { file, bytes: stat.size }
-    }
-    default: throw new Error('未知动作: ' + String(action))
+  check()
+  if (action === 'status') return { enabled: true, connected: chromeBridgeConnected(), browsers: chromeBridgeBrowsers() }
+  if (action === 'browsers') return chromeBridgeBrowsers()
+  if (typeof action !== 'string' || !BRIDGE_TOOLS.has(action)) throw new Error('未知的浏览器操作')
+  const transport = bindTransport(browser)
+  if (action === 'tabs') {
+    const tabs = await transport('tabs.list', {}) as Array<{ url?: unknown }>
+    check()
+    const list = Array.isArray(tabs) ? tabs : []
+    const visible = list.filter(tab => {
+      if (typeof tab.url !== 'string') return false
+      try { assertChromeBridgeHost(tab.url); return true } catch { return false }
+    })
+    audit.detail = { total: list.length, visible: visible.length }
+    return visible
   }
+  if (action === 'new_tab') {
+    const url = webUrl(body.url)
+    assertChromeBridgeHost(url)
+    audit.url = displayUrl(url)
+    if (authority?.confirmWrite) {
+      await confirmBrowserOperation({ browser, url: audit.url, title: '', action: '打开后台标签页' }, false, check)
+    }
+    check()
+    assertChromeBridgeHost(url)
+    const result = await transport('tabs.new', { url })
+    return restrictResultSite(result)
+  }
+
+  const tab = requireTab(tabId)
+  const document = await readTabDocument(tab, transport)
+  check()
+  audit.url = displayUrl(document.url)
+  const documentParams = { tabId: tab, url: document.url, documentId: document.documentId }
+  if (action === 'read' || action === 'screenshot') {
+    const result = await transport(action === 'read' ? 'tab.ax' : 'tab.screenshot', documentParams)
+    check()
+    assertChromeBridgeHost(document.url)
+    if (action === 'read') return result
+    const { data } = (result ?? {}) as { data?: unknown }
+    if (typeof data !== 'string' || !data || data.length > 24 * 1024 * 1024) throw new Error('截图失败或过大')
+    const dir = path.join(app.getPath('userData'), 'chrome-bridge', 'shots')
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+    check()
+    const file = path.join(dir, 'chrome-' + randomBytes(8).toString('hex') + '.png')
+    await fs.writeFile(file, Buffer.from(data, 'base64'), { mode: 0o600, flag: 'wx' })
+    const stat = await fs.stat(file)
+    audit.detail = { bytes: stat.size }
+    return { file, bytes: stat.size }
+  }
+  if (action === 'navigate') {
+    const targetUrl = webUrl(body.url)
+    assertChromeBridgeHost(targetUrl)
+    if (authority?.confirmWrite) {
+      await confirmBrowserOperation({ browser, url: displayUrl(targetUrl), title: '', action: '导航当前页签' }, false, check)
+    }
+    check()
+    assertChromeBridgeHost(document.url)
+    assertChromeBridgeHost(targetUrl)
+    const result = await transport('tab.navigate', { ...documentParams, targetUrl })
+    return restrictResultSite(result)
+  }
+
+  const params = action === 'click' ? clickParams(body) : typeParams(body)
+  const target = await transport('tab.prepare', { ...documentParams, action, ...params }) as { targetId?: unknown; label?: unknown }
+  check()
+  if (typeof target?.targetId !== 'string' || !target.targetId || typeof target.label !== 'string') {
+    throw new Error('浏览器扩展未能确认目标，请重新查看页面')
+  }
+  const adPlatform = isAdPlatformUrl(document.url)
+  if (adPlatform || authority?.confirmWrite) {
+    const verb = action === 'click' ? '点击' : '填写'
+    const submittedValue = action === 'type' && typeof body.value === 'string' ? '：' + displayLabel(body.value) : ''
+    await confirmBrowserOperation({
+      browser, title: displayLabel(document.title), url: audit.url, action: verb + '「' + displayLabel(target.label) + '」' + submittedValue
+    }, adPlatform, check)
+  }
+  check()
+  assertChromeBridgeHost(document.url)
+  audit.detail = action === 'type' ? { valueLength: String(body.value ?? '').length } : undefined
+  return await transport('tab.commit', {
+    ...documentParams, action, targetId: target.targetId, approved: adPlatform,
+    ...(action === 'type' ? { value: typeof body.value === 'string' ? body.value : '' } : {})
+  })
 }
 
-async function tabPolicyCheck(tabId: number, browser: unknown, audit: ChromeBridgeAuditEntry): Promise<{ url: string; title: string }> {
-  const info = await tabInfoFor(tabId, browser)
-  if (!info) throw new Error('无法确认页面地址，Chrome 桥已拒绝操作')
-  assertChromeBridgeHost(info.url)
-  audit.url = info.url
-  audit.title = info.title
-  return info
+function restrictResultSite(result: unknown): unknown {
+  const url = (result as { url?: unknown } | undefined)?.url
+  if (typeof url !== 'string' || !url) throw new Error('浏览器尚未确认目的页面')
+  assertChromeBridgeHost(url)
+  return result
+}
+
+function clickParams(body: Record<string, unknown>): Record<string, unknown> {
+  const text = typeof body.text === 'string' && body.text ? body.text.slice(0, 200) : undefined
+  const nodeId = Number.isInteger(body.nodeId) ? body.nodeId as number : undefined
+  if (text === undefined && nodeId === undefined) throw new Error('需要 text 或 nodeId')
+  return { text, nodeId }
+}
+
+function typeParams(body: Record<string, unknown>): Record<string, unknown> {
+  const selector = typeof body.selector === 'string' && body.selector ? body.selector.slice(0, 300) : undefined
+  const placeholder = typeof body.placeholder === 'string' && body.placeholder ? body.placeholder.slice(0, 120) : undefined
+  if (!selector && !placeholder) throw new Error('需要 selector 或 placeholder')
+  return { selector, placeholder }
 }
 
 function requireTab(value: unknown): number {

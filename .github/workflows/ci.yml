@@ -78,6 +78,13 @@ jobs:
           src/renderer/components/ChatPanelPerf.e2e.test.ts
           src/renderer/lib/transcriptScroll.e2e.test.ts
           src/renderer/pages/SetupWizard.e2e.test.ts
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: build/chrome-bridge-host/global.json
+      - name: Build source and verify browser bridge
+        run: |
+          node build/pack-chrome-bridge.cjs
+          pnpm exec vitest run src/main/__tests__/chromeBridge.test.ts
       - name: Windows OMP command shim detection
         run: pnpm exec vitest run src/main/__tests__/ompCliDetection.test.ts src/main/__tests__/command.test.ts
       - name: Windows session recovery files and workspace routing

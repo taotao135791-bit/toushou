@@ -23,19 +23,14 @@ const AD_PLATFORM_PATHS = [{ hostSuffix: 'linkedin.com', path: /^\/(campaignmana
 function isAdPlatformUrl(raw) {
   try {
     const url = new URL(raw)
-    const host = url.hostname.toLowerCase()
+    const host = url.hostname.toLowerCase().replace(/\.$/, '')
     if (AD_PLATFORM_HOSTS.some(allowed => host === allowed || host.endsWith('.' + allowed))) return true
     return AD_PLATFORM_PATHS.some(rule => (host === rule.hostSuffix || host.endsWith('.' + rule.hostSuffix)) && rule.path.test(url.pathname))
   } catch { return false }
 }
 
-async function assertAdApproval(tabId, approved) {
-  if (approved === true) return
-  const tab = await getTab(tabId)
-  if (isAdPlatformUrl(tab.url || '')) throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
-}
 
-/** tabId -> { nodes: Array<AxNode>, attached: boolean } */
+/** tabId → current AX references and attachment state. */
 const tabState = new Map()
 
 // 只注册一次：每次 attach 都加监听会随标签/重连无限累积，并持有整棵 AX 树。
@@ -79,7 +74,7 @@ function connect() {
   setTimeout(hello, 3000)
   const helloInterval = setInterval(() => { if (port !== current) { clearInterval(helloInterval); return } hello() }, 15000)
   current.onMessage.addListener((message) => {
-    void handle(message)
+    void handle(current, message)
   })
   current.onDisconnect.addListener(() => {
     const error = chrome.runtime.lastError?.message
@@ -96,7 +91,7 @@ chrome.alarms.create('toushou-keepalive', { periodInMinutes: 0.5 })
 chrome.alarms.onAlarm.addListener(() => connect())
 connect()
 
-async function handle(message) {
+async function handle(connection, message) {
   const id = message && message.id
   if (id === undefined) return
   try {
@@ -106,8 +101,8 @@ async function handle(message) {
     reply({ id, error: String(error && error.message ? error.message : error) })
   }
   function reply(payload) {
-    if (!port) return
-    try { port.postMessage(payload) } catch (error) {
+    if (port !== connection) return
+    try { connection.postMessage(payload) } catch (error) {
       console.debug('[toushou] reply failed:', String(error))
     }
   }
@@ -124,19 +119,22 @@ async function dispatch(method, params) {
     case 'tabs.new': return newTab(params)
     case 'tab.navigate': return navigate(params)
     case 'tab.ax': return snapshot(params)
-    case 'tab.click': return click(params)
-    case 'tab.setValue': return setValue(params)
+    case 'tab.prepare': return prepare(params)
+    case 'tab.commit': return commit(params)
     case 'tab.info': return tabInfo(params)
-    case 'tab.text': return pageText(params)
-    case 'tab.eval': return { tabId: params.tabId, result: await evaluate(params.tabId, params.expression, true) }
     case 'tab.screenshot': return screenshot(params)
     default: throw new Error('Unknown method: ' + method)
   }
 }
 
 async function newTab({ url }) {
-  const tab = await chrome.tabs.create({ url: typeof url === 'string' && url ? url : undefined, active: false });
-  return { tabId: tab.id, windowId: tab.windowId, active: Boolean(tab.active), title: tab.title || '', url: tab.url || '' };
+  const tab = await chrome.tabs.create({ url, active: false })
+  await waitForComplete(tab.id)
+  return tabResult(await getTab(tab.id))
+}
+
+function tabResult(tab) {
+  return { tabId: tab.id, windowId: tab.windowId, active: Boolean(tab.active), title: tab.title || '', url: tab.url || '' }
 }
 
 async function listTabs() {
@@ -151,8 +149,7 @@ async function listTabs() {
 }
 
 async function tabInfo({ tabId }) {
-  const tab = await getTab(tabId)
-  return { tabId, url: tab.url || '', title: tab.title || '' }
+  return { tabId, ...await runPage(tabId, 'identity') }
 }
 
 async function getTab(tabId) {
@@ -162,13 +159,11 @@ async function getTab(tabId) {
   return tab
 }
 
-async function navigate({ tabId, url }) {
-  if (typeof url !== 'string' || !url) throw new Error('url is required')
-  await getTab(tabId)
-  await chrome.tabs.update(tabId, { url })
-  await waitForComplete(tabId)
-  const tab = await chrome.tabs.get(tabId)
-  return { tabId, url: tab.url, title: tab.title || '' }
+async function navigate(params) {
+  await runPage(params.tabId, 'verify', params)
+  await chrome.tabs.update(params.tabId, { url: params.targetUrl })
+  await waitForComplete(params.tabId)
+  return tabResult(await getTab(params.tabId))
 }
 
 function waitForComplete(tabId, timeoutMs = 15000) {
@@ -191,7 +186,7 @@ function waitForComplete(tabId, timeoutMs = 15000) {
 }
 
 async function ensureAttached(tabId) {
-  const state = tabState.get(tabId) || { nodes: [], attached: false }
+  const state = tabState.get(tabId) || { nodes: new Map(), attached: false }
   tabState.set(tabId, state)
   if (state.attached) return state
   await new Promise((resolve, reject) => {
@@ -223,128 +218,162 @@ const INTERESTING_ROLES = new Set([
  * uses. Nodes are numbered and clickable by index; the full node table is
  * kept for backendNodeId-based mouse events.
  */
-async function snapshot({ tabId }) {
-  const tab = await getTab(tabId)
+async function snapshot(params) {
+  const tabId = params.tabId
+  await runPage(tabId, 'verify', params)
   const state = await ensureAttached(tabId)
   await cdp(tabId, 'Accessibility.enable').catch(() => undefined)
   const { nodes } = await cdp(tabId, 'Accessibility.getFullAXTree')
-  state.nodes = nodes || []
+  await runPage(tabId, 'verify', params)
+  state.documentId = params.documentId
+  state.nodes.clear()
+  const indexBase = crypto.getRandomValues(new Uint32Array(1))[0]
   const lines = []
-  state.nodes.forEach((node, index) => {
-    if (node.ignored) return
+  const visibleNodes = nodes || []
+  visibleNodes.forEach((node, index) => {
+    if (node.ignored || lines.length >= 400) return
     const role = node.role?.value || ''
-    const name = node.name?.value || ''
-    const value = node.value?.value
-    const nameText = typeof name === 'string' ? name : ''
+    const name = node.name?.value
+    const nameText = typeof name === 'string' ? name.slice(0, 160) : ''
     if (!nameText && !INTERESTING_ROLES.has(role)) return
-    const valueText = value === undefined || value === null ? '' : ` = ${JSON.stringify(String(value))}`
-    lines.push(`${index}\t${role}\t${JSON.stringify(nameText)}${valueText}`)
+    // AX values can contain saved/autofilled form data. Only return labels.
+    const reference = indexBase + index
+    if (node.backendDOMNodeId) state.nodes.set(reference, node.backendDOMNodeId)
+    lines.push(reference + '\t' + role + '\t' + JSON.stringify(nameText))
   })
-  return { tabId, title: tab.title || '', url: tab.url || '', text: lines.join('\n'), nodes: state.nodes.length }
+  return { tabId, url: params.url, text: lines.join('\n'), nodes: nodes?.length ?? 0 }
 }
 
-async function click(params) {
-  const { tabId, nodeId, text, approved } = params || {}
-  await assertAdApproval(tabId, approved)
-  await getTab(tabId)
-  const state = await ensureAttached(tabId)
-  if (!state.nodes.length) await snapshot({ tabId })
-  let index = Number.isInteger(nodeId) ? nodeId : -1
-  if (index < 0 && typeof text === 'string' && text) {
-    index = state.nodes.findIndex(node => {
-      const name = node.name?.value
-      return typeof name === 'string' && name.includes(text) && node.backendDOMNodeId
-    })
+async function prepare(params) {
+  let backendNodeId
+  if (params.action === 'click' && Number.isInteger(params.nodeId)) {
+    const state = tabState.get(params.tabId)
+    backendNodeId = state?.documentId === params.documentId ? state.nodes.get(params.nodeId) : undefined
+    if (!backendNodeId) throw new Error('控件编号已失效，请重新读取页面')
   }
-  if (index < 0) {
-    // Fallback for text that is not exposed through AX.
-    if (typeof text === 'string' && text) return domClickByText(tabId, text)
-    throw new Error('No accessibility node matched')
-  }
-  const node = state.nodes[index]
-  if (!node || !node.backendDOMNodeId) throw new Error('Node has no backendDOMNodeId')
-  // 后台标签页（不可见）会吞掉 CDP 合成的鼠标事件；优先用 DOM 点击，
-  // 只有 DOM 点击不可用时才回退到真实鼠标事件。
-  const domClicked = await domClickNode(tabId, node.backendDOMNodeId).catch(() => false)
-  if (domClicked) {
-    return { tabId, clicked: { index, role: node.role?.value || '', name: node.name?.value || '', mode: 'dom' } }
-  }
-  await cdp(tabId, 'DOM.enable').catch(() => undefined)
-  const { model } = await cdp(tabId, 'DOM.getBoxModel', { backendNodeId: node.backendDOMNodeId })
-  const quad = model.content
-  const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4
-  const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4
-  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
-  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
-  return { tabId, clicked: { index, role: node.role?.value || '', name: node.name?.value || '', x, y } }
+  return runPage(params.tabId, 'prepare', params, backendNodeId)
 }
 
-async function domClickNode(tabId, backendNodeId) {
-  await cdp(tabId, 'DOM.enable').catch(() => undefined)
-  const { object } = await cdp(tabId, 'DOM.resolveNode', { backendNodeId })
-  const objectId = object && object.objectId
-  if (!objectId) return false
-  const result = await cdp(tabId, 'Runtime.callFunctionOn', {
-    objectId,
-    functionDeclaration: 'function () { this.click(); return true; }',
-    returnByValue: true
-  })
-  return Boolean(result && result.result && result.result.value === true)
-}
-
-async function domClickByText(tabId, text) {
-  const expression = `(() => {
-    const wanted = ${JSON.stringify(text)};
-    const candidates = Array.from(document.querySelectorAll('button, a, input, [role=button], [role=link]'));
-    const element = candidates.find(node => (node.innerText || node.value || node.getAttribute('aria-label') || '').trim().includes(wanted));
-    if (!element) return { ok: false };
-    element.click();
-    return { ok: true, tag: element.tagName, text: (element.innerText || element.value || '').trim() };
-  })()`
-  return { tabId, clicked: await evaluate(tabId, expression, true) }
-}
-
-async function setValue(params) {
-  const { tabId, selector, placeholder, value, approved } = params || {}
-  await assertAdApproval(tabId, approved)
-  await getTab(tabId)
-  const expression = `(() => {
-    const selector = ${JSON.stringify(selector || '')};
-    const placeholder = ${JSON.stringify(placeholder || '')};
-    const value = ${JSON.stringify(String(value ?? ''))};
-    const element = selector
-      ? document.querySelector(selector)
-      : Array.from(document.querySelectorAll('input, textarea')).find(node => (node.getAttribute('placeholder') || '').includes(placeholder));
-    if (!element) return { ok: false };
-    const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value);
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true, value: element.value };
-  })()`
-  return { tabId, result: await evaluate(tabId, expression, true) }
-}
-
-async function pageText({ tabId }) {
-  await getTab(tabId)
-  const text = await evaluate(tabId, 'document.body ? document.body.innerText : ""')
-  return { tabId, text: typeof text === 'string' ? text : '' }
-}
-
-async function screenshot({ tabId }) {
-  await getTab(tabId)
+async function runPage(tabId, command, params = {}, backendNodeId) {
+  const tab = await getTab(tabId)
+  if (tab.pendingUrl) throw new Error('页面正在导航，请重新查看')
   await ensureAttached(tabId)
+  const { frameTree } = await cdp(tabId, 'Page.getFrameTree')
+  const { executionContextId } = await cdp(tabId, 'Page.createIsolatedWorld', {
+    frameId: frameTree.frame.id, worldName: 'ToushouBridge'
+  })
+  const request = {
+    functionDeclaration: pageAccess.toString(),
+    arguments: [{ value: command }, { value: params }],
+    returnByValue: true
+  }
+  let objectId
+  try {
+    if (backendNodeId) {
+      const { object } = await cdp(tabId, 'DOM.resolveNode', { backendNodeId, executionContextId })
+      objectId = object?.objectId
+      if (!objectId) throw new Error('控件已失效，请重新读取页面')
+    }
+    const response = await cdp(tabId, 'Runtime.callFunctionOn', { ...request, ...(objectId ? { objectId } : { executionContextId }) })
+    const result = response.result?.value
+    if (response.exceptionDetails || !result) throw new Error('页面已变化，请重新查看后操作')
+    if (result.error) throw new Error(result.error)
+    return result
+  } finally {
+    if (objectId) await cdp(tabId, 'Runtime.releaseObject', { objectId }).catch(() => undefined)
+  }
+}
+
+async function screenshot(params) {
+  const { tabId } = params
+  await runPage(tabId, 'verify', params)
   await cdp(tabId, 'Page.enable').catch(() => undefined)
   const { data } = await cdp(tabId, 'Page.captureScreenshot', { format: 'png' })
+  await runPage(tabId, 'verify', params)
   return { tabId, data }
 }
 
-/** Evaluate in the tab. Plain tabs use the debugger Runtime; this works for pages without content-script access. */
-async function evaluate(tabId, expression, awaitPromise = false) {
-  await ensureAttached(tabId)
-  const result = await cdp(tabId, 'Runtime.evaluate', {
-    expression, returnByValue: true, awaitPromise
-  })
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || 'Evaluation failed')
-  return result.result?.value
+async function commit(params) {
+  if (isAdPlatformUrl(params.url) && params.approved !== true) {
+    throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
+  }
+  return { tabId: params.tabId, ...await runPage(params.tabId, 'commit', params) }
+}
+
+// Runs in the extension's isolated world. Keep the document check and DOM
+// action synchronous so a stale approval cannot be applied to a replacement.
+function pageAccess(command, params) {
+  const key = '__toushouBridgePage'
+  if (!globalThis[key]) {
+    globalThis[key] = {
+      id: Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join(''),
+      targets: new Map()
+    }
+    addEventListener('pagehide', () => { delete globalThis[key] }, { once: true })
+  }
+  const state = globalThis[key]
+  if (!['http:', 'https:'].includes(location.protocol)) return { error: '只支持 HTTP 和 HTTPS 页面' }
+  if (command === 'identity') return { documentId: state.id, url: location.href, title: document.title.slice(0, 240) }
+  if (state.id !== params.documentId || location.href !== params.url) return { error: '页面已变化，请重新查看后操作' }
+  if (command === 'verify') return { ok: true }
+  const label = el => {
+    const actionInput = el instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(el.type)
+    const formControl = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable || el.getAttribute('role') === 'textbox'
+    const visibleLabel = actionInput ? el.getAttribute('value') : formControl ? '' : el.innerText
+    return String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || visibleLabel || el.alt || el.tagName)
+      .trim().replace(/\s+/g, ' ').slice(0, 160)
+  }
+  const isSensitive = el => el instanceof HTMLInputElement &&
+    (el.type === 'password' || /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc)(\s|$)/i.test(el.autocomplete))
+  const fingerprint = el => JSON.stringify([
+    el.tagName, label(el), el.getAttribute('role'), el.getAttribute('type'),
+    el.getAttribute('href'), el.getAttribute('formaction'), el.form?.action,
+    el.form?.method, el.getAttribute('name')
+  ])
+  if (command === 'prepare') {
+    let element
+    if (params.action === 'click') {
+      if (Number.isInteger(params.nodeId)) {
+        element = this?.ownerDocument === document ? this : undefined
+      } else {
+        const matches = Array.from(document.querySelectorAll('button,a,input,[role=button],[role=link]')).filter(el =>
+          label(el).includes(params.text)
+        )
+        if (matches.length !== 1) return { error: '请先读取页面并选择唯一控件' }
+        element = matches[0]
+      }
+    } else if (params.action === 'type') {
+      element = params.selector ? document.querySelector(params.selector) :
+        Array.from(document.querySelectorAll('input, textarea')).find(el => (el.getAttribute('placeholder') || '').includes(params.placeholder))
+    }
+    if (!element || !element.isConnected || element.ownerDocument !== document || isSensitive(element) || element.disabled ||
+        (params.action === 'click' && typeof element.click !== 'function') ||
+        (params.action === 'type' && (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) || element.readOnly))) {
+      return { error: '没有找到可操作的安全控件，请重新查看页面' }
+    }
+    const targetId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+    if (state.targets.size >= 32) state.targets.delete(state.targets.keys().next().value)
+    state.targets.set(targetId, { element, action: params.action, fingerprint: fingerprint(element), expiresAt: Date.now() + 120000 })
+    return { targetId, label: label(element) }
+  }
+  if (command === 'commit') {
+    const target = state.targets.get(params.targetId)
+    state.targets.delete(params.targetId)
+    const element = target?.element
+    if (!target || target.action !== params.action || target.expiresAt < Date.now() || !element.isConnected ||
+        element.ownerDocument !== document || element.disabled || isSensitive(element) || fingerprint(element) !== target.fingerprint) {
+      return { error: '待确认的控件已变化，请重新查看页面' }
+    }
+    if (params.action === 'click') {
+      element.click()
+      return { clicked: { mode: 'dom' } }
+    }
+    if (element.readOnly) return { error: '输入框已变为只读' }
+    const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, String(params.value ?? ''))
+    element.dispatchEvent(new Event('input', { bubbles: true }))
+    element.dispatchEvent(new Event('change', { bubbles: true }))
+    return { result: { ok: true } }
+  }
+  return { error: '未知的页面操作' }
 }

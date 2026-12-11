@@ -1,5 +1,5 @@
 // 本地预览：注册投手 Chrome 桥的原生消息主机（Chromium 家族 + Firefox）。
-// 用法：node scripts/install-chrome-bridge.cjs
+// 先用 node build/pack-chrome-bridge.cjs 本地编译，再运行安装脚本。
 // 撤销：node scripts/uninstall-chrome-bridge.cjs
 //
 // 与主进程 installChromeBridgeHost() 写入同一份清单路径和注册表项；
@@ -30,7 +30,7 @@ const extensionId = [...digest.subarray(0, 16)]
   .join('')
 
 if (!fs.existsSync(hostPath)) {
-  console.error('缺少原生消息主机：', hostPath)
+  console.error('请先运行 node build/pack-chrome-bridge.cjs。缺少原生消息主机：', hostPath)
   process.exit(1)
 }
 fs.mkdirSync(userDataDir, { recursive: true })

@@ -15,7 +15,8 @@
   "afterPack": "build/afterPack.cjs",
   "files": [
     "dist-electron",
-    "resources"
+    "resources",
+    "!resources/chrome-bridge-native-host/**"
   ],
   "extraResources": [
     {
@@ -97,10 +98,6 @@
     {
       "from": "resources/chrome-bridge-firefox-extension",
       "to": "chrome-bridge-firefox-extension"
-    },
-    {
-      "from": "resources/chrome-bridge-native-host",
-      "to": "chrome-bridge-native-host"
     },
     {
       "from": "resources/figma-skills",

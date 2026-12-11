@@ -12,7 +12,7 @@ Windows 侧已完整实现并验证。macOS 目前**只有界面与协议骨架*
 
 | 能力 | Windows（已实现） | macOS（待补） |
 | --- | --- | --- |
-| 原生主机 | `resources/chrome-bridge-native-host/host.exe`（C#） | 编译成 `resources/chrome-bridge-native-host/host`（无扩展名，建议 Go） |
+| 原生主机 | Windows 打包时从 `build/chrome-bridge-host/host.cs` 构建 | 编译成 `resources/chrome-bridge-native-host/host`（无扩展名，建议 Go） |
 | 传输通道 | 命名管道 `\\.\pipe\toushou-chrome-bridge` | Unix domain socket：`<userData>/chrome-bridge/bridge.sock` |
 | 主机注册 | HKCU `...\NativeMessagingHosts\com.toushou.chrome_bridge` | 写清单 JSON 到各浏览器的 `NativeMessagingHosts` 目录 |
 | 浏览器识别 | 父进程名（chrome/msedge/brave/...） | 父进程名（`ps -o comm= -p <ppid>`，小写后上报） |
@@ -28,10 +28,13 @@ Windows 侧已完整实现并验证。macOS 目前**只有界面与协议骨架*
 - 原生主机连上通道后**先发起认证**（双向）：
   ```
   host → app  {"id":0,"method":"auth_challenge","params":{"nonce":"<64 hex>","process":"google chrome"}}
-  app  → host {"id":0,"method":"auth_response","params":{"mac":"<hmac-sha256(token, nonce) hex>","nonce":"<app nonce>"}}
-  host → app  {"id":0,"method":"auth_confirm","params":{"mac":"<hmac-sha256(token, app nonce) hex>"}}
+  app  → host {"id":0,"method":"auth_response","params":{"mac":"<app proof hex>","nonce":"<app nonce>"}}
+  host → app  {"id":0,"method":"auth_confirm","params":{"mac":"<host proof hex>"}}
   app  → host {"id":0,"method":"hello_request","params":{}}
   ```
+  - 认证消息由协议名 `toushou.chrome-bridge.v2`、发送方角色（`app` 或 `host`）、
+    host nonce、app nonce 和小写进程名组成，各字段用单个换行连接。双方以令牌为 HMAC-SHA256 密钥，
+    将证明编码为小写十六进制。
   - `process` 是拉起主机的浏览器父进程名（小写），用于识别 Brave 等 UA 无法区分的浏览器；
     Chromium 在 Windows 通过 `cmd.exe` 启动主机，主机需沿进程树向上找浏览器进程名。
   - `token` 从 token 文件读取（应用每次启动管道时轮换）；双方都要用 HMAC 证明自己持有 token，
