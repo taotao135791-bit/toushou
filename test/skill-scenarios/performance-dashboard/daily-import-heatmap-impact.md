@@ -30,7 +30,7 @@ The user confirms CPI is spend divided by attributed installs, D1 retention uses
 
 ### Next-day import
 
-The next media upload contains 2026-10-02 for both groups. Before its attribution file arrives, stage the media file without committing either source and tell the user which report to upload next. Keep the analysis date at 2026-10-01 and mark 2026-10-02 as awaiting attribution. Once the attribution report matches, offer one “Update dashboard” button. Saving advances the analysis date to 2026-10-02. Reimporting the exact same files does not double-count them. A separate media file changes the spend of G-1 on 2026-10-01. Show the affected date and the proposed change before overwriting that historical value.
+The next media upload contains 2026-10-02 for both groups. Before its attribution file arrives, stage the media file without committing either source and tell the user which report to upload next. Keep the analysis date at 2026-10-01 and mark 2026-10-02 as awaiting attribution. Once the attribution report matches, offer one “Update dashboard” button. Saving advances the analysis date to 2026-10-02. Reimporting the exact same files does not double-count them. A separate media file changes the spend of G-1 on 2026-10-01. Show the affected date and both values before overwriting that historical value. Canceling leaves both sources unchanged. In another upload, two media rows share a new date, campaign and group key but report different spend. Flag the conflict and keep history unchanged until the row is resolved or the file is replaced.
 
 In a variant, the attribution sheet includes `Install Date` and `Retention rate 1 days` with a decimal such as `0.25`. The media export includes a footer labelled `Total of 2 results` with no group ID. The importer selects the valid date column, ignores the footer and reaches the same one-click update. Remove the date column and the page explains how to export a daily report containing the install date. Add two plausible date columns and the page shows only the date selector needing confirmation, while retaining the staged media file.
 
@@ -44,7 +44,7 @@ In a variant, the attribution sheet includes `Install Date` and `Retention rate 
 - The entity × date heatmap must distinguish zero, missing, and pending values; clicking a group must open its daily trend and detail rows.
 - The default seven-day window ends on the latest complete date for the selected KPI and includes six preceding calendar dates; it must not skip gaps or hide that complete date behind a later incomplete source date.
 - If the overview shows only a short priority list, it must label the visible count and total count and link to the full ranking and heatmap; those views retain every entity in the active scope.
-- Files must parse without a network connection. Deduplication, confirmation of historical corrections, and persistent local history are required. Date mapping, row counts and diagnostics stay collapsed during a routine update.
+- Files must parse without a network connection. Deduplication, confirmation of historical corrections, resolution of conflicting keys in the staged batch, and persistent local history are required. Date mapping, row counts and diagnostics stay collapsed during a routine update.
 - The delivered dashboard is a self-contained HTML file or a complete ZIP that contains its entry HTML and every local dependency; a loose HTML file with missing scripts or data assets is not a valid handoff.
 
 ## Review focus
