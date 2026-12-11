@@ -126,6 +126,41 @@ app.whenReady().then(async () => {
     await checkCompactionInTranscript('finishAutoCompact')
     await js('window.chatPerfFixture.finishImageTest()')
     await frame()
+    phase = 'send attachment-only messages and keep the draft on failure'
+    const composerField = `document.querySelector('.chat-composer textarea')`
+    const removeAttachment = `document.querySelector('.chat-composer [aria-label="Remove attachment"]')`
+    const sendAttachment = `document.querySelector('.chat-composer [aria-label="Send"]')`
+    const sendDisabled = `${sendAttachment}?.getAttribute('aria-disabled') === 'true'`
+    const dropAttachment = async name => {
+      await js(`(() => {
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['synthetic'], ${JSON.stringify(name)}))
+        ${composerField}.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+      })()`)
+      await waitFor(`!!${removeAttachment} && ${composerField}.value === ''`)
+    }
+    await dropAttachment('report final.pdf')
+    if (await js(sendDisabled)) throw new Error('A staged file should enable Send with an empty input')
+    await js(`${removeAttachment}.click()`)
+    await waitFor(sendDisabled)
+    await dropAttachment('report final.pdf')
+    await js(`window.chatPerfFixture.failNextSend = true; ${sendAttachment}.click()`)
+    await waitFor(`window.chatPerfFixture.sentText === '@/synthetic/current/report final.pdf' && !!${removeAttachment} && !(${sendDisabled})`)
+    await js(`window.chatPerfFixture.sentText = ''; ${composerField}.focus()`)
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+    await waitFor(`window.chatPerfFixture.sentText === '@/synthetic/current/report final.pdf' && !${removeAttachment}`)
+    phase = 'steer and queue attachment-only messages during a reply'
+    await dropAttachment('supplement.xlsx')
+    await js(`document.querySelector('.chat-composer [aria-label="Steer now"]').click()`)
+    await waitFor(`window.chatPerfFixture.steeredText === '@/synthetic/current/supplement.xlsx' && !${removeAttachment}`)
+    await dropAttachment('next.csv')
+    await js(`document.querySelector('.chat-composer [aria-label^="Queue ·"]').click()`)
+    await waitFor(`!!document.querySelector('.chat-composer [title="@/synthetic/current/next.csv"]') && !${removeAttachment}`)
+    await js('window.chatPerfFixture.finishTurnAndDrainQueue()')
+    await waitFor(`window.chatPerfFixture.sentText === '@/synthetic/current/next.csv' && !document.querySelector('.chat-composer [title="@/synthetic/current/next.csv"]')`)
+    await js('window.chatPerfFixture.finishImageTest()')
+    await frame()
     phase = 'DeepSeek session thinking selector'
     const modelTrigger = `document.querySelector('[data-model-thinking-toggle]')`
     const thinkingTrigger = modelTrigger
