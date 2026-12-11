@@ -105,22 +105,33 @@ export default function ChromeBridgeSection() {
   useEffect(() => { void load().catch(() => undefined) }, [])
 
   const toggle = async (enabled: boolean) => {
+    setOpenError('')
     setPending(true)
     try {
       const next = await window.electronAPI.chromeBridgeSetEnabled(enabled)
+      if (!next) return
       setPolicy(next)
       await refreshInfo()
       window.dispatchEvent(new Event('toushou:bridge-policy-changed'))
+    } catch (error) {
+      setOpenError(error instanceof Error ? error.message : String(error))
     } finally { setPending(false) }
   }
 
   const save = async () => {
-    const next = await window.electronAPI.chromeBridgePolicySet(allowed.split('\n'), blocked.split('\n'))
-    setPolicy(next)
-    setAllowed(next.allowedHosts.join('\n'))
-    setBlocked(next.blockedHosts.join('\n'))
-    setSaved(true)
-    setTimeout(() => setSaved(false), 2000)
+    setSaved(false)
+    setOpenError('')
+    try {
+      const next = await window.electronAPI.chromeBridgePolicySet(allowed.split('\n'), blocked.split('\n'))
+      if (!next) return
+      setPolicy(next)
+      setAllowed(next.allowedHosts.join('\n'))
+      setBlocked(next.blockedHosts.join('\n'))
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch (error) {
+      setOpenError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   const openPage = async (target: SetupTarget) => {
@@ -148,6 +159,7 @@ export default function ChromeBridgeSection() {
     setStaging(target.browser)
     try {
       const result = await window.electronAPI.chromeBridgePrepareExtension(target.browser)
+      if (!result) return
       setStaged(prev => ({ ...prev, [target.browser]: result }))
       setGuide(target.browser)
       await navigator.clipboard.writeText(result.importPath).catch(() => undefined)
@@ -203,7 +215,7 @@ export default function ChromeBridgeSection() {
     }
   }
 
-  const enabled = policy?.enabled ?? true
+  const enabled = policy?.enabled ?? false
   const environmentStatus = (env: BridgeEnvironment) => env.supported
     ? t('settings.chromeBridge.envSupported', { label: env.label })
     : env.planned
@@ -368,14 +380,14 @@ export default function ChromeBridgeSection() {
       <div className="py-2.5">
         <label className="block text-[13px] text-cream" htmlFor="chrome-bridge-allow">{t('settings.chromeBridge.allow')}</label>
         <textarea id="chrome-bridge-allow" value={allowed} onChange={(event) => setAllowed(event.target.value)} rows={3}
-          placeholder={'example.com\n*.internal.example'} disabled={!enabled}
+          placeholder={'example.com\n*.internal.example'}
           className="mt-1 w-full resize-y rounded-lg border border-line bg-ink-800 px-2.5 py-1.5 font-mono text-[12px] text-cream outline-none focus:border-accent disabled:opacity-50" />
         <label className="mt-2 block text-[13px] text-cream" htmlFor="chrome-bridge-block">{t('settings.chromeBridge.block')}</label>
         <textarea id="chrome-bridge-block" value={blocked} onChange={(event) => setBlocked(event.target.value)} rows={3}
-          placeholder={'bank.example.com'} disabled={!enabled}
+          placeholder={'bank.example.com'}
           className="mt-1 w-full resize-y rounded-lg border border-line bg-ink-800 px-2.5 py-1.5 font-mono text-[12px] text-cream outline-none focus:border-accent disabled:opacity-50" />
         <div className="mt-2 flex items-center gap-2">
-          <button type="button" onClick={() => void save()} disabled={!enabled}
+          <button type="button" onClick={() => void save()}
             className="rounded-lg border border-line bg-overlay px-3 py-1.5 text-[12px] text-cream hover:bg-overlay-strong disabled:opacity-50">
             {t('settings.chromeBridge.save')}
           </button>

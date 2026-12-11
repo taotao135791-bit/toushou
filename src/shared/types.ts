@@ -1975,7 +1975,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bundledPackages: {},
   feishuExperimentalPersonalAgentRegistration: true,
   showDevChrome: false,
-  chromeBridgeEnabled: true,
+  chromeBridgeEnabled: false,
   chromeBridgeAllowedHosts: [],
   chromeBridgeBlockedHosts: [],
   scheduledTasks: [],

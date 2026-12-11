@@ -556,9 +556,9 @@ export interface ElectronAPI {
   /** Chrome bridge (local preview): native messaging host info. */
   chromeBridgeInfo: () => Promise<{ extensionPath: string; firefoxExtensionPath: string; extensionId: string; hostPath: string; manifestPath: string; firefoxManifestPath: string; registered: boolean; connected: boolean; browsers: Array<{ browser: string; extension?: string; version?: string }> }>
   /** 一键开关：关闭时停掉管道并拒绝所有桥接动作。 */
-  chromeBridgeSetEnabled: (enabled: boolean) => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] }>
+  chromeBridgeSetEnabled: (enabled: boolean) => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] } | null>
   chromeBridgePolicyGet: () => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] }>
-  chromeBridgePolicySet: (allowed: string[], blocked: string[]) => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] }>
+  chromeBridgePolicySet: (allowed: string[], blocked: string[]) => Promise<{ enabled: boolean; allowedHosts: string[]; blockedHosts: string[] } | null>
   chromeBridgeOpenAudit: () => Promise<void>
   /** 扩展安装引导：每个浏览器的扩展页地址、本机是否安装、要导入的扩展路径。 */
   chromeBridgeSetupTargets: () => Promise<Array<{ browser: string; url: string; installed: boolean; staged: boolean; stagedVersion?: string; stagedPath?: string; importPath?: string }>>
@@ -566,7 +566,7 @@ export interface ElectronAPI {
   chromeBridgeOpenExtensionPage: (browser: string) => Promise<{ opened: boolean; url: string; error?: string }>
   chromeBridgeRevealExtension: (browser: string) => Promise<void>
   /** 复制扩展文件到 userData 并注册原生主机，返回导入路径与版本。 */
-  chromeBridgePrepareExtension: (browser: string) => Promise<{ browser: string; extensionPath: string; importPath: string; version: string; hostRegistered: boolean; error?: string }>
+  chromeBridgePrepareExtension: (browser: string) => Promise<{ browser: string; extensionPath: string; importPath: string; version: string; hostRegistered: boolean; error?: string } | null>
   /** 对每个已连接浏览器发一次 ping，检查扩展是否真的响应。 */
   chromeBridgeProbe: () => Promise<Array<{ browser: string; extension?: string; version?: string; responsive: boolean; error?: string }>>
   /** 当前运行环境：Windows 显示注册表安装；macOS 显示待接入内容。 */

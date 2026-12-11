@@ -93,7 +93,7 @@ export function chromeBridgePolicy(): ChromeBridgePolicy {
 }
 
 /** 把用户输入统一成域名：接受完整 URL、`*.example.com`、带端口/路径的写法。 */
-function normalizeHostEntry(raw: string): string {
+export function normalizeHostEntry(raw: string): string {
   let value = raw.trim().toLowerCase()
   if (!value) return ''
   if (/^[a-z][a-z0-9+.-]*:\/\//.test(value)) {
