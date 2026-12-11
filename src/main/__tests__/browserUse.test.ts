@@ -13,9 +13,9 @@ vi.mock('../fbReadingAccounts', () => ({
   listFbReadingAccounts: () => [
     {
       id: 'a1',
-      alias: '三国IOS',
-      act: '2131017261144314',
-      businessId: '1734414010144999',
+      alias: '示例-IOS',
+      act: '9000000000000101',
+      businessId: '9000000000000201',
       createdAt: 1
     }
   ]
@@ -35,7 +35,7 @@ import {
   type FbReadOnce
 } from '../browserUse'
 import { parseFbAdsCampaignsSnapshot } from '../../shared/fbAdsParser'
-import { REAL_CAMPAIGNS_TEXT, REAL_URL } from '../../shared/fbAdsParser.test'
+import { SYNTHETIC_CAMPAIGNS_TEXT, SYNTHETIC_CAMPAIGNS_URL } from '../../shared/fbAdsParser.test'
 
 describe('account switcher portfolio row scripts', () => {
   it('keeps repeated numeric portfolio counts distinct and clicks the matching occurrence', () => {
@@ -90,7 +90,7 @@ describe('board refresh admission and failures', () => {
 
   it('joins repeated clicks and refuses a different refresh while the panel is in use', async () => {
     const execute = prepare()
-    const ref = { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' }
+    const ref = { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' }
     const first = refreshBoardFbReading(ref, 'last3')
     expect(refreshBoardFbReading(ref, 'last3')).toBe(first)
     expect(await refreshBoardFbReading(ref, 'last7')).toEqual({ ok: false, error: 'browser-busy' })
@@ -130,7 +130,7 @@ describe('board refresh admission and failures', () => {
     const execute = prepare()
     vi.mocked(loadBrowserPanelUrl).mockRejectedValueOnce(new Error('ERR_NETWORK_CHANGED (-21) loading private URL'))
     const result = refreshBoardFbReading(
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' },
+      { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' },
       'last3'
     )
     await vi.advanceTimersByTimeAsync(300)
@@ -157,7 +157,7 @@ describe('board refresh admission and failures', () => {
       executeJavaScript: execute
     } } as unknown as NonNullable<ReturnType<typeof getActiveBrowserPanel>>)
     const result = refreshBoardFbReading(
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' },
+      { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' },
       'last3'
     )
     await vi.advanceTimersByTimeAsync(35_000)
@@ -186,7 +186,7 @@ describe('board refresh admission and failures', () => {
       executeJavaScript: execute
     } } as unknown as NonNullable<ReturnType<typeof getActiveBrowserPanel>>)
     const result = refreshBoardFbReading(
-      { alias: '三国IOS', act: '2131017261144314', businessId: '1734414010144999' },
+      { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' },
       'last3'
     )
     await vi.advanceTimersByTimeAsync(70_000)
@@ -276,9 +276,9 @@ describe('parseBrowserUseRequest', () => {
 
   it('accepts history with a bounded account id and limit', () => {
     expect(parseBrowserUseRequest({ action: 'history' })).toEqual({ action: 'history', accountId: undefined, limit: 10 })
-    expect(parseBrowserUseRequest({ action: 'history', accountId: '2131017261144314', limit: 20 })).toEqual({
+    expect(parseBrowserUseRequest({ action: 'history', accountId: '9000000000000101', limit: 20 })).toEqual({
       action: 'history',
-      accountId: '2131017261144314',
+      accountId: '9000000000000101',
       limit: 20
     })
     expect(parseBrowserUseRequest({ action: 'history', accountId: 'abc', limit: 999 })).toEqual({
@@ -360,22 +360,22 @@ describe('SCROLL_SCRIPT', () => {
 })
 
 describe('FB_ADS_TABLE_SNAPSHOT_SCRIPT', () => {
-  const runSnapshot = (doc: unknown, url = REAL_URL) => {
+  const runSnapshot = (doc: unknown, url = SYNTHETIC_CAMPAIGNS_URL) => {
     const source = FB_ADS_TABLE_SNAPSHOT_SCRIPT.replace(/${MAX_TEXT_CHARS}/g, '20000')
     return new Function('document', 'location', 'return ' + source)(doc, { href: url }) as { text: string }
   }
 
   it('rebuilds one table when frozen campaign names have no innerText', () => {
-    const names = REAL_CAMPAIGNS_TEXT.split('\n').filter((line) => line.startsWith('adtiger_'))
-    const namelessPage = names.reduce((text, name) => text.replace(name + '\n', ''), REAL_CAMPAIGNS_TEXT)
+    const names = SYNTHETIC_CAMPAIGNS_TEXT.split('\n').filter((line) => line.startsWith('demo_campaign_'))
+    const namelessPage = names.reduce((text, name) => text.replace(name + '\n', ''), SYNTHETIC_CAMPAIGNS_TEXT)
     const headerCells = ['关/开', '广告系列', '已花费金额', '单次应用安装费用', 'CPM（千次展示费用）', '成效', '点击量（全部）', '点击率（全部）', '单次点击费用（全部）', '应用安装量', '移动应用安装量', '投放', '操作', '归因设置', '单次成效费用', '预算', '定制列...']
     const rows = [
       { cells: headerCells.map((text) => ({ innerText: text, textContent: text })) },
       ...names.map((name) => {
-        const start = REAL_CAMPAIGNS_TEXT.indexOf(name)
-        const later = names.map((other) => REAL_CAMPAIGNS_TEXT.indexOf(other)).filter((idx) => idx > start)
-        const next = later.length > 0 ? Math.min(...later) : REAL_CAMPAIGNS_TEXT.indexOf('8个广告系列的成效')
-        const values = REAL_CAMPAIGNS_TEXT.slice(start, next).split('\n').slice(1).filter(Boolean)
+        const start = SYNTHETIC_CAMPAIGNS_TEXT.indexOf(name)
+        const later = names.map((other) => SYNTHETIC_CAMPAIGNS_TEXT.indexOf(other)).filter((idx) => idx > start)
+        const next = later.length > 0 ? Math.min(...later) : SYNTHETIC_CAMPAIGNS_TEXT.indexOf('8个广告系列的成效')
+        const values = SYNTHETIC_CAMPAIGNS_TEXT.slice(start, next).split('\n').slice(1).filter(Boolean)
         return {
           cells: [
             { innerText: '', textContent: name },
@@ -383,7 +383,7 @@ describe('FB_ADS_TABLE_SNAPSHOT_SCRIPT', () => {
           ]
         }
       }),
-      { cells: [{ innerText: '8个广告系列的成效', textContent: '8个广告系列的成效' }, { innerText: '$3,146.47', textContent: '$3,146.47' }, { innerText: '总花费', textContent: '总花费' }] }
+      { cells: [{ innerText: '8个广告系列的成效', textContent: '8个广告系列的成效' }, { innerText: '$1,578.98', textContent: '$1,578.98' }, { innerText: '总花费', textContent: '总花费' }] }
     ]
     const snapshot = runSnapshot({
       querySelector: () => ({ innerText: namelessPage }),
@@ -399,7 +399,7 @@ describe('FB_ADS_TABLE_SNAPSHOT_SCRIPT', () => {
       },
       title: 'Ads Manager'
     })
-    const parsed = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: snapshot.text })
+    const parsed = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: snapshot.text })
     expect(parsed?.rows).toHaveLength(8)
     expect(parsed?.rows.map((row) => row.name)).toEqual(names)
   })
@@ -407,7 +407,7 @@ describe('FB_ADS_TABLE_SNAPSHOT_SCRIPT', () => {
 
 describe('collectVirtualizedFbPages', () => {
   const page = (names: string[], count = 13): FbReadOnce<{ campaignCount: number | null; rows: Array<{ name: string }> }> => ({
-    url: REAL_URL,
+    url: SYNTHETIC_CAMPAIGNS_URL,
     title: 'Ads Manager',
     text: names.join('\n'),
     reading: { campaignCount: count, rows: names.map((name) => ({ name })) }

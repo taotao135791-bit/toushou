@@ -48,6 +48,10 @@
       "to": "boards-toolkit"
     },
     {
+      "from": "resources/performance-dashboard-toolkit",
+      "to": "performance-dashboard-toolkit"
+    },
+    {
       "from": "resources/memory-toolkit",
       "to": "memory-toolkit"
     },
