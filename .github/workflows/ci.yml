@@ -60,12 +60,22 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: build/chrome-bridge-host/global.json
+      - name: Build browser bridge host from source
+        run: node build/pack-chrome-bridge.cjs
       - name: Set up Bun for OMP
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
       - name: Install
         run: pnpm install --frozen-lockfile
+      - name: Test browser bridge
+        run: >-
+          pnpm exec vitest run
+          src/main/__tests__/chromeBridge.test.ts
+          src/main/__tests__/chromeBridgeSettingsIpc.test.ts
       - name: Board and conversation UI in Electron
         run: >-
           pnpm exec vitest run
@@ -78,16 +88,6 @@ jobs:
           src/renderer/components/ChatPanelPerf.e2e.test.ts
           src/renderer/lib/transcriptScroll.e2e.test.ts
           src/renderer/pages/SetupWizard.e2e.test.ts
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: build/chrome-bridge-host/global.json
-      - name: Build browser bridge host from source
-        run: node build/pack-chrome-bridge.cjs
-      - name: Test browser bridge
-        run: >-
-          pnpm exec vitest run
-          src/main/__tests__/chromeBridge.test.ts
-          src/main/__tests__/chromeBridgeSettingsIpc.test.ts
       - name: Windows OMP command shim detection
         run: pnpm exec vitest run src/main/__tests__/ompCliDetection.test.ts src/main/__tests__/command.test.ts
       - name: Windows session recovery files and workspace routing
