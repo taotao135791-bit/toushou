@@ -281,6 +281,7 @@ import {
   disconnectCodexMetaConnection,
   openCodexMetaAuthorizationUrl
 } from './integrations/meta/CodexMetaConnection'
+import { requestMetaAdsPluginSetup } from './integrations/meta/CodexMetaPluginSetup'
 import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
 import { removeLegacyMetaAdsConfig } from './metaConnection'
 import {
@@ -1043,6 +1044,8 @@ export function registerIpc() {
     if (typeof url !== 'string' || url.length > 16384) return false
     return openCodexMetaAuthorizationUrl(url)
   })
+
+  ipcMain.handle(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN, requestMetaAdsPluginSetup)
 
   // AppsFlyer uses the same Main-owned grant for its card and read-only tools.
   // Neither official OAuth credentials nor arbitrary tool calls cross this IPC.
