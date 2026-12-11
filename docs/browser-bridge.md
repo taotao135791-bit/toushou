@@ -3,7 +3,7 @@
 让投手 Agent 在**用户现有的浏览器**（Chrome/Edge/Opera/Brave/Vivaldi/Firefox）里后台工作：
 读取页面、点击、输入、导航、截图，复用用户已登录的会话，不抢窗口焦点。
 
-> 状态：本地预览分支（`feat/chrome-bridge`），未发布；安装包包含扩展和原生主机。
+> 状态：尚未发布。Windows 安装包包含扩展和原生主机。
 > 平台：Windows 已完整实现；macOS 只有界面与协议骨架，接入步骤见
 > [`browser-bridge-mac.md`](browser-bridge-mac.md)。设置页会先“识别环境”，
 > 只展示当前平台可用的内容，macOS 未接入前不显示开关与安装按钮。
@@ -27,6 +27,8 @@ Chrome 扩展 (MV3)  <--native messaging-->  host.exe  <--命名管道-->  投�
 - 工具包：`resources/chrome-bridge-toolkit/`（`toushou_bridge_*` 工具 + skill）
 
 ## 一次性安装
+
+新配置默认关闭浏览器桥接。可以先在设置页保存站点规则，再确认开启。安装扩展与保存规则也会单独确认。
 
 1. **在浏览器里加载扩展**（设置 → 浏览器桥接 → 扩展安装 提供快捷入口）：
    - **安装扩展**：把随应用分发的扩展文件复制到 `userData/chrome-bridge/extensions/{chromium|firefox}`，

@@ -84,7 +84,10 @@ jobs:
       - name: Build browser bridge host from source
         run: node build/pack-chrome-bridge.cjs
       - name: Test browser bridge
-        run: pnpm exec vitest run src/main/__tests__/chromeBridge.test.ts
+        run: >-
+          pnpm exec vitest run
+          src/main/__tests__/chromeBridge.test.ts
+          src/main/__tests__/chromeBridgeSettingsIpc.test.ts
       - name: Windows OMP command shim detection
         run: pnpm exec vitest run src/main/__tests__/ompCliDetection.test.ts src/main/__tests__/command.test.ts
       - name: Windows session recovery files and workspace routing

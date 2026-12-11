@@ -86,7 +86,7 @@ export interface ChromeBridgePolicy {
 
 export function chromeBridgePolicy(): ChromeBridgePolicy {
   return {
-    enabled: getStore('chromeBridgeEnabled') !== false,
+    enabled: getStore('chromeBridgeEnabled') === true,
     allowedHosts: getStore('chromeBridgeAllowedHosts') ?? [],
     blockedHosts: getStore('chromeBridgeBlockedHosts') ?? []
   }
