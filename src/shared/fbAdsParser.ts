@@ -10,8 +10,8 @@
  * closed: we extend the dictionary against the archived snapshot instead of
  * guessing a position. Never silently wrong numbers.
  *
- * Shape (verified against a real archived-format capture, 2026-09-11):
- *   账户行:   "COOPLAY-ADT-IOS-03 (2131017261144314)"
+ * Synthetic example of the snapshot layout:
+ *   账户行:   "DEMO-ADS-IOS (9000000000000101)"
  *   日期:     "过去 30 天：2026年8月12日 – 2026年9月10日" (also 今天/昨天)
  *   列头区:   从 "关/开" 起、到 "定制列..." 止（表头驱动取数）
  *   数据行:   camp 名一行 + 连续值行（按表头映射；右侧未渲染列虚拟化裁剪）
@@ -216,7 +216,7 @@ const RESULT_TYPE_LABEL = /^[\u4e00-\u9fff][\u4e00-\u9fff（）()/A-Za-z0-9 ]{0,
  */
 const RESULT_TYPE_LABEL_EN = /^[A-Z][A-Za-z0-9+'&/. -]{2,39}$/
 
-/** "$3,146.47" → 3146.47; "2.61%" → 2.61; "1,110" → 1110; else null. */
+/** "$1,200.50" → 1200.5; "3.25%" → 3.25; "1,250" → 1250; else null. */
 export function parseFbMetricNumber(line: string): number | null {
   const t = line.trim()
   if (t === '—' || t === '-' || t === '') return null

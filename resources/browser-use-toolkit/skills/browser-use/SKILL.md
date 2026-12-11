@@ -47,15 +47,15 @@ browser_snapshot()             → 读正文 + 拿元素 ref 清单
 
 1. **拿数**：实时数用 `browser_report`（verified 才有数字）；趋势/对比用 `fb_history`（本地验证读数历史）
 2. **提议**：把数字整理成 `board-cards` 代码围栏（JSON：`{"version":1,"cards":[...]}`，最多 12 张卡）。常用组合：
-   - metric 卡：`{"type":"metric","title":"FB 近30天总消耗","value":3146.47,"unit":"USD"}`
-   - list 卡：`{"type":"list","title":"广告系列消耗","items":["_008 $499.84","_007 $639.75"]}`
+   - metric 卡：`{"type":"metric","title":"FB 近30天总消耗","value":320,"unit":"USD"}`
+   - list 卡：`{"type":"list","title":"广告系列消耗","items":["示例系列 A $120.00","示例系列 B $200.00"]}`
    - 标题里注明账户与时间范围；数值必须来自工具返回，禁止估算
    - **输出格式就是围栏本身**——在回复正文中直接输出三反引号 board-cards 围栏代码块，聊天会把它渲染成带 Apply 按钮的预览卡：
 
 `````board-cards
 {"version":1,"cards":[
-  {"type":"metric","title":"三国IOS 近30天总消耗","value":3146.47,"unit":"USD"},
-  {"type":"list","title":"广告系列消耗","items":["_008 $499.84"]}
+  {"type":"metric","title":"示例账户近30天总消耗","value":320,"unit":"USD"},
+  {"type":"list","title":"广告系列消耗","items":["示例系列 A $120.00","示例系列 B $200.00"]}
 ]}
 `````
 
@@ -66,21 +66,16 @@ browser_snapshot()             → 读正文 + 拿元素 ref 清单
 
 ## FB 自然语言读数（说人话即可）
 
-用户会用口语下指令，例如"打开 fb 三国那个账户，ios，看这三天开启的 camp 消耗"。你的职责是把口语翻译成**一次 URL 拼装 + browser_report**，全程不反问技术问题。
+用户明确要求用浏览器读数时，先确认账户，再用 **URL + browser_report**。常规 Meta 数据查询走官方 Meta 工具。
 
-### 账户别名表（团队维护，新账户补一行）
+### 确认账户
 
-| 口语说法 | act | business_id | 账户名 |
-|---|---|---|---|
-| 三国 ios / 三国点将令 ios / cooplay ios | 2131017261144314 | 1734414010144999 | COOPLAY-ADT-IOS-03 |
-
-别名解析规则（顺序执行）：
-1. 命中唯一别名 → 直接用对应 act 拼 URL
-2. 未命中 → 打开账户列表页 `adsmanager.facebook.com/adsmanager/manage/accounts?business_id=<bid>` 快照匹配：唯一匹配 → 用；**多个匹配 → 把候选名和编号列给用户选，禁止猜**；零匹配 → 如实说没找到，并列出别名表现有条目
+1. 优先使用本次任务已提供的账户 ID、看板绑定或 Ads Manager 链接。
+2. 只有名称时，用 `toushou_meta_accounts` 查询授权账户，或在已登录的 Ads Manager 账户列表里核对名称和 ID。只有唯一匹配才继续。多个匹配时列出候选供用户选，找不到时请用户从「FB 读数 → 管理账户」添加并选择账户。
 
 ### URL 语法（日期与筛选免点击直达）
 
-基础：`https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=<act>&business_id=<bid>`
+基础：`https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=<act>`。只有来源明确提供 Business ID 时才附加 `&business_id=<bid>`。
 - 时间范围：**date 与 insights_date 必须同时带相同的 `起始日_排他结束日`**。例如读取 9 月 14–16 日：`&date=2026-09-14_2026-09-17&insights_date=2026-09-14_2026-09-17`。URL 结束日是最后统计日的次日；今天也要写到明天。近 N 天沿用不含今天的口径。**不要添加 `last_3d` 等未经验证的预设标记**：`last_3d` 已实测触发“组件加载失败”。读取后必须核对页面实际日期标签与请求一致
 - 只要投放中的系列：`&filter_set=campaign.impressions-NUMBER%5EGREATER_THAN%5E0%1DCAMPAIGN_GROUP_DELIVERY_STATUS-STRING_SET%5EIN%5E%5B%22active%22%5D`
 - 流程固定为：拼 URL → `browser_navigate` → `browser_report`。日期与筛选**全部走 URL 参数**；FB 页面内点击（日期选择器/视图标签）会被只读边界拦截，那是设计行为，不要尝试

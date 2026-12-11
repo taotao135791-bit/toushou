@@ -1,20 +1,21 @@
 import { describe, expect, it } from 'vitest'
+import { buildFbReadingUrlForRef } from '../../shared/fbReading'
 import {
   boardReadingRangeDates,
   buildBoardReadingPrompt,
-  buildBoardReadingUrl,
   deriveBoardReadingPhase,
   type BoardReadingLaunch,
   type BoardReadingMessageLike
 } from './boardReading'
 
+const account = { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' }
 const TODAY = new Date(2026, 8, 16) // 2026-09-16, local time
 
 describe('buildBoardReadingPrompt', () => {
   it('includes every selected metric in a fixed order', () => {
-    const prompt = buildBoardReadingPrompt('三国IOS', 'last7', ['cpa', 'spend', 'cpi'])
+    const prompt = buildBoardReadingPrompt(account, 'last7', ['cpa', 'spend', 'cpi'])
     expect(prompt).not.toBeNull()
-    expect(prompt!).toContain('「三国IOS」近7天的消耗、CPI、CPA')
+    expect(prompt!).toContain('「示例-IOS」近7天的消耗、CPI、CPA')
     expect(prompt!.indexOf('消耗')).toBeLessThan(prompt!.indexOf('CPI'))
     expect(prompt!.indexOf('CPI')).toBeLessThan(prompt!.indexOf('CPA'))
     // Unselected metrics stay out of the request sentence; the field-mapping line may mention CPM generically.
@@ -27,17 +28,17 @@ describe('buildBoardReadingPrompt', () => {
       ['last3', '近3天'],
       ['last30', '近30天']
     ] as const) {
-      const prompt = buildBoardReadingPrompt('三国IOS', range, ['spend'])
-      expect(prompt!).toContain(`「三国IOS」${label}的消耗`)
+      const prompt = buildBoardReadingPrompt(account, range, ['spend'])
+      expect(prompt!).toContain(`「示例-IOS」${label}的消耗`)
     }
   })
 
   it('returns null when no metric is selected', () => {
-    expect(buildBoardReadingPrompt('三国IOS', 'today', [])).toBeNull()
+    expect(buildBoardReadingPrompt(account, 'today', [])).toBeNull()
   })
 
   it('carries the read-only and verified-source constraints', () => {
-    const prompt = buildBoardReadingPrompt('三国IOS', 'last7', ['spend'])!
+    const prompt = buildBoardReadingPrompt(account, 'last7', ['spend'])!
     expect(prompt).toContain('browser_report')
     expect(prompt).toContain('仅 verified=true 的结果可用')
     expect(prompt).toContain('fb_history')
@@ -46,9 +47,9 @@ describe('buildBoardReadingPrompt', () => {
   })
 
   it('inline execution recipe: history-first, takeover, strict JSON envelope', () => {
-    const prompt = buildBoardReadingPrompt('三国IOS', 'last7', ['spend', 'cpi'], TODAY)!
+    const prompt = buildBoardReadingPrompt(account, 'last7', ['spend', 'cpi'], TODAY)!
     // history-first short-circuit with a pinned account and window
-    expect(prompt).toContain('fb_history 查 accountId=2131017261144314')
+    expect(prompt).toContain('fb_history 查 accountId=9000000000000101')
     expect(prompt).toContain('日期窗口=2026-09-09~2026-09-15')
     expect(prompt.indexOf('第1步')).toBeLessThan(prompt.indexOf('第2步'))
     // panel takeover so a stale owner session cannot block navigation
@@ -58,11 +59,11 @@ describe('buildBoardReadingPrompt', () => {
   })
 
   it('embeds the canonical paired-date URL for the model to navigate verbatim', () => {
-    const prompt = buildBoardReadingPrompt('三国IOS', 'last7', ['spend'], TODAY)!
-    const url = buildBoardReadingUrl('三国IOS', 'last7', TODAY)
+    const prompt = buildBoardReadingPrompt(account, 'last7', ['spend'], TODAY)!
+    const url = buildFbReadingUrlForRef(account, 'last7', TODAY)
     expect(prompt).toContain(url)
-    expect(url).toContain('act=2131017261144314')
-    expect(url).toContain('business_id=1734414010144999')
+    expect(url).toContain('act=9000000000000101')
+    expect(url).toContain('business_id=9000000000000201')
     expect(url).toContain('date=2026-09-09_2026-09-16')
     expect(url).toContain('insights_date=2026-09-09_2026-09-16')
   })
@@ -89,9 +90,9 @@ describe('boardReadingRangeDates', () => {
   })
 })
 
-describe('buildBoardReadingUrl', () => {
+describe('buildFbReadingUrlForRef', () => {
   it('always pairs date with insights_date using the same value', () => {
-    const url = buildBoardReadingUrl('三国IOS', 'last3', TODAY)
+    const url = buildFbReadingUrlForRef(account, 'last3', TODAY)
     const date = /([?&])date=([^&]+)/.exec(url)?.[2]
     const insights = /([?&])insights_date=([^&]+)/.exec(url)?.[2]
     expect(date).toBeDefined()
@@ -100,7 +101,7 @@ describe('buildBoardReadingUrl', () => {
 })
 
 describe('deriveBoardReadingPhase', () => {
-  const prompt = buildBoardReadingPrompt('三国IOS', 'last7', ['spend'])!
+  const prompt = buildBoardReadingPrompt(account, 'last7', ['spend'])!
   const launch: BoardReadingLaunch = { sessionId: 's1', prompt, startedAt: 1 }
 
   const userMsg = (overrides: Partial<BoardReadingMessageLike> = {}): BoardReadingMessageLike => ({

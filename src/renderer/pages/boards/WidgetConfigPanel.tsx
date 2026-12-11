@@ -186,7 +186,11 @@ export function WidgetConfigPanel({ widget, boardUpdatedAt, datasets, masterScop
   const selectedAccount = accounts.find((entry) => entry.act === selectedAct) ?? null
   const handleReadingAccountsChange = (entries: FbReadingAccountEntry[]) => {
     setAccounts(entries)
-    setSelectedAct((prev) => (entries.some((entry) => entry.act === prev) ? prev : ''))
+    setSelectedAct((prev) =>
+      entries.some((entry) => entry.act === prev)
+        ? prev
+        : resolveFbReadingWidgetAccount(widget.config, entries)?.act ?? ''
+    )
   }
 
   const handleReadingAccountsAdded = (entries: FbReadingAccountEntry[]) => {
