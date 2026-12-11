@@ -261,7 +261,7 @@ describe('collectBundledSkills', () => {
       id: 'toushou-dashboard/performance-dashboard',
       name: '通用投放看板生成'
     }])
-    expect(entries[0].description).toMatch(/报表|看板/)
+    expect(entries[0].description).toContain('独立 HTML 看板')
   })
 
   it('skips disabled packages and packages without a skills folder', () => {

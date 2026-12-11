@@ -9,14 +9,8 @@ import {
   parseFbMetricNumber
 } from './fbAdsParser'
 
-/**
- * REAL fixture — captured 2026-09-11 from the user's live Ads Manager
- * campaigns table (account COOPLAY-ADT-IOS-03, "leo 的列" preset, past-30-
- * days view) using the exact extraction the browser snapshot produces
- * (innerText of <main>). Numbers below must keep matching the page: spend
- * rows sum to the summary total exactly ($3,146.47).
- */
-export const REAL_CAMPAIGNS_TEXT = `广告管理工具
+/** Synthetic Ads Manager snapshot with virtualized columns and a matching spend total. */
+export const SYNTHETIC_CAMPAIGNS_TEXT = `广告管理工具
 ​
 48
 账户概览
@@ -40,7 +34,7 @@ export const REAL_CAMPAIGNS_TEXT = `广告管理工具
 关闭
 ​
 广告系列
-COOPLAY-ADT-IOS-03 (2131017261144314)
+DEMO-ADS-IOS (9000000000000101)
 21
 机会分数
 更新时间：刚刚
@@ -68,7 +62,7 @@ Actions
 编辑
 A/B 测试
 更多
-列：leo 的列
+列：示例列
 细分条件
 报告
 ​
@@ -95,7 +89,7 @@ CPM（千次展示费用）
 单次成效费用
 预算
 定制列...
-adtiger_三國點將令_IOS_aem_HK/TW/SG/MY_aeo_leo_0911_008
+demo_campaign_ios_sample_108
 $0.00
 —
 —
@@ -105,104 +99,104 @@ $0.00
 —
 —
 —
-adtiger_三國點將令_IOS_aem_HK/TW_aeo_leo_0908_007
-$529.08
-$22.05
-$17.51
+demo_campaign_ios_sample_107
+$123.45
+$39.79
+$39.95
 —
 应用内购买
-788
-2.61%
-$0.67
-24
-adtiger_三國點將令_IOS_aem_SG/MY_aeo_leo_0904_006
-$315.50
-$26.29
-$17.10
+167
+8.95%
+$0.26
+11
+demo_campaign_ios_sample_106
+$236.91
+$37.80
+$22.52
 —
 应用内购买
-467
-2.53%
-$0.68
-12
-adtiger_三國點將令_IOS_aem_TW_aeo_leo_0904_005
-$318.60
-$17.70
-$18.18
+207
+6.61%
+$0.87
+19
+demo_campaign_ios_sample_105
+$175.28
+$12.62
+$24.88
 —
 应用内购买
-478
-2.73%
-$0.67
-18
-adtiger_三國點將令_IOS_aem_HK_aeo_leo_0904_004
-$332.11
-$23.72
-$23.19
-1
+109
+1.37%
+$0.26
+8
+demo_campaign_ios_sample_104
+$87.46
+$39.82
+$40.23
+5
 应用内购买
-363
-2.53%
-$0.91
-14
-adtiger_三國點將令_IOS_skan_MO/HK/TW_FB_aeo_leo_0901_003
-$240.97
-$34.42
-$14.19
+283
+6.61%
+$0.81
+27
+demo_campaign_ios_sample_103
+$208.23
+$32.57
+$16.70
 —
 应用内购买
-194
-1.14%
-$1.24
+64
+5.12%
+$2.66
+9
+demo_campaign_ios_sample_102
+$346.12
+$21.26
+$21.35
 7
-adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0827_001
-$476.45
-$36.65
-$27.34
-4
 应用内购买
-295
-1.69%
-$1.62
-13
-adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0825_001
-$933.76
-$15.31
-$17.88
-129
+512
+1.95%
+$9.52
+32
+demo_campaign_ios_sample_101
+$401.53
+$38.69
+$20.43
+32
 应用内购买
-1,110
-2.13%
-$0.84
-61
+761
+3.67%
+$0.48
+40
 8个广告系列的成效
 ​
-$3,146.47
+$1,578.98
 总花费
-$21.12
+$15.46
 每次动作
-$18.82
+$17.13
 每 1000 次展示
-134
+44
 应用内购买
-3,695
+2,103
 共计
-2.21%
+6.46%
 每次展示
-$0.85
+$0.87
 每次点击
-149
+146
 共计`
 
-export const REAL_URL =
-  'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314&business_id=1734414010144999'
+export const SYNTHETIC_CAMPAIGNS_URL =
+  'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000101&business_id=9000000000000201'
 
 describe('parseFbMetricNumber', () => {
   it('parses money, thousands, percentages, and dashes', () => {
-    expect(parseFbMetricNumber('$3,146.47')).toBe(3146.47)
+    expect(parseFbMetricNumber('$1,578.98')).toBe(1578.98)
     expect(parseFbMetricNumber('$98.07')).toBe(98.07)
-    expect(parseFbMetricNumber('1,110')).toBe(1110)
-    expect(parseFbMetricNumber('2.61%')).toBe(2.61)
+    expect(parseFbMetricNumber('1,761')).toBe(1761)
+    expect(parseFbMetricNumber('8.95%')).toBe(8.95)
     expect(parseFbMetricNumber('—')).toBeNull()
     expect(parseFbMetricNumber('应用内购买')).toBeNull()
   })
@@ -210,62 +204,62 @@ describe('parseFbMetricNumber', () => {
 
 describe('parseFbAdsCampaignsSnapshot', () => {
   it('reads the observed CTR-ending viewport and ignores only the exact row hover action strip', () => {
-    const text = REAL_CAMPAIGNS_TEXT
-      .replace(/(adtiger_[^\n]+\n)((?:[^\n]+\n){9})/g, (_match, name: string, values: string) =>
+    const text = SYNTHETIC_CAMPAIGNS_TEXT
+      .replace(/(demo_campaign_[^\n]+\n)((?:[^\n]+\n){9})/g, (_match, name: string, values: string) =>
         name + values.split('\n').slice(0, 7).join('\n') + '\n')
-      .replace('Ricky_0825_001\n', 'Ricky_0825_001\n图表\n编辑\n新建副本\n对比\n打开下拉菜单\n')
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text })
+      .replace('sample_101\n', 'sample_101\n图表\n编辑\n新建副本\n对比\n打开下拉菜单\n')
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text })
     expect(reading?.rows).toHaveLength(8)
-    expect(reading?.rows[1].ctr).toBe(2.61)
-    expect(reading?.rows[1].clicks).toBe(788)
+    expect(reading?.rows[1].ctr).toBe(8.95)
+    expect(reading?.rows[1].clicks).toBe(167)
     expect(reading?.rows[1].cpc).toBeNull()
     expect(reading?.rows[1].installs).toBeNull()
     expect(fbAdsReadingRejection(reading!)).toBeNull()
     // Unexpected text must still refuse the page, not be silently stripped.
-    expect(parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: text.replace('图表\n编辑\n', '未知内容\n编辑\n') })).toBeNull()
+    expect(parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: text.replace('图表\n编辑\n', '未知内容\n编辑\n') })).toBeNull()
   })
 
   it.each(['2026年8月12日 – 2026年9月10日', '2026年9月10日'])('recognizes a custom date label: %s', (label) => {
     const reading = parseFbAdsCampaignsSnapshot({
-      url: REAL_URL,
-      text: REAL_CAMPAIGNS_TEXT.replace('过去 30 天：2026年8月12日 – 2026年9月10日', label)
+      url: SYNTHETIC_CAMPAIGNS_URL,
+      text: SYNTHETIC_CAMPAIGNS_TEXT.replace('过去 30 天：2026年8月12日 – 2026年9月10日', label)
     })
     expect(reading?.dateRangeLabel).toBe(label)
     expect(fbAdsReadingRejection(reading!)).toBeNull()
   })
 
-  it('parses the real campaigns fixture exactly', () => {
+  it('parses the campaigns fixture exactly', () => {
     const reading = parseFbAdsCampaignsSnapshot({
-      url: REAL_URL,
+      url: SYNTHETIC_CAMPAIGNS_URL,
       title: '(48) 广告管理工具 - 管理广告 - 广告系列',
-      text: REAL_CAMPAIGNS_TEXT
+      text: SYNTHETIC_CAMPAIGNS_TEXT
     })
     expect(reading).not.toBeNull()
-    expect(reading?.accountId).toBe('2131017261144314')
-    expect(reading?.accountName).toBe('COOPLAY-ADT-IOS-03')
+    expect(reading?.accountId).toBe('9000000000000101')
+    expect(reading?.accountName).toBe('DEMO-ADS-IOS')
     expect(reading?.dateRangeLabel).toBe('过去 30 天：2026年8月12日 – 2026年9月10日')
     expect(reading?.columns).toContain('已花费金额')
     expect(reading?.columns).toContain('应用安装量')
     expect(reading?.rows).toHaveLength(8)
 
     const idle = reading?.rows[0]
-    expect(idle?.name).toBe('adtiger_三國點將令_IOS_aem_HK/TW/SG/MY_aeo_leo_0911_008')
+    expect(idle?.name).toBe('demo_campaign_ios_sample_108')
     expect(idle?.spend).toBe(0)
     expect(idle?.clicks).toBe(0)
     expect(idle?.resultType).toBe('应用内购买')
 
     const active = reading?.rows[1]
-    expect(active?.name).toBe('adtiger_三國點將令_IOS_aem_HK/TW_aeo_leo_0908_007')
-    expect(active?.spend).toBe(529.08)
-    expect(active?.costPerResult).toBe(22.05)
-    expect(active?.cpm).toBe(17.51)
+    expect(active?.name).toBe('demo_campaign_ios_sample_107')
+    expect(active?.spend).toBe(123.45)
+    expect(active?.costPerResult).toBe(39.79)
+    expect(active?.cpm).toBe(39.95)
     expect(active?.results).toBe(0)
-    expect(active?.clicks).toBe(788)
-    expect(active?.ctr).toBe(2.61)
-    expect(active?.cpc).toBe(0.67)
-    expect(active?.installs).toBe(24)
+    expect(active?.clicks).toBe(167)
+    expect(active?.ctr).toBe(8.95)
+    expect(active?.cpc).toBe(0.26)
+    expect(active?.installs).toBe(11)
 
-    expect(reading?.totalSpend).toBe(3146.47)
+    expect(reading?.totalSpend).toBe(1578.98)
     expect(fbAdsReadingTotalsMatch(reading as never)).toBe(true)
     expect(reading?.campaignCount).toBe(8)
     expect(fbAdsReadingRowsMatchCount(reading as never)).toBe(true)
@@ -273,23 +267,9 @@ describe('parseFbAdsCampaignsSnapshot', () => {
   })
 
   it('rejects when the view hides rows the summary still counts (hard gate)', () => {
-    // Real-world shape from 2026-09-14: the "全部广告" view hid a deleted
-    // campaign (its $933.76 spend stayed in the summary). The parser must
-    // surface that as a refusal reason, never silently-wrong numbers.
-    const lastRow = [
-      'adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0825_001',
-      '$933.76',
-      '$15.31',
-      '$17.88',
-      '129',
-      '应用内购买',
-      '1,110',
-      '2.13%',
-      '$0.84',
-      '61'
-    ].join('\n')
-    const text = REAL_CAMPAIGNS_TEXT.replace(lastRow + '\n', '')
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text })
+    // A deleted campaign is absent from the visible rows but still contributes to the summary.
+    const text = SYNTHETIC_CAMPAIGNS_TEXT.replace(/demo_campaign_ios_sample_101\n[\s\S]*?(?=8个广告系列的成效)/, '')
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text })
     expect(reading).not.toBeNull()
     expect(reading?.rows).toHaveLength(7)
     expect(reading?.campaignCount).toBe(8)
@@ -298,27 +278,27 @@ describe('parseFbAdsCampaignsSnapshot', () => {
   })
 
   it('rejects when row sums drift from the page summary', () => {
-    const text = REAL_CAMPAIGNS_TEXT.replace('$529.08', '$529.07')
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text })
+    const text = SYNTHETIC_CAMPAIGNS_TEXT.replace('$123.45', '$123.44')
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text })
     expect(reading?.rows).toHaveLength(8)
     expect(fbAdsReadingRowsMatchCount(reading as never)).toBe(true)
     expect(fbAdsReadingRejection(reading as never)).toBe('totals-mismatch')
   })
 
   it('double-read consistency: identical pass, structure change fail, live tick pass', () => {
-    const base = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: REAL_CAMPAIGNS_TEXT })
+    const base = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: SYNTHETIC_CAMPAIGNS_TEXT })
     expect(fbAdsReadingsConsistent(base as never, base as never)).toBe(true)
 
     const renamed = parseFbAdsCampaignsSnapshot({
-      url: REAL_URL,
-      text: REAL_CAMPAIGNS_TEXT.replace('Ricky_0825_001', 'Ricky_0826_009')
+      url: SYNTHETIC_CAMPAIGNS_URL,
+      text: SYNTHETIC_CAMPAIGNS_TEXT.replace('sample_101', 'sample_109')
     })
     expect(fbAdsReadingsConsistent(base as never, renamed as never)).toBe(false)
 
     // Live numbers tick between reads but each stays self-consistent.
     const ticked = parseFbAdsCampaignsSnapshot({
-      url: REAL_URL,
-      text: REAL_CAMPAIGNS_TEXT.replace('$529.08', '$530.00').replace('$3,146.47', '$3,147.39')
+      url: SYNTHETIC_CAMPAIGNS_URL,
+      text: SYNTHETIC_CAMPAIGNS_TEXT.replace('$123.45', '$124.12').replace('$1,578.98', '$1,579.65')
     })
     expect(fbAdsReadingsConsistent(base as never, ticked as never)).toBe(true)
     expect(fbAdsReadingRejection(ticked as never)).toBeNull()
@@ -326,7 +306,7 @@ describe('parseFbAdsCampaignsSnapshot', () => {
 
   it('handles the 今天 date-label variant and a small table', () => {
     const text = `广告系列
-COOPLAY-ADT-IOS-03 (2131017261144314)
+DEMO-ADS-IOS (9000000000000101)
 今天：2026年9月10日
 关/开
 广告系列
@@ -368,7 +348,7 @@ $0.00
 2个广告系列的成效
 $98.07
 总花费`
-    const reading = parseFbAdsCampaignsSnapshot({ url: 'https://adsmanager.facebook.com/x?act=2131017261144314', text })
+    const reading = parseFbAdsCampaignsSnapshot({ url: 'https://adsmanager.facebook.com/x?act=9000000000000101', text })
     expect(reading).not.toBeNull()
     expect(reading?.dateRangeLabel).toBe('今天：2026年9月10日')
     expect(reading?.rows).toHaveLength(2)
@@ -385,8 +365,8 @@ $98.07
   })
 
   it('requires the date label; a missing summary total no longer blocks the gate', () => {
-    const withoutDate = REAL_CAMPAIGNS_TEXT.replace('过去 30 天：2026年8月12日 – 2026年9月10日\n', '')
-    const dateMissing = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: withoutDate })
+    const withoutDate = SYNTHETIC_CAMPAIGNS_TEXT.replace('过去 30 天：2026年8月12日 – 2026年9月10日\n', '')
+    const dateMissing = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: withoutDate })
     expect(dateMissing).not.toBeNull()
     expect(fbAdsReadingRejection(dateMissing as never)).toBe('incomplete-view')
 
@@ -394,16 +374,16 @@ $98.07
     // of the snapshot (seen on the AND account). Rows=count plus the
     // double-read consistency check still guard completeness; the totals
     // cross-check applies whenever the totals actually render.
-    const withoutTotal = REAL_CAMPAIGNS_TEXT.replace('$3,146.47\n总花费\n', '')
-    const totalMissing = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: withoutTotal })
+    const withoutTotal = SYNTHETIC_CAMPAIGNS_TEXT.replace('$1,578.98\n总花费\n', '')
+    const totalMissing = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: withoutTotal })
     expect(totalMissing).not.toBeNull()
     expect(fbAdsReadingRejection(totalMissing as never)).toBe(null)
   })
 
   it('records observation scope and refuses an unknown column layout', () => {
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, title: 'Ads', observedAt: Date.UTC(2026, 8, 15), text: REAL_CAMPAIGNS_TEXT })
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, title: 'Ads', observedAt: Date.UTC(2026, 8, 15), text: SYNTHETIC_CAMPAIGNS_TEXT })
     expect(reading?.observation).toMatchObject({
-      sourceUrl: REAL_URL,
+      sourceUrl: SYNTHETIC_CAMPAIGNS_URL,
       sourceTitle: 'Ads',
       visibleRows: 8,
       readRows: 8,
@@ -411,19 +391,14 @@ $98.07
       coverage: 'complete',
       columnMode: 'wide'
     })
-    expect(parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: REAL_CAMPAIGNS_TEXT.replace('已花费金额', 'Spend') })).toBeNull()
+    expect(parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: SYNTHETIC_CAMPAIGNS_TEXT.replace('已花费金额', 'Spend') })).toBeNull()
   })
 
-  it('parses the narrow in-app panel render (3 metric columns) and fires the incomplete-view gate on real data', () => {
-    // REAL fixture captured 2026-09-14 from the in-app browser panel: the
-    // panel is narrow enough that FB column virtualization keeps only the
-    // first 3 metric cells per row in the DOM. The "全部广告" view also hid
-    // a deleted campaign whose spend stayed in the summary — exactly the
-    // condition the hard gate must refuse.
+  it('rejects an incomplete narrow-panel view with only three metric cells per row', () => {
     const text = [
       '广告管理工具',
       '52',
-      'COOPLAY-ADT-IOS-03 (2131017261144314)',
+      'DEMO-ADS-IOS (9000000000000101)',
       '过去 30 天：2026年8月15日 – 2026年9月13日',
       '关/开',
       '广告系列',
@@ -442,53 +417,53 @@ $98.07
       '单次成效费用',
       '预算',
       '定制列...',
-      'adtiger_三國點將令_IOS_aem_HK/TW/SG/MY_aeo_leo_0911_008',
-      '$499.91',
-      '$19.23',
-      '$14.82',
-      'adtiger_三國點將令_IOS_aem_HK/TW_aeo_leo_0908_007',
-      '$639.75',
-      '$22.85',
-      '$16.49',
-      'adtiger_三國點將令_IOS_aem_SG/MY_aeo_leo_0904_006',
-      '$315.50',
-      '$26.29',
-      '$17.10',
-      'adtiger_三國點將令_IOS_aem_TW_aeo_leo_0904_005',
-      '$318.60',
-      '$17.70',
-      '$18.18',
-      'adtiger_三國點將令_IOS_aem_HK_aeo_leo_0904_004',
-      '$332.11',
-      '$23.72',
-      '$23.19',
-      'adtiger_三國點將令_IOS_skan_MO/HK/TW_FB_aeo_leo_0901_003',
-      '$240.97',
-      '$34.42',
-      '$14.19',
-      'adtiger_三國點將令_IOS_MO/HK/TW_FB_aeo_Ricky_0827_001',
-      '$476.45',
-      '$36.65',
-      '$27.34',
+      'demo_campaign_ios_sample_108',
+      '$285.36',
+      '$19.56',
+      '$11.21',
+      'demo_campaign_ios_sample_107',
+      '$429.73',
+      '$21.23',
+      '$27.95',
+      'demo_campaign_ios_sample_106',
+      '$236.91',
+      '$37.80',
+      '$22.52',
+      'demo_campaign_ios_sample_105',
+      '$175.28',
+      '$12.62',
+      '$24.88',
+      'demo_campaign_ios_sample_104',
+      '$87.46',
+      '$39.82',
+      '$40.23',
+      'demo_campaign_ios_sample_103',
+      '$208.23',
+      '$32.57',
+      '$16.70',
+      'demo_campaign_ios_sample_102',
+      '$346.12',
+      '$21.26',
+      '$21.35',
       '8个广告系列的成效',
-      '$3,757.05',
+      '$2,170.62',
       '总花费',
-      '$20.99',
+      '$23.08',
       '每次动作',
-      '$17.94',
+      '$19.86',
       '每 1000 次展示'
     ].join('\n')
     const reading = parseFbAdsCampaignsSnapshot({
-      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314',
+      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000101',
       text
     })
     expect(reading).not.toBeNull()
     expect(reading?.rows).toHaveLength(7)
-    expect(reading?.rows[0].spend).toBe(499.91)
-    expect(reading?.rows[0].costPerResult).toBe(19.23)
-    expect(reading?.rows[0].cpm).toBe(14.82)
+    expect(reading?.rows[0].spend).toBe(285.36)
+    expect(reading?.rows[0].costPerResult).toBe(19.56)
+    expect(reading?.rows[0].cpm).toBe(11.21)
     expect(reading?.rows[0].clicks).toBeNull()
-    expect(reading?.totalSpend).toBe(3757.05)
+    expect(reading?.totalSpend).toBe(2170.62)
     expect(fbAdsReadingRowsMatchCount(reading as never)).toBe(false)
     // The page's own marker says 8 campaigns but the view renders 7 — a
     // deleted campaign is hidden while its spend stays in the summary. The
@@ -500,7 +475,7 @@ $98.07
     const text = [
       '广告管理工具',
       '8',
-      'COOPLAY-ADT-IOS-03 (2131017261144314)',
+      'DEMO-ADS-IOS (9000000000000101)',
       '2026年9月13日 – 2026年9月19日',
       '关/开',
       '广告系列',
@@ -510,62 +485,58 @@ $98.07
       '移动应用安装量',
       '点击量（全部）',
       '定制列...',
-      'adtiger_三國點將令_IOS_aem_HK/TW/SG/MY_aeo_leo_0920_013',
+      'demo_campaign_ios_sample_113',
       '—',
       '$0.00',
       '—',
-      'adtiger_三國點將令_IOS_aem_HK/TW/SG/MY_aeo_leo_0911_008',
-      '15',
+      'demo_campaign_ios_sample_108',
+      '6',
       '应用内购买',
-      '$1,145.80',
-      '72,394',
-      'adtiger_三國點將令_IOS_aem_HK_aeo_leo_0904_004',
+      '$535.42',
+      '45,102',
+      'demo_campaign_ios_sample_104',
       '—',
       '$0.00',
       '—',
       '13个广告系列的成效',
       '—',
       '多次转化',
-      '$1,368.75',
+      '$772.62',
       '总花费'
     ].join('\n')
     const reading = parseFbAdsCampaignsSnapshot({
-      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314',
+      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000101',
       text
     })
     expect(reading).not.toBeNull()
     expect(reading?.rows).toHaveLength(3)
     expect(reading?.rows[0].spend).toBe(0)
-    expect(reading?.rows[1].spend).toBe(1145.8)
+    expect(reading?.rows[1].spend).toBe(535.42)
     expect(reading?.rows[1].resultType).toBe('应用内购买')
     expect(reading?.campaignCount).toBe(13)
     expect(fbAdsReadingRejection(reading as never)).toBe('incomplete-view')
   })
 
   it('maps metrics by header labels when the preset is reordered', () => {
-    const reordered = REAL_CAMPAIGNS_TEXT.replace(
+    const reordered = SYNTHETIC_CAMPAIGNS_TEXT.replace(
       '单次应用安装费用\nCPM（千次展示费用）',
       'CPM（千次展示费用）\n单次应用安装费用'
     )
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: reordered })
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: reordered })
     expect(reading).not.toBeNull()
-    const row = reading?.rows.find((r) => r.name.includes('0904_006'))
+    const row = reading?.rows.find((r) => r.name.includes('sample_106'))
     // The swapped headers carry their values with them: CPM reads the cell
     // under CPM, cost-per-install reads the cell under 单次应用安装费用.
-    expect(row).toMatchObject({ spend: 315.5, cpm: 26.29, costPerResult: 17.1 })
+    expect(row).toMatchObject({ spend: 236.91, cpm: 37.8, costPerResult: 22.52 })
     expect(fbAdsReadingRejection(reading as never)).toBe(null)
   })
 
   it('parses the AND account view (4 visible metric cells, no summary block)', () => {
-    // REAL fixture, captured 2026-09-18 from COOPLAY-ADT-AND-03: the saved
-    // column view differs from the IOS preset (成效 before 展示次数/CPM,
-    // link-click columns, extra reach/frequency/date columns). A Singapore
-    // verification banner pushed the totals out of the snapshot; column
-    // virtualization kept only the first four metric cells per row.
-    const AND_URL = 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=27893958520273993&business_id=1734414010144999'
+    // This view puts results ahead of impressions and clips the totals and trailing cells.
+    const AND_URL = 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000102&business_id=9000000000000201'
     const text = [
       '广告管理工具',
-      'COOPLAY-ADT-AND-03 (27893958520273993)',
+      'DEMO-ADS-ANDROID (9000000000000102)',
       '2026年9月15日 – 2026年9月17日',
       '关/开',
       '广告系列',
@@ -593,37 +564,37 @@ $98.07
       '落地页浏览量',
       '落地页单次浏览费用',
       '定制列...',
-      'adtiger_三國點將令_and_HK/TW_FB_aeo_leo_0908_007',
-      '$349.36',
-      '$8.73',
-      '4',
+      'demo_campaign_android_sample_107',
+      '$204.75',
+      '$2.29',
+      '7',
       '应用内购买',
-      'adtiger_三國點將令_and_SG/MY_FB_aeo_leo_0904_006',
-      '$210.93',
-      '$7.53',
-      '10',
+      'demo_campaign_android_sample_106',
+      '$371.03',
+      '$9.46',
+      '16',
       '应用内购买',
-      'adtiger_三國點將令_and_TW_FB_aeo_leo_0904_005',
+      'demo_campaign_android_sample_105',
       '$0.00',
       '—',
       '—',
       '应用内购买',
-      'adtiger_三國點將令_and_HK_FB_aeo_leo_0904_004',
+      'demo_campaign_android_sample_104',
       '$0.00',
       '—',
       '—',
       '应用内购买',
-      'adtiger_三國點將令_and_mo/hk/tw_FB_aeo_leo_0901_003',
+      'demo_campaign_android_sample_103',
       '$0.00',
       '—',
       '—',
       '应用内购买',
-      'adtiger_三國點將令_and_mo/hk/tw_FB_aeo_ricky_0827_001',
+      'demo_campaign_android_sample_102',
       '$0.00',
       '—',
       '—',
       '应用内购买',
-      'adtiger_三國點將令_and_mo/hk/tw_FB_aeo_ricky_0825_001',
+      'demo_campaign_android_sample_101',
       '$0.00',
       '—',
       '—',
@@ -635,9 +606,9 @@ $98.07
     expect(reading?.campaignCount).toBe(7)
     expect(reading?.rows).toHaveLength(7)
     expect(reading?.rows[0]).toMatchObject({
-      spend: 349.36,
-      costPerResult: 8.73,
-      results: 4,
+      spend: 204.75,
+      costPerResult: 2.29,
+      results: 7,
       resultType: '应用内购买',
       cpm: null,
       ctr: null
@@ -649,10 +620,10 @@ $98.07
   })
 
   it('parses the English UI end to end (labels, dates, summary, totals)', () => {
-    const EN_URL = 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=27893958520273993&business_id=1734414010144999'
+    const EN_URL = 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000102&business_id=9000000000000201'
     const text = [
       'Ads Manager',
-      'COOPLAY-ADT-AND-03 (27893958520273993)',
+      'DEMO-ADS-ANDROID (9000000000000102)',
       'Last 3 days: Sep 15 – Sep 17, 2026',
       'Off / On',
       'Campaigns',
@@ -668,36 +639,36 @@ $98.07
       'Mobile app installs',
       'Delivery',
       'Customize columns',
-      'adtiger_sanguo_and_HK/TW_aeo_0908_007',
-      '$349.39',
-      '$8.73',
-      '4',
+      'demo_campaign_android_sample_107',
+      '$204.93',
+      '$2.29',
+      '7',
       'Purchases',
-      '40,000',
-      '$8.73',
-      '525',
-      '1.31%',
-      '1.50%',
-      '40',
-      '40',
-      'adtiger_sanguo_and_SG/MY_aeo_0904_006',
-      '$210.94',
-      '$7.53',
-      '10',
+      '42,000',
+      '$2.29',
+      '931',
+      '5.24%',
+      '7.01%',
+      '48',
+      '48',
+      'demo_campaign_android_sample_106',
+      '$371.14',
+      '$9.46',
+      '16',
       'Purchases',
-      '30,000',
-      '$7.03',
-      '400',
-      '1.33%',
-      '1.40%',
-      '28',
-      '28',
-      'adtiger_sanguo_and_TW_aeo_0904_005',
+      '35,000',
+      '$7.13',
+      '756',
+      '5.89%',
+      '9.13%',
+      '32',
+      '32',
+      'demo_campaign_android_sample_105',
       '$0.00',
       '—',
       '—',
       'Purchases',
-      '10,000',
+      '16,000',
       '$0.00',
       '0',
       '0.00%',
@@ -705,22 +676,22 @@ $98.07
       '—',
       '—',
       'Results from 3 campaigns',
-      '$560.33',
+      '$576.07',
       'Amount spent'
     ].join('\n')
     const reading = parseFbAdsCampaignsSnapshot({ url: EN_URL, text })
     expect(reading).not.toBeNull()
     expect(reading?.dateRangeLabel).toBe('Last 3 days: Sep 15 – Sep 17, 2026')
     expect(reading?.rows[0]).toMatchObject({
-      spend: 349.39,
-      costPerResult: 8.73,
-      results: 4,
+      spend: 204.93,
+      costPerResult: 2.29,
+      results: 7,
       resultType: 'Purchases',
-      impressions: 40_000,
-      clicks: 525,
-      installs: 40
+      impressions: 42_000,
+      clicks: 931,
+      installs: 48
     })
-    expect(reading?.totalSpend).toBe(560.33)
+    expect(reading?.totalSpend).toBe(576.07)
     expect(fbAdsReadingRejection(reading as never)).toBe(null)
   })
 
@@ -728,33 +699,33 @@ $98.07
     // A column outside the dictionary (e.g. a rarely used metric) renders a
     // plain number. The solver must consume exactly one token for it and
     // keep every known field correctly typed.
-    const withUnknown = REAL_CAMPAIGNS_TEXT.replace(
+    const withUnknown = SYNTHETIC_CAMPAIGNS_TEXT.replace(
       '成效\n点击量（全部）',
       '成效\n店铺收藏量\n点击量（全部）'
     ).replace(/应用内购买\n/g, '应用内购买\n355\n')
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: withUnknown })
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: withUnknown })
     expect(reading).not.toBeNull()
-    const row = reading?.rows.find((r) => r.name.includes('0908_007'))
-    expect(row).toMatchObject({ spend: 529.08, clicks: 788, ctr: 2.61 })
+    const row = reading?.rows.find((r) => r.name.includes('sample_107'))
+    expect(row).toMatchObject({ spend: 123.45, clicks: 167, ctr: 8.95 })
     expect(fbAdsReadingRejection(reading as never)).toBe(null)
   })
 
   it('auto-aligns an unknown column that renders no text (icon-like)', () => {
-    const withUnknown = REAL_CAMPAIGNS_TEXT.replace(
+    const withUnknown = SYNTHETIC_CAMPAIGNS_TEXT.replace(
       '成效\n点击量（全部）',
       '成效\n自定义状态\n点击量（全部）'
     )
-    const reading = parseFbAdsCampaignsSnapshot({ url: REAL_URL, text: withUnknown })
+    const reading = parseFbAdsCampaignsSnapshot({ url: SYNTHETIC_CAMPAIGNS_URL, text: withUnknown })
     expect(reading).not.toBeNull()
-    const row = reading?.rows.find((r) => r.name.includes('0908_007'))
-    expect(row).toMatchObject({ spend: 529.08, clicks: 788, ctr: 2.61 })
+    const row = reading?.rows.find((r) => r.name.includes('sample_107'))
+    expect(row).toMatchObject({ spend: 123.45, clicks: 167, ctr: 8.95 })
   })
 
   it('merges virtualized iOS pages until the footer campaign count is complete', () => {
     const header = [
       '广告管理工具',
       '8',
-      'COOPLAY-ADT-IOS-03 (2131017261144314)',
+      'DEMO-ADS-IOS (9000000000000101)',
       '2026年9月20日',
       '关/开',
       '广告系列',
@@ -767,7 +738,7 @@ $98.07
     ]
     const footer = ['13个广告系列的成效', '$120.63', '总花费']
     const page = (rows: string[]) => parseFbAdsCampaignsSnapshot({
-      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314',
+      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000101',
       text: [...header, ...rows, ...footer].join('\n')
     })
     const first = page([
@@ -800,7 +771,7 @@ $98.07
     const header = [
       '广告管理工具',
       '8',
-      'COOPLAY-ADT-IOS-03 (2131017261144314)',
+      'DEMO-ADS-IOS (9000000000000101)',
       '2026年9月20日',
       '关/开',
       '广告系列',
@@ -812,7 +783,7 @@ $98.07
       '定制列...'
     ]
     const page = (rows: string[], footer: string) => parseFbAdsCampaignsSnapshot({
-      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=2131017261144314',
+      url: 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=9000000000000101',
       text: [...header, ...rows, footer, '$10.00', '总花费'].join('\n')
     })
     const first = page(['camp_01', '—', '$10.00', '100'], '10个广告系列的成效')

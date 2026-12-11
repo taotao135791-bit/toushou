@@ -73,11 +73,9 @@ import { createSessionForCurrentProject } from '../lib/session'
 import { beginNavigationIntent } from '../lib/navigationIntent'
 import { deliverBoardReading } from '../lib/readingAnalysis'
 import {
-  BOARD_READING_ACCOUNTS,
   BOARD_READING_METRIC_LABELS,
   BOARD_READING_RANGE_LABELS,
   buildBoardReadingPrompt,
-  type BoardReadingAccount,
   type BoardReadingMetric,
   type BoardReadingRange
 } from '../lib/boardReading'
@@ -310,7 +308,7 @@ export default function BoardsPage() {
   const [composeOpen, setComposeOpen] = useState(false)
   const [composeText, setComposeText] = useState('')
   const [readingOpen, setReadingOpen] = useState(false)
-  const [readingAccount, setReadingAccount] = useState<BoardReadingAccount>(BOARD_READING_ACCOUNTS[0])
+  const [readingAct, setReadingAct] = useState('')
   const [readingRange, setReadingRange] = useState<BoardReadingRange>('last7')
   const [readingMetrics, setReadingMetrics] = useState<BoardReadingMetric[]>(['spend', 'cpi'])
   const [readingSubmitting, setReadingSubmitting] = useState(false)
@@ -339,6 +337,17 @@ export default function BoardsPage() {
   const [masterMetricsOpen, setMasterMetricsOpen] = useState(false)
   const [masterMetricsDraft, setMasterMetricsDraft] = useState<string[]>([])
   const [readingAccounts, setReadingAccounts] = useState<FbReadingAccountEntry[]>([])
+  const readingAccount = readingAccounts.find((account) => account.act === readingAct)
+  useEffect(() => {
+    if (!readingOpen) return
+    let active = true
+    void window.electronAPI.listFbReadingAccounts().then((accounts) => {
+      if (active) setReadingAccounts(accounts)
+    }).catch(() => {
+      if (active) setReadingAccounts([])
+    })
+    return () => { active = false }
+  }, [readingOpen])
   const [readingPickerOpen, setReadingPickerOpen] = useState(false)
   const [readingPicked, setReadingPicked] = useState<Set<string>>(new Set())
   const [readingManagerOpen, setReadingManagerOpen] = useState(false)
@@ -1506,7 +1515,7 @@ export default function BoardsPage() {
    * messages/busy slices the chat uses — never from a timer.
    */
   const submitBoardReading = async () => {
-    if (readingSubmitting) return
+    if (readingSubmitting || !readingAccount) return
     const prompt = buildBoardReadingPrompt(readingAccount, readingRange, readingMetrics)
     if (!prompt) {
       setReadingError('boards.reading.needMetric')
@@ -3129,13 +3138,14 @@ const menuItemClass =
             <label className="mt-4 block">
               <span className="mb-1 block text-[11px] text-cream-faint">{t('boards.reading.account')}</span>
               <select
-                value={readingAccount}
-                onChange={(e) => setReadingAccount(e.target.value as BoardReadingAccount)}
+                value={readingAccount?.act ?? ''}
+                onChange={(e) => setReadingAct(e.target.value)}
                 className="w-full rounded-lg border border-line bg-ink-850 px-2.5 py-1.5 text-[12.5px] text-cream outline-none transition focus:border-accent/50"
               >
-                {BOARD_READING_ACCOUNTS.map((account) => (
-                  <option key={account} value={account}>
-                    {account}
+                <option value="">{t('boards.reading.action.pickAccount')}</option>
+                {readingAccounts.map((account) => (
+                  <option key={account.id} value={account.act}>
+                    {account.alias}（{account.act}）
                   </option>
                 ))}
               </select>
@@ -3191,7 +3201,7 @@ const menuItemClass =
               </button>
               <button
                 onClick={() => void submitBoardReading()}
-                disabled={readingSubmitting || readingMetrics.length === 0}
+                disabled={readingSubmitting || !readingAccount || readingMetrics.length === 0}
                 className="flex items-center gap-1 rounded-lg bg-cream px-3 py-1.5 text-[12px] font-medium text-ink-950 transition hover:opacity-90 disabled:opacity-40"
               >
                 <Activity size={11} className={readingSubmitting ? 'animate-pulse' : undefined} />

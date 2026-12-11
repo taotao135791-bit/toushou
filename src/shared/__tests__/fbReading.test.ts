@@ -2,16 +2,34 @@ import { describe, expect, it } from 'vitest'
 import type { FbAccountBalance } from '../fbBillingParser'
 import {
   boardReadingRangeDates,
-  buildBoardReadingUrl,
+  buildFbReadingUrlForRef,
   buildFbReadingUrlForWindow,
   buildFbAccountOverviewUrlForRef,
   fbReadingMatchesWindow,
   parseFbReadingDateRange,
   parseFbCustomWindow,
+  resolveFbReadingWidgetAccount,
   summarizeFbReadings,
   type FbReadingHistoryEntry,
   type FbReadingHistoryRow
 } from '../fbReading'
+
+const account = { alias: '示例-IOS', act: '9000000000000101', businessId: '9000000000000201' }
+
+describe('resolveFbReadingWidgetAccount', () => {
+  it('keeps saved IDs and only resolves alias-only modules against a unique local account', () => {
+    const config = { account: account.alias }
+    expect(resolveFbReadingWidgetAccount(config)).toBeNull()
+    expect(resolveFbReadingWidgetAccount(config, [account])).toEqual(account)
+    expect(resolveFbReadingWidgetAccount(config, [{ ...account, alias: 'Other' }])).toBeNull()
+    const other = { ...account, act: '9000000000000102' }
+    expect(resolveFbReadingWidgetAccount(config, [account, other])).toBeNull()
+    expect(resolveFbReadingWidgetAccount({ ...config, act: 'invalid' }, [account])).toBeNull()
+    expect(resolveFbReadingWidgetAccount({ ...config, act: other.act }, [account])).toEqual({
+      ...other, businessId: null
+    })
+  })
+})
 
 describe('FB reading date window', () => {
   const today = new Date(2026, 8, 17)
@@ -46,7 +64,7 @@ describe('FB reading date window', () => {
     ['last7', '2026-09-10_2026-09-17'],
     ['last30', '2026-08-18_2026-09-17']
   ] as const)('encodes %s with an exclusive end and no preset', (range, expected) => {
-    const url = new URL(buildBoardReadingUrl('三国IOS', range, today))
+    const url = new URL(buildFbReadingUrlForRef(account, range, today))
     expect(url.searchParams.get('date')).toBe(expected)
     expect(url.searchParams.get('insights_date')).toBe(expected)
     expect(url.searchParams.get('columns')).toContain('impressions')
@@ -56,17 +74,17 @@ describe('FB reading date window', () => {
 
   it('handles month/year/leap-day rollover without changing display dates', () => {
     expect(boardReadingRangeDates('last3', new Date(2024, 2, 1))).toEqual({ start: '2024-02-27', end: '2024-02-29' })
-    expect(new URL(buildBoardReadingUrl('三国IOS', 'today', new Date(2026, 11, 31))).searchParams.get('date'))
+    expect(new URL(buildFbReadingUrlForRef(account, 'today', new Date(2026, 11, 31))).searchParams.get('date'))
       .toBe('2026-12-31_2027-01-01')
   })
 
   it('pins the account-overview balance URL to one ad account', () => {
     const url = new URL(
-      buildFbAccountOverviewUrlForRef({ alias: '三国AND', act: '27893958520273993', businessId: '1734414010144999' })
+      buildFbAccountOverviewUrlForRef({ alias: '示例-AND', act: '9000000000000102', businessId: '9000000000000201' })
     )
     expect(url.pathname).toContain('/adsmanager/manage/accounts')
-    expect(url.searchParams.get('act')).toBe('27893958520273993')
-    expect(url.searchParams.get('business_id')).toBe('1734414010144999')
+    expect(url.searchParams.get('act')).toBe('9000000000000102')
+    expect(url.searchParams.get('business_id')).toBe('9000000000000201')
   })
 
   it('recognizes actual custom and preset labels, including a single day', () => {
@@ -120,24 +138,24 @@ describe('FB reading date window', () => {
       rows
     })
     const ios = {
-      alias: '三国IOS',
-      act: '2131017261144314',
+      alias: '示例-IOS',
+      act: '9000000000000101',
       businessId: null
     }
-    const android = { alias: '三国AND', act: '27893958520273993', businessId: null }
+    const android = { alias: '示例-AND', act: '9000000000000102', businessId: null }
     const summary = summarizeFbReadings(
       [ios, android],
       {
-        '2131017261144314': entry([
+        '9000000000000101': entry([
           row({ name: 'ios', spend: 100, impressions: 10_000, clicks: 100, installs: 50, results: 5, resultType: 'Purchases' })
         ]),
-        '27893958520273993': entry([
+        '9000000000000102': entry([
           row({ name: 'and', spend: 200, impressions: 20_000, clicks: 150, installs: 100, results: 10, resultType: 'Purchases' })
         ])
       },
       {
-        '2131017261144314': balance('2131017261144314', 120),
-        '27893958520273993': balance('27893958520273993', 80)
+        '9000000000000101': balance('9000000000000101', 120),
+        '9000000000000102': balance('9000000000000102', 80)
       }
     )
     expect(summary.complete).toBe(true)
@@ -168,7 +186,7 @@ describe('FB reading date window', () => {
       cpc: null,
       installs: null
     }
-    const ref = { alias: '三国IOS', act: '2131017261144314', businessId: null }
+    const ref = { alias: '示例-IOS', act: '9000000000000101', businessId: null }
     const entry: FbReadingHistoryEntry = {
       id: 'one',
       capturedAt: '2026-09-19T02:00:00.000Z',
@@ -180,11 +198,11 @@ describe('FB reading date window', () => {
       rows: [row]
     }
     const summary = summarizeFbReadings(
-      [ref, { alias: '三国AND', act: '27893958520273993', businessId: null }],
+      [ref, { alias: '示例-AND', act: '9000000000000102', businessId: null }],
       { [ref.act]: entry },
       {
-        '2131017261144314': balance('2131017261144314', 25),
-        '27893958520273993': balance('27893958520273993', 75)
+        '9000000000000101': balance('9000000000000101', 25),
+        '9000000000000102': balance('9000000000000102', 75)
       }
     )
     expect(summary.complete).toBe(false)
@@ -194,6 +212,6 @@ describe('FB reading date window', () => {
     expect(summary.cpm).toBeNull()
     expect(summary.ctr).toBeNull()
     expect(summary.balance).toBe(100)
-    expect(summary.accounts.find((account) => account.act === '27893958520273993')?.balance).toBe(75)
+    expect(summary.accounts.find((account) => account.act === '9000000000000102')?.balance).toBe(75)
   })
 })
