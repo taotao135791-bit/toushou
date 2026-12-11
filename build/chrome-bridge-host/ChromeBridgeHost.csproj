@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
+    <!-- .NET Framework SDK otherwise infers a RID only on Windows. -->
+    <RuntimeIdentifier>win-x86</RuntimeIdentifier>
     <OutputType>Exe</OutputType>
     <AssemblyName>host</AssemblyName>
     <DebugType>none</DebugType>
