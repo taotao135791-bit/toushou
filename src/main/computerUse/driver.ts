@@ -19,21 +19,13 @@ const HELPER_EXECUTABLE = 'cua-driver'
 const HELPER_ARCHIVE = '投手电脑控制.zip'
 type ToolName = 'list_windows' | 'get_window_state' | 'click' | 'type_text' | 'press_key' | 'scroll'
 type Reply = { id?: number; result?: unknown; error?: unknown }
+type WindowsProbe = NonNullable<ComputerUseStatus['windowsProbe']>
 type ProbeResult =
   | { ok: true; accessibility: boolean; screenRecording: boolean; version?: string }
-  | { ok: false; error: string }
-type PermissionProbe = {
-  binary: string
-  /** False when the probe itself could not run (spawn/query failure). */
-  ok: boolean
-  accessibility?: boolean
-  screenRecording?: boolean
-  version?: string
-  /** Preserved failure cause; a probe failure is never reported as a denial. */
-  error?: string
-  expiresAt: number
-}
-let statusProbe: PermissionProbe | undefined
+  | { ok: true; windowsProbe: WindowsProbe; version?: string }
+  | { ok: false; error: string; windowsProbe?: WindowsProbe; version?: string }
+type CachedProbe = ProbeResult & { binary: string; expiresAt: number }
+let statusProbe: CachedProbe | undefined
 
 function supportedPlatform(): boolean {
   if (process.platform === 'darwin') return ['arm64', 'x64'].includes(process.arch) && parseInt(release(), 10) >= 22
@@ -120,7 +112,8 @@ export function getComputerUseStatus(): ComputerUseStatus {
   if (!supportedPlatform()) return { readiness: 'unsupported-platform' }
   const binary = computerUseBinary()
   const latestVersion = computerUseLatestVersion()
-  const version = computerUseDriverVersion()
+  const probe = statusProbe?.binary === binary ? statusProbe : undefined
+  const version = process.platform === 'win32' ? probe?.version : computerUseDriverVersion()
   if (!binary) {
     return {
       readiness: 'not-available',
@@ -133,29 +126,32 @@ export function getComputerUseStatus(): ComputerUseStatus {
     }
   }
   const base = { helperInstalled: true, version, latestVersion }
-  if (!statusProbe || statusProbe.binary !== binary || Date.now() >= statusProbe.expiresAt) {
-    return { ...base, readiness: 'driver-unavailable', detail: statusProbe?.error ?? '正在检测电脑控制组件。' }
+  if (!probe || Date.now() >= probe.expiresAt) {
+    return { ...base, readiness: 'driver-unavailable', detail: '正在检测电脑控制组件。' }
   }
-  if (!statusProbe.ok) {
+  if (!probe.ok) {
     // Unknown ≠ denied: keep the grant flags undefined and preserve the error.
     return {
       ...base,
       readiness: 'driver-unavailable',
-      permissionProbeFailed: true,
-      detail: statusProbe.error ?? '电脑控制组件未能返回权限状态。'
+      ...(probe.windowsProbe ? { windowsProbe: probe.windowsProbe } : { permissionProbeFailed: true }),
+      detail: probe.error
     }
+  }
+  if ('windowsProbe' in probe) {
+    return { ...base, readiness: 'observation-ready', windowsProbe: probe.windowsProbe }
   }
   const permissions = {
     ...base,
-    accessibilityGranted: statusProbe.accessibility,
-    screenRecordingGranted: statusProbe.screenRecording
+    accessibilityGranted: probe.accessibility,
+    screenRecordingGranted: probe.screenRecording
   }
-  if (!statusProbe.accessibility) return { ...permissions, readiness: 'permission-required' }
-  if (!statusProbe.screenRecording) return { ...permissions, readiness: 'screen-permission-required' }
+  if (!probe.accessibility) return { ...permissions, readiness: 'permission-required' }
+  if (!probe.screenRecording) return { ...permissions, readiness: 'screen-permission-required' }
   return { ...permissions, readiness: 'ready' }
 }
 
-/** The Plugins page verifies the actual runtime without opening or inspecting any windows. */
+/** Check startup and platform readiness without capturing screen or window contents. */
 export async function verifyComputerUseStatus(): Promise<ComputerUseStatus> {
   const binary = computerUseBinary()
   if (!binary) return getComputerUseStatus()
@@ -163,27 +159,29 @@ export async function verifyComputerUseStatus(): Promise<ComputerUseStatus> {
 
   const driver = new ComputerUseDriver(binary)
   const result = await driver.probeReadiness(AbortSignal.timeout(STATUS_PROBE_TIMEOUT_MS))
-  if (!result.ok) {
-    statusProbe = {
-      binary,
-      ok: false,
-      error: result.error,
-      // Keep a short cache so repeated status renders do not re-spawn the
-      // helper, but always retain the real failure cause for the next query.
-      expiresAt: Date.now() + FAILED_CACHE_MS
-    }
-    return getComputerUseStatus()
-  }
-  const ready = result.accessibility && result.screenRecording
+  const ready = result.ok && ('windowsProbe' in result || (result.accessibility && result.screenRecording))
   statusProbe = {
+    ...result,
     binary,
-    ok: true,
-    accessibility: result.accessibility,
-    screenRecording: result.screenRecording,
-    version: result.version,
     expiresAt: Date.now() + (ready ? READY_CACHE_MS : FAILED_CACHE_MS)
   }
   return getComputerUseStatus()
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/** Cua Driver versions return tool data as structured content or a JSON text part. */
+export function computerUseResultData(result: Record<string, unknown>): Record<string, unknown> {
+  const structured = record(result.structuredContent)
+  if (Object.keys(structured).length) return structured
+  for (const item of Array.isArray(result.content) ? result.content : []) {
+    const part = record(item)
+    if (part.type !== 'text' || typeof part.text !== 'string') continue
+    try { return record(JSON.parse(part.text)) } catch { /* Human-readable errors are projected by the bridge. */ }
+  }
+  return {}
 }
 
 /** Main is the only MCP client. The session receives a narrow HTTP tool surface. */
@@ -306,8 +304,12 @@ export class ComputerUseDriver {
   }
 
   async probeReadiness(signal: AbortSignal): Promise<ProbeResult> {
+    const windowsProbe: WindowsProbe | undefined = process.platform === 'win32'
+      ? { driverResponding: false, windowEnumeration: 'unknown' }
+      : undefined
+    let version: string | undefined
     try {
-      const version = await this.initialize(signal)
+      version = await this.initialize(signal)
       if (process.platform === 'darwin') {
         const reply = await this.request('tools/call', {
           name: 'check_permissions',
@@ -334,15 +336,32 @@ export class ComputerUseDriver {
           version
         }
       }
+      if (!windowsProbe) return { ok: false, error: '当前平台不支持桌面控制。' }
+      windowsProbe.driverResponding = true
       const reply = await this.request('tools/list', {}, signal)
-      return Array.isArray(reply.tools) && reply.tools.some(tool => tool?.name === 'list_windows')
-        ? { ok: true, accessibility: true, screenRecording: true, version }
-        : { ok: false, error: '电脑控制组件缺少桌面控制工具。' }
+      const names = new Set(Array.isArray(reply.tools) ? reply.tools.map(tool => record(tool).name) : [])
+      if (!names.has('list_windows') || !names.has('get_window_state')) {
+        windowsProbe.windowEnumeration = 'failed'
+        return { ok: false, windowsProbe, version, error: '电脑控制组件缺少窗口观察工具。' }
+      }
+      // Probe only TouShou's process and retain no titles, contents or images.
+      // The presence of a tool, or a successful listing, cannot prove capture.
+      const listing = await this.call('list_windows', { pid: process.pid }, signal)
+      if (listing.isError === true || !Array.isArray(computerUseResultData(listing).windows)) {
+        windowsProbe.windowEnumeration = 'failed'
+        return { ok: false, windowsProbe, version, error: '电脑控制组件未能枚举投手窗口。' }
+      }
+      windowsProbe.windowEnumeration = 'verified'
+      return { ok: true, windowsProbe, version }
     } catch (error) {
+      const driverUnavailable = error instanceof Error && error.message === 'driver-unavailable'
       return {
         ok: false,
-        error: error instanceof Error && error.message === 'driver-unavailable'
-          ? '电脑控制组件未能启动，请重新检测或重新安装组件。'
+        ...(windowsProbe && { windowsProbe, version }),
+        error: driverUnavailable
+          ? (windowsProbe
+            ? '未收到电脑控制组件的检测结果，请重新检测。'
+            : '电脑控制组件未能启动，请重新检测或重新安装组件。')
           : (error instanceof Error ? error.message : '电脑控制组件未能通过检测。')
       }
     } finally {

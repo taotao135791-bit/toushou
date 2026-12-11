@@ -1,4 +1,5 @@
 import { PromptAttachments } from './ChatAttachment'
+import { AttachmentReply } from '../lib/attachmentReply'
 import ChatMediaGallery, { promptImageItem } from './ChatMediaGallery'
 import BoardsIcon from './BoardsIcon'
 import { memo, useEffect, useRef, useState } from 'react'
@@ -459,7 +460,9 @@ function MessageItem({ message, index = -1, lastUserIndex = -1, sessionId = null
           )}
         </div>
       )}
-      <Markdown content={guideSplit.clean} replyAttachments />
+      <AttachmentReply.Provider value={message.replyKey}>
+        <Markdown content={guideSplit.clean} replyAttachments />
+      </AttachmentReply.Provider>
       {message.images?.length ? <ChatMediaGallery items={message.images.map(promptImageItem)} /> : null}
       <ConnectionGuideCard kinds={guideSplit.guides} />
       {hasActionText && showReplyActions && (

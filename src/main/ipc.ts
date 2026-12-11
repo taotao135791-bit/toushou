@@ -2,13 +2,14 @@ import { isAutoCompactThreshold } from '../shared/compaction'
 import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
-import { handleChatAttachment, openChatAttachmentFolder, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { attachmentPathFromReply, isAttachmentReplyKey } from './attachmentMentions'
 import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
 import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
 import { adjustConnection } from './integrations/adjust/adjustConnection'
 import type { MoveConversationResult, ReplyForkTarget } from '../shared/types'
 import { suspendedFacebookBrowserResult } from './legacyFacebookBrowser'
-import { ipcMain, dialog, shell, app, BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import { ipcMain, clipboard, dialog, shell, app, BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import fs from 'node:fs'
 import { canonicalExistingPath } from './canonicalPath'
 import { taskSessionBelongsToWorkspace } from './taskSessionReuse'
@@ -21,6 +22,7 @@ import { siteIconService } from './siteIcon'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { IPC_CHANNELS } from '../shared/constants'
+import { chatAttachment } from '../shared/chatAttachment'
 import { saveReadingSnapshot } from './readingSnapshots'
 import { exportReadingSnapshot } from './readingSnapshotExport'
 import { loadOrCreateHtmlBoard, findHtmlBoardForReading, saveHtmlBoard, exportHtmlBoard, removeHtmlBoardsForBoard, pruneHtmlBoardsForBoard, pruneOrphanedHtmlBoards } from './htmlBoards'
@@ -89,6 +91,7 @@ import {
   getSessionStats,
   listSessionCommands,
   compactSession,
+  ResumeModelUnavailableError,
   ResumeTranscriptError,
   steer,
   followUp,
@@ -180,6 +183,7 @@ import { createSessionDeletionLocks } from './sessionDeletionLocks'
 import { readSessionTranscript, readSessionFileTranscript } from './sessionTranscript'
 import { defaultImportSourceDirectory, importSessionHistory } from './sessionImport'
 import type { SessionImportResult } from '../shared/sessionImport'
+import { isRecoveryWorkspacePathTooLong, SessionRecovery } from './sessionRecovery'
 import { HistorySessionGrantManager } from './historySessionGrant'
 import { forkNumberedSessionFile, forkSessionFile } from './sessionFork'
 import { applyWindowTheme, setThemeSourceMode } from './windowTheme'
@@ -237,6 +241,7 @@ import { OmpLoginFlow } from './omp/settings/OmpLoginFlow'
 import { configPath, makeExecRunner } from './omp/settings/OmpConfigCli'
 import { listOmpModelCatalog, refreshModelCatalog } from './omp/settings/OmpModelCatalog'
 import {
+  activeCustomProviderConfig,
   clearProviderKey,
   deleteCustomProvider,
   listCustomProviders,
@@ -274,9 +279,9 @@ import {
   beginCodexMetaConnection,
   cancelCodexMetaConnection,
   disconnectCodexMetaConnection,
-  prepareCodexMetaPlugin,
   openCodexMetaAuthorizationUrl
 } from './integrations/meta/CodexMetaConnection'
+import { requestMetaAdsPluginSetup } from './integrations/meta/CodexMetaPluginSetup'
 import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
 import { removeLegacyMetaAdsConfig } from './metaConnection'
 import {
@@ -417,6 +422,9 @@ function sanitizeWidgetFileRead(request: unknown): { boardId: string; widgetId: 
 
 const MAX_READ_FILE_BYTES = 2 * 1024 * 1024
 function broadcastSessionEvent(event: SessionEvent): void {
+  // Publish the final computer-control state before the renderer retires the
+  // conversation. No recovered frame or handoff should follow its closure.
+  if (event.type === 'closed') revokeComputerUseSession(event.sessionId)
   const wins = BrowserWindow.getAllWindows()
   for (const win of wins) {
     if (!win.isDestroyed()) {
@@ -430,7 +438,6 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeSessionTopicBridge(event.sessionId)
     nameSessionDurally.forget(event.sessionId)
     revokeBrowserUseSession(event.sessionId)
-    revokeComputerUseSession(event.sessionId)
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
@@ -1038,7 +1045,7 @@ export function registerIpc() {
     return openCodexMetaAuthorizationUrl(url)
   })
 
-  ipcMain.handle(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN, () => prepareCodexMetaPlugin())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN, requestMetaAdsPluginSetup)
 
   // AppsFlyer uses the same Main-owned grant for its card and read-only tools.
   // Neither official OAuth credentials nor arbitrary tool calls cross this IPC.
@@ -1184,8 +1191,8 @@ export function registerIpc() {
   })
 
   // CLI version + RPC feature surface for the settings page.
-  ipcMain.handle(IPC_CHANNELS.OMP_CAPABILITIES, async () => {
-    return getCapabilities()
+  ipcMain.handle(IPC_CHANNELS.OMP_CAPABILITIES, async (_event, retryVersion?: boolean) => {
+    return getCapabilities(retryVersion === true)
   })
 
   ipcMain.handle(
@@ -1460,8 +1467,7 @@ export function registerIpc() {
 
   ipcMain.handle(
     IPC_CHANNELS.OMP_RESUME_SESSION,
-    async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown) => {
-      await runtimeSettings().waitForModelDiscovery()
+    async (event: IpcMainInvokeEvent, grantId: string, historyId: unknown, modelSelector?: unknown) => {
       const resolved = requireGrant(grantId)
       if (!resolved || typeof historyId !== 'string') return null
       bindHistorySessionGrantOwnerCleanup(event)
@@ -1473,12 +1479,20 @@ export function registerIpc() {
           ownerWebContentsId: event.sender.id
         },
         async (filePath) => {
+          if (isRecoveryWorkspacePathTooLong(resolved.realPath)) return { error: 'workspace_path_too_long' }
+          await runtimeSettings().waitForModelDiscovery()
+          const isRepair = modelSelector !== undefined
+          const repaired = isRepair
+            ? await sessionRecovery.repairHistory(filePath, historySessionGrantManager.descriptorUuid(historyId) ?? undefined, resolved.realPath, modelSelector)
+            : null
+          if (repaired && !repaired.ok) return { error: repaired.error }
+          const journal = repaired?.filePath ?? filePath
           await sessionOriginIndex.ready()
           // Provenance survives the restart through the origin index: pass it
           // back into the resumed session so the live row regains its badge,
           // and refresh the recording (the file may have been re-created).
           const origin = sessionOriginIndex.lookup(filePath)
-          if (origin) sessionOriginIndex.record(filePath, origin)
+          if (origin) sessionOriginIndex.record(journal, origin)
           // The session must be BORN with its durable overlay title: the
           // renderer pulls the live registry on the 'connected' event, seconds
           // before this handler's response arrives — a title patched after
@@ -1486,10 +1500,12 @@ export function registerIpc() {
           const overlay = sessionTitleOverlays().get(normalizeSessionTitleFile(filePath))
           const overlayTitle = overlay?.title
           const disk = overlayTitle ? null : await readSessionHistoryMetadata(filePath)
-          const initialTitle = overlayTitle ?? disk?.title
+          const initialTitle = repaired?.title ?? overlayTitle ?? disk?.title
           let resumed: Awaited<ReturnType<typeof resumeSession>>
           try {
-            resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, filePath, {
+            resumed = await resumeSession(resolved.realPath, broadcastSessionEvent, journal, {
+              inPlace: true,
+              ...(typeof modelSelector === 'string' ? { modelSelector } : {}),
               ...(origin ? { origin } : {}),
               ...(initialTitle ? { initialTitle } : {}),
               ...(overlay?.metadata ? { initialTitleMetadata: overlay.metadata } : {})
@@ -1499,9 +1515,10 @@ export function registerIpc() {
             // Report this distinctly so the GUI keeps the row and tells the
             // user, instead of opening a blank chat that reads as data loss.
             if (error instanceof ResumeTranscriptError) return { error: 'transcript_unavailable' }
-            throw error
+            if (error instanceof ResumeModelUnavailableError) return { error: 'saved_model_unavailable' }
+            return { error: 'resume_failed' }
           }
-          if (!resumed) return null
+          if (!resumed) return { error: 'resume_failed' }
           const metadata = overlay?.metadata
           const source = metadata?.source ?? (overlayTitle ? 'manual' : undefined)
           if (source) {
@@ -1514,7 +1531,7 @@ export function registerIpc() {
           const { resumeFrom: _resumeFrom, sessionFile: _sessionFile, ...session } = resumed.session
           return {
             ...resumed,
-            session: { ...session, resumedHistoryId: historyId }
+            session: isRepair ? session : { ...session, resumedHistoryId: historyId }
           }
         }
       )
@@ -1869,28 +1886,62 @@ export function registerIpc() {
           readMessages = () => journal ? readSessionFileTranscript(journal, { hydrateImages: false }) : readSessionTranscript(sessionId)
         }
       }
+      let pendingTranscript: ReturnType<typeof readSessionTranscript> | undefined
+      const messages = () => pendingTranscript ??= readMessages()
       const downloads = {
         directory: getWorkspaceSystemPaths().downloads,
-        isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await readMessages(), path, kind)
+        isReferenced: async (path: string, kind: 'file' | 'folder') => transcriptReferencesAttachment(await messages(), path, kind)
       }
-      return { workspace, downloads, attachmentSessionScope, readMessages }
+      return { workspace, downloads, attachmentSessionScope, readMessages: messages }
     } catch { return undefined }
   }
-  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean) {
+  function scopedAttachment(
+    context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: unknown, replyKey: unknown
+  ) {
+    const { attachmentSessionScope, downloads, readMessages } = context
+    const file = chatAttachment(target)
+    if (!attachmentSessionScope || !file || !isAttachmentReplyKey(replyKey)) return { downloads, scope: attachmentSessionScope }
+    return {
+      downloads: { ...downloads, replyPath: async () => attachmentPathFromReply(await readMessages(), replyKey, target) },
+      scope: file.target === file.name ? JSON.stringify([attachmentSessionScope, replyKey]) : attachmentSessionScope
+    }
+  }
+  async function dispatchAttachment(event: IpcMainInvokeEvent, grantId: unknown, target: unknown, action: unknown, sessionId: unknown, folder: boolean, replyKey?: unknown) {
     const context = await attachmentContext(event, grantId, sessionId)
     if (!context) return 'unavailable'
     try {
-      return folder ? await openChatAttachmentFolder(context.workspace.realPath, target, context.downloads)
-        : await handleChatAttachment(context.workspace.realPath, target, action, context.downloads, context.attachmentSessionScope)
+      if (folder) return await openChatAttachmentFolder(context.workspace.realPath, target, context.downloads)
+      const { downloads, scope } = scopedAttachment(context, target, replyKey)
+      return await handleChatAttachment(context.workspace.realPath, target, action, downloads, scope)
     } catch { return 'unavailable' }
   }
-  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT, (event, grantId, target, action, sessionId) =>
-    dispatchAttachment(event, grantId, target, action, sessionId, false))
+  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT, (event, grantId, target, action, sessionId, replyKey) =>
+    dispatchAttachment(event, grantId, target, action, sessionId, false, replyKey))
   ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, (event, grantId, directory, sessionId) =>
     dispatchAttachment(event, grantId, directory, null, sessionId, true))
+  ipcMain.handle(IPC_CHANNELS.CHAT_ATTACHMENT_COPY_PATH, async (event, grantId: unknown, target: unknown, sessionId: unknown, replyKey: unknown) => {
+    if (!event.senderFrame || event.senderFrame.parent || !BrowserWindow.fromWebContents(event.sender)) return 'unavailable'
+    const context = await attachmentContext(event, grantId, sessionId)
+    if (!context) return 'unavailable'
+    try {
+      const { downloads, scope } = scopedAttachment(context, target, replyKey)
+      const selected = typeof target === 'string' ? await authorizedSelectedChatMedia(event, context, target) : undefined
+      const resolved = await resolveChatAttachment(context.workspace.realPath, target, downloads, process.platform, scope, selected)
+      if (!resolved) return 'unavailable'
+      clipboard.writeText(resolved)
+      return 'ok'
+    } catch { return 'unavailable' }
+  })
+  async function authorizedSelectedChatMedia(
+    event: IpcMainInvokeEvent, context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: string, selected?: string
+  ) {
+    const source = selected ?? await selectedChatMediaPath(target)
+    if (source && (wasChatMediaJustSelected(target, event.sender.id) ||
+        transcriptReferencesFile((await context.readMessages())?.filter(message => message.role === 'user') ?? null, target))) return source
+  }
   ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_GRANT_DROPPED_FILE, (event, trustedPath: unknown) =>
     rememberChatMediaSelection(trustedPath, event.sender.id))
-  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, async (event, grantId, target: unknown, sessionId, mode: unknown, replyKey) => {
     if (typeof target !== 'string' || target.length > 4096 || (mode !== 'thumbnail' && mode !== 'open' && mode !== 'draft')) return null
     try {
       const selected = await selectedChatMediaPath(target)
@@ -1898,9 +1949,9 @@ export function registerIpc() {
       const context = await attachmentContext(event, grantId, sessionId)
       if (!context) return null
       // Optimistic user bubbles appear before the runtime persists the prompt.
-      const userSelected = selected && (wasChatMediaJustSelected(target, event.sender.id) ||
-        transcriptReferencesFile((await context.readMessages())?.filter(message => message.role === 'user') ?? null, target))
-      const source = await resolveChatMediaSource(context.workspace.realPath, target, context.downloads, context.attachmentSessionScope, mode === 'open', userSelected ? selected : undefined)
+      const userSelected = selected && await authorizedSelectedChatMedia(event, context, target, selected)
+      const { downloads, scope } = scopedAttachment(context, target, replyKey)
+      const source = await resolveChatMediaSource(context.workspace.realPath, target, downloads, scope, mode === 'open', userSelected)
       return source ? await inspectChatMedia(source, event.sender) : null
     } catch { return null }
   })
@@ -2049,7 +2100,7 @@ export function registerIpc() {
   // section there). Writes are runtime-verified with rollback in main.
 
   ipcMain.handle(IPC_CHANNELS.CUSTOM_PROVIDERS_LIST, async (): Promise<CustomProvidersListResult> => {
-    return listCustomProviders()
+    return listCustomProviders(await activeCustomProviderConfig())
   })
 
   ipcMain.handle(
@@ -2057,7 +2108,7 @@ export function registerIpc() {
     async (_event, raw: unknown): Promise<CustomProviderSaveResult> => {
       const spec = sanitizeCustomProviderSpec(raw)
       if (!spec) return { ok: false, error: 'invalid-spec' }
-      const result = await saveCustomProvider(spec)
+      const result = await saveCustomProvider(spec, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result
     }
@@ -2067,7 +2118,7 @@ export function registerIpc() {
     IPC_CHANNELS.CUSTOM_PROVIDERS_DELETE,
     async (_event, id: unknown): Promise<CustomProviderDeleteResult> => {
       if (typeof id !== 'string' || !PROVIDER_ID_PATTERN.test(id)) return { ok: false }
-      const result = await deleteCustomProvider(id)
+      const result = await deleteCustomProvider(id, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result
     }
@@ -2117,7 +2168,7 @@ export function registerIpc() {
       // models.yml override — the spawn-free credential path. The RPC login
       // flow stays available for interactive login (AUTH_START_LOGIN) but is
       // not used here: it can hang on prompt drift and leave the UI stuck.
-      const result = await saveProviderKey(providerId, key)
+      const result = await saveProviderKey(providerId, key, await activeCustomProviderConfig())
       if (result.ok) runtimeSettings().invalidate()
       return result.ok
         ? { ok: true }
@@ -2146,7 +2197,7 @@ export function registerIpc() {
       return { ok: false, error: 'invalid provider id' }
     }
     // Clears both the models.yml override and any vault credential.
-    const result = await clearProviderKey(providerId)
+    const result = await clearProviderKey(providerId, await activeCustomProviderConfig())
     if (result.ok) runtimeSettings().invalidate()
     return result
   })
@@ -2196,13 +2247,23 @@ export function registerIpc() {
 
   // Project identity and destructive operations stay in Main; renderers pass opaque IDs only.
   const workspacePaths = getWorkspaceSystemPaths()
-  const projectRegistry = new ProjectRegistry({
+  const sessionRecovery = new SessionRecovery({
+    agentDir: defaultPiAgentDir,
+    projects: () => projectRegistry.list(),
+    project: id => projectRegistry.get(id),
+    models: () => runtimeSettings().listModels(),
+    titles: () => {
+      const overlays = sessionTitleOverlays()
+      return file => overlays.get(normalizeSessionTitleFile(file))?.title
+    }
+  })
+  const projectRegistry: ProjectRegistry = new ProjectRegistry({
     file: path.join(app.getPath('userData'), 'projects.json'),
     defaultPath: workspacePaths.defaultWorkspace,
     protectedPaths: workspacePaths.protectedPaths,
     sessionStoragePath: sessionsRoot,
     recentPaths: () => getStore('recentProjects') ?? [],
-    isBusy: projectPath => hasProjectSessionsInFlight(projectPath) || listTasks().some(task => {
+    isBusy: projectPath => sessionRecovery.writingTo(projectPath) || hasProjectSessionsInFlight(projectPath) || listTasks().some(task => {
       if (typeof task.cwd !== 'string') return false
       let cwd = path.resolve(task.cwd)
       try { cwd = canonicalExistingPath(cwd) } catch { /* retain lexical path */ }
@@ -2225,6 +2286,19 @@ export function registerIpc() {
       if (isFile) forgetSessionTitle(target)
     }
   })
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_SCAN, (event, chooseFolder: unknown) => {
+    if (typeof chooseFolder !== 'boolean') return { ok: false, error: '无效的扫描请求。' }
+    return sessionRecovery.scan(event.sender, chooseFolder ? async () => {
+      const parent = BrowserWindow.fromWebContents(event.sender)
+      const options = { properties: ['openDirectory' as const] }
+      const choice = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+      return choice.canceled ? undefined : choice.filePaths[0]
+    } : undefined)
+  })
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_PREVIEW, (event, id: unknown) =>
+    sessionRecovery.preview(event.sender, id))
+  ipcMain.handle(IPC_CHANNELS.SESSION_RECOVERY_RESTORE, (event, ids: unknown, model: unknown) =>
+    sessionRecovery.restore(event.sender, ids, model))
   let importingHistory = false
   ipcMain.handle(IPC_CHANNELS.IMPORT_AGENT_HISTORY, async (event, source: unknown, chooseFolder: unknown): Promise<SessionImportResult> => {
     if ((source !== 'codex' && source !== 'claude') || typeof chooseFolder !== 'boolean') {
@@ -2810,15 +2884,18 @@ export function registerIpc() {
         new URL(frame.url).hash !== '#/plugins') throw new Error('Computer use setup requires the plugins page')
     return revealComputerUseHelper()
   })
-  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_CONTINUE, async (event, sessionId: unknown) => {
-    if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) {
+  ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_CONTINUE, async (event, sessionId: unknown, runEpoch: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId ||
+        typeof runEpoch !== 'number' || !Number.isSafeInteger(runEpoch) || runEpoch < 1 ||
+        !event.senderFrame || event.senderFrame.parent || !BrowserWindow.fromWebContents(event.sender)) {
       return { ok: false, error: 'invalid-request' }
     }
-    return continueComputerUse(sessionId, event.sender)
+    return continueComputerUse(sessionId, event.sender, runEpoch)
   })
   ipcMain.handle(IPC_CHANNELS.COMPUTER_USE_STATE, (event, sessionId: unknown) => {
-    if (typeof sessionId !== 'string' || !sessionId || !BrowserWindow.fromWebContents(event.sender)) return null
-    return peekComputerUseState(sessionId)
+    if (typeof sessionId !== 'string' || !sessionId ||
+        !event.senderFrame || event.senderFrame.parent || !BrowserWindow.fromWebContents(event.sender)) return null
+    return peekComputerUseState(sessionId, event.sender)
   })
   ipcMain.on(IPC_CHANNELS.COMPUTER_USE_PREVIEW_ACTIVE, (event, visible: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender)) return

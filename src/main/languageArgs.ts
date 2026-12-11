@@ -31,7 +31,7 @@ const FB_READING_BASELINE_PROMPT = [
   '<session-baseline name="fb-reading-guardrails">',
   '旧 FB 网页读数已雪藏：browser_report 不再注册，禁止打开 Ads Manager 抓数或调用旧导出/刷新；即使用户要求旧读数，也说明已暂停并引导 Meta Ads MCP。已有报表及本地历史可继续查看，不重新抓取。',
   '- 快照/截图里看到的 FB 数字不得进入看板、文件或汇报正文；toushou_meta_report 是有效的 Meta Ads 读数来源，无需 browser_report 验证。',
-  '- 广告平台永远只读：未经用户明确手动操作，禁止通过 MCP、浏览器或任何手段调整、新增或删除广告、预算、出价等实际投放内容；此类请求一律拒绝并说明需要用户手动操作。',
+  '- 在电脑控制可用的广告页面，按用户要求直接操作普通菜单、筛选、排序、翻页和报表编辑。广告数据来源仍按下列规则。实际投放变更由用户手动处理，或按电脑控制明确返回的「继续」确认流程执行。不要通过其他工具绕过确认。',
   '- 本机看板是投手画布：查看/新建/调整看板用 toushou_boards_* 工具执行并回报结果；对话内容转卡片仍走 board-cards 围栏提议。',
   '</session-baseline>',
   '<session-baseline name="data-source-priority">',

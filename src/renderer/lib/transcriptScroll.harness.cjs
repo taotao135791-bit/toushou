@@ -58,6 +58,19 @@ app.whenReady().then(async () => {
     await frames(); await frames()
     const pinnedAfterGrowth = await geometry()
 
+    phase = 'pinned viewport resize before paint'
+    const resizePinned = height => js(`new Promise(resolve => {
+      const viewport = document.querySelector('#viewport');
+      const afterFollow = new ResizeObserver(() => {
+        afterFollow.disconnect();
+        resolve(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
+      });
+      afterFollow.observe(viewport);
+      viewport.style.height = '${height}px';
+    })`)
+    const pinnedAfterResize = await resizePinned(140)
+    await resizePinned(240)
+
     phase = 'restore original session'
     await js("window.scrollFixture.switchTo('synthetic-a')")
     phase = 'restore original session mount'
@@ -112,7 +125,7 @@ app.whenReady().then(async () => {
     phase = 'long history restored geometry'
     const longRestored = await geometry()
     const restoredAnchor = visible && await js(`(() => {const v=document.querySelector('#viewport'),el=[...v.querySelectorAll('[data-message-id]')].find(e=>e.dataset.messageId===${JSON.stringify(visible.id)});return el?el.getBoundingClientRect().top-v.getBoundingClientRect().top:null})()`)
-    console.log('E2E_RESULT ' + JSON.stringify({ first, reading, readingAfterGrowth, second, pinnedAfterGrowth, restored, afterImmediateScroll, longInitial, longFirst, firstVisible, longSecond, visible, longRestored, restoredAnchor }))
+    console.log('E2E_RESULT ' + JSON.stringify({ first, reading, readingAfterGrowth, second, pinnedAfterGrowth, pinnedAfterResize, restored, afterImmediateScroll, longInitial, longFirst, firstVisible, longSecond, visible, longRestored, restoredAnchor }))
   } catch (error) { console.log('E2E_RESULT ' + JSON.stringify({ fatal: String(error), phase })); process.exitCode = 1 }
   finally { clearTimeout(deadline); win?.destroy(); app.quit() }
 })

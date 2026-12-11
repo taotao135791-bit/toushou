@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { MessageCircleQuestion, X } from 'lucide-react'
 import { SessionUiAnswer } from '@shared/types'
 import { approvalToolNameFromTitle } from '@shared/toolNames'
-import { approvalDisplaySummary } from '../lib/approvalDisplay'
+import { approvalDisplaySummary, computerApprovalToolName } from '../lib/approvalDisplay'
+import { knownToolLabel } from '../lib/toolPresentation'
 import { UiRequest, useAppStore } from '../store'
 import { useT } from '../i18n'
 
@@ -131,6 +132,9 @@ export default function ExtensionUiDialog({
   }, [answer])
 
   const display = approvalDisplaySummary(request.method, request.title, request.message, language)
+  const computerApproval = computerApprovalToolName(request.method, request.title, request.options)
+  const computerAction = computerApproval && knownToolLabel(computerApproval, language)
+  const showDetails = display || computerApproval
   const possiblyTruncated = request.title.length >= 2000 || (request.message?.length ?? 0) >= 16000
   const isTextual = request.method === 'input' || request.method === 'editor'
   const isBoardTargets = request.method === 'board_targets'
@@ -166,12 +170,12 @@ export default function ExtensionUiDialog({
           </span>
           <div className="min-w-0 flex-1">
             <h3 id={titleId} className="max-h-16 overflow-y-auto whitespace-pre-wrap break-all text-[14px] font-semibold text-cream">
-              {isBoardTargets ? t('boards.chat.targetsTitle') : display ? display.title : approvalToolName
+              {isBoardTargets ? t('boards.chat.targetsTitle') : computerAction || display?.title || (approvalToolName
                 ? t('uiDialog.extensionTool', { name: approvalToolName })
-                : request.title || t('uiDialog.untitled')}
+                : request.title || t('uiDialog.untitled'))}
             </h3>
             <p id={descriptionId} className="mt-0.5 text-[11px] text-cream-faint">
-              {isBoardTargets ? t('boards.chat.targetsHint') : t('uiDialog.subtitle')}
+              {isBoardTargets ? t('boards.chat.targetsHint') : t(computerApproval ? 'uiDialog.computerApproval' : 'uiDialog.subtitle')}
               {remaining !== null && ` · ${t('uiDialog.timeout', { count: remaining })}`}
             </p>
           </div>
@@ -189,13 +193,13 @@ export default function ExtensionUiDialog({
           {display && <div className="mb-3 max-h-24 overflow-y-auto rounded-lg border border-line bg-ink-800 px-3 py-2 text-[13px] text-cream">
             <span className="text-cream-faint">{display.targetLabel}：</span><span className="break-all">{display.target}</span>
           </div>}
-          {display && <details className="mb-3 text-[12px] text-cream-dim">
+          {showDetails && <details className="mb-3 text-[12px] text-cream-dim">
             <summary className="cursor-pointer">{language === 'zh' ? '技术详情（收到的请求）' : 'Technical details (received request)'}</summary>
             {possiblyTruncated && <p role="note" className="mt-2 text-amber-500">{language === 'zh' ? '收到的请求可能已被截断。' : 'The received request may have been truncated.'}</p>}
             <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ink-800 p-3 font-mono text-[12px]">{request.title}</pre>
             {request.message && <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ink-800 p-3 font-mono text-[12px]">{request.message}</pre>}
           </details>}
-          {!display && possiblyTruncated && <p role="note" className="mb-3 text-[12px] text-amber-500">{language === 'zh' ? '收到的请求可能已被截断。' : 'The received request may have been truncated.'}</p>}
+          {!showDetails && possiblyTruncated && <p role="note" className="mb-3 text-[12px] text-amber-500">{language === 'zh' ? '收到的请求可能已被截断。' : 'The received request may have been truncated.'}</p>}
           {isBoardTargets && (
             <>
               <div className="flex max-h-64 flex-col gap-3 overflow-y-auto">
@@ -248,12 +252,12 @@ export default function ExtensionUiDialog({
             <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
               {/* Approval-style requests pack a command summary into a long
                   title; show it in full as a mono block the header can't fit. */}
-              {!display && request.title.length > 48 && (
+              {!showDetails && request.title.length > 48 && (
                 <div className="mb-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-ink-800 p-3 font-mono text-[12px] leading-5 text-cream/85">
                   {request.title}
                 </div>
               )}
-              {!display && request.message && (
+              {!showDetails && request.message && (
                 <p className="mb-1 max-h-32 overflow-auto whitespace-pre-wrap text-[13px] leading-6 text-cream-dim">
                   {request.message}
                 </p>
@@ -270,7 +274,7 @@ export default function ExtensionUiDialog({
                       : 'border-line text-cream hover:border-ink-600 hover:bg-overlay'
                   }`}
                 >
-                  {option}
+                  {computerApproval ? t(option === 'Approve' ? 'uiDialog.approveOnce' : option === 'Deny' ? 'uiDialog.deny' : 'uiDialog.approveForConversation') : option}
                 </button>
               ))}
               {(request.options ?? []).length === 0 && (

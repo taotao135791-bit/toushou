@@ -7,7 +7,8 @@ import {
   SESSION_THINKING_LEVELS
 } from '@shared/types'
 
-type ThinkingCapabilities = Pick<RuntimeModelInfo, 'thinking'> & Partial<Pick<RuntimeModelInfo, 'reasoning'>>
+type ThinkingCapabilities = Pick<RuntimeModelInfo, 'thinking'> &
+  Partial<Pick<RuntimeModelInfo, 'reasoning' | 'thinkingRequired'>> & { effortsReported?: true }
 
 const EFFORT_LEVELS = SESSION_THINKING_LEVELS.filter((level) => level !== 'off')
 
@@ -28,11 +29,13 @@ export function sessionThinkingOptionsFor(
   if (profile !== 'current') {
     return SESSION_THINKING_LEVELS.filter((l) => l !== 'max')
   }
-  if (liveModel?.reasoning === false) return ['off']
+  const required = liveModel?.thinkingRequired ?? catalogEntry?.thinkingRequired ?? false
+  const off: SessionThinkingLevel[] = required ? [] : ['off']
+  if (!required && liveModel?.reasoning === false) return off
   const liveEfforts = knownEfforts(liveModel)
-  if (liveEfforts.length > 0) return ['off', ...liveEfforts]
+  if (liveModel?.effortsReported || liveEfforts.length > 0) return [...off, ...liveEfforts]
   const catalogEfforts = knownEfforts(catalogEntry)
-  if (catalogEfforts.length > 0) return ['off', ...catalogEfforts]
+  if (catalogEfforts.length > 0 || required) return [...off, ...catalogEfforts]
   return catalogEntry?.reasoning === false && liveModel?.reasoning !== true
     ? ['off']
     : SESSION_THINKING_LEVELS
@@ -49,17 +52,17 @@ export function sessionThinkingOptionsFor(
 export function defaultThinkingOptionsFor(
   catalogEntry?: ThinkingCapabilities
 ): readonly DefaultThinkingLevel[] {
+  if (catalogEntry?.reasoning === false) return ['auto']
   const efforts = knownEfforts(catalogEntry)
-  return efforts.length > 0 ? ['auto', ...efforts] : DEFAULT_THINKING_LEVELS
+  return efforts.length > 0 || catalogEntry?.thinkingRequired ? ['auto', ...efforts] : DEFAULT_THINKING_LEVELS
 }
 
-
-/** Reuse the last fixed effort where supported, otherwise use the closest lower level. */
+/** Reuse the closest lower effort, or the lowest supported effort if none is lower. */
 export function supportedSessionThinking(
   selected: SessionThinkingSelection | null,
   options: readonly SessionThinkingLevel[]
 ): SessionThinkingSelection | null {
   if (selected === null || selected === 'auto' || options.includes(selected)) return selected
   const previous = SESSION_THINKING_LEVELS.indexOf(selected)
-  return options.findLast(level => SESSION_THINKING_LEVELS.indexOf(level) <= previous) ?? 'off'
+  return options.findLast(level => SESSION_THINKING_LEVELS.indexOf(level) <= previous) ?? options[0] ?? 'auto'
 }

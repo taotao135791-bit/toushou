@@ -5,9 +5,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-// omp/index.ts pulls in electron; the transcript reader only needs its two
-// session lookups, so the module is stubbed wholesale.
+// omp/index.ts pulls in Electron. Stub the runtime lookups and journal profile.
 vi.mock('../omp', () => ({
+  detectCli: () => ({ command: 'omp' }),
   getSession: vi.fn(),
   getSessionMessages: vi.fn()
 }))

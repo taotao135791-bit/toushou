@@ -26,6 +26,33 @@ app.whenReady().then(async () => {
     await wc.executeJavaScript(`document.querySelector('[aria-label="Choose component preview"] button:last-child').click()`); await wait()
     const selected = await inspectRich()
     const queries = await wc.executeJavaScript('window.deliveryFixture.checks')
+    const previewGeometry = () => wc.executeJavaScript(`(() => {
+      const panel = document.querySelector('section[aria-label="Board preview"]')
+      const toggle = panel.querySelector('button[aria-expanded]')
+      return { height: panel.getBoundingClientRect().height, expanded: toggle?.getAttribute('aria-expanded'),
+        disabled: toggle?.disabled, status: panel.querySelector('[role=status]')?.textContent,
+        frame: panel.querySelector('iframe')?.getAttribute('srcdoc') }
+    })()`)
+    const collapsedPreview = await previewGeometry()
+    await wc.executeJavaScript(`document.querySelector('section[aria-label="Board preview"] button[aria-expanded]').click()`)
+    const expandedPreview = await previewGeometry()
+    const switchPreview = target => wc.executeJavaScript(`
+      window.deliveryFixture.deferPreview = true
+      document.querySelector('[aria-label="Choose component preview"] button:${target}').click()
+    `)
+    await switchPreview('first-child')
+    await wait()
+    const loadingPreview = await previewGeometry()
+    await wc.executeJavaScript('window.deliveryFixture.settlePreview(true)')
+    await wait()
+    const loadedPreview = await previewGeometry()
+    await switchPreview('last-child')
+    await wait()
+    await wc.executeJavaScript('window.deliveryFixture.settlePreview(false)')
+    await wait()
+    const failedPreview = await previewGeometry()
+    await wc.executeJavaScript(`document.querySelector('section[aria-label="Board preview"] button[aria-expanded]').click()`)
+    const collapsedFailure = await previewGeometry()
     await wc.executeJavaScript(`Array.from(document.querySelectorAll('section[aria-label="Board result"]')).at(-1).querySelectorAll('button')[1].click()`)
     const draft = await wc.executeJavaScript(`({text:window.deliveryFixture.state.getState().composerPrefill, autosend:window.deliveryFixture.state.getState().composerAutosend})`)
     await wc.executeJavaScript(`Array.from(document.querySelectorAll('section[aria-label="Board result"]')).at(-1).querySelector('button').click()`); await wait()
@@ -51,7 +78,7 @@ app.whenReady().then(async () => {
     const reopened = await inspectPicker()
     await wc.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait()
     const answers = await wc.executeJavaScript(`({answers: window.deliveryFixture.answers, open: !!document.querySelector('[role=dialog]'), focus: document.activeElement.id})`)
-    console.log('E2E_RESULT ' + JSON.stringify({ unavailable, ready, route, multi, rich, selected, queries, draft, emptyRoute, picker, checked, reopened, answers }))
+    console.log('E2E_RESULT ' + JSON.stringify({ unavailable, ready, route, multi, rich, selected, queries, collapsedPreview, expandedPreview, loadingPreview, loadedPreview, failedPreview, collapsedFailure, draft, emptyRoute, picker, checked, reopened, answers }))
   } catch (error) { console.log('E2E_RESULT ' + JSON.stringify({ fatal: String(error), stack: error.stack })) }
   finally { win?.destroy(); app.quit() }
 })

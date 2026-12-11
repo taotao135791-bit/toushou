@@ -1,8 +1,8 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { SecretBackend } from '../feishu/FeishuCredentialStore'
+import { credentialStorage, type SecretBackend } from '../credentialStorage'
 import { SecureStorageCoordinator, SecureStorageUnavailableError, secureStorageCoordinator } from '../secureStorageCoordinator'
 
 /**
@@ -45,12 +45,6 @@ const MAX_KEY = 400
  * relay importable in one go.
  */
 export const MAX_PROVIDERS = 100
-
-const electronBackend: SecretBackend = {
-  isAvailable: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (value) => safeStorage.encryptString(value),
-  decrypt: (value) => safeStorage.decryptString(value)
-}
 
 export type AdsCopyModelInput = Omit<AdsCopyModelProvider, 'id' | 'createdAt'>
 
@@ -102,23 +96,24 @@ function uniqueProviderName(base: string, taken: Set<string>): string {
 const writes = new Map<string, Promise<void>>()
 export class AdsCopyModelStore {
   private readonly filePathOverride?: string
-  private readonly backend: SecretBackend
+  private readonly backendOverride?: SecretBackend
   private readonly coordinator: SecureStorageCoordinator
   private failed: Error | null = null
-  private resolvedPath: string | null = null
+  private resolvedStorage: ReturnType<typeof credentialStorage> | null = null
 
   constructor(options: { filePath?: string; backend?: SecretBackend; coordinator?: SecureStorageCoordinator } = {}) {
     this.filePathOverride = options.filePath
-    this.backend = options.backend ?? electronBackend
-    this.coordinator = options.coordinator ?? (options.backend ? new SecureStorageCoordinator() : secureStorageCoordinator)
+    this.backendOverride = options.backend
+    this.coordinator = options.coordinator ?? (options.backend || process.platform === 'darwin' ? new SecureStorageCoordinator() : secureStorageCoordinator)
   }
 
   /** Resolved lazily so module-level construction never races app.getPath. */
-  private get filePath(): string {
-    if (!this.resolvedPath) {
-      this.resolvedPath = this.filePathOverride ?? path.join(app.getPath('userData'), 'ads-copy-models.bin')
+  private get storage(): ReturnType<typeof credentialStorage> {
+    if (!this.resolvedStorage) {
+      const filePath = this.filePathOverride ?? path.join(app.getPath('userData'), 'ads-copy-models.bin')
+      this.resolvedStorage = credentialStorage(filePath, this.backendOverride)
     }
-    return this.resolvedPath
+    return this.resolvedStorage
   }
 
   async load(options: { retry?: boolean } = {}): Promise<AdsCopyModelPool> {
@@ -126,7 +121,7 @@ export class AdsCopyModelStore {
     const retryEpoch = options.retry ? this.coordinator.blockedEpoch() : null
     let encoded: string
     try {
-      encoded = await readFile(this.filePath, 'utf8')
+      encoded = await readFile(this.storage.filePath, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
         this.failed = null
@@ -139,7 +134,7 @@ export class AdsCopyModelStore {
     // A single explicit retry may bypass the shared latch; parsing errors
     // below remain local to this file and never disable unrelated stores.
     try {
-      const decrypted = this.coordinator.decrypt(this.backend, Buffer.from(encoded, 'base64'), { retry: options.retry === true, retryEpoch })
+      const decrypted = this.coordinator.decrypt(this.storage.backend, Buffer.from(encoded, 'base64'), { retry: options.retry === true, retryEpoch })
       const raw = JSON.parse(decrypted) as Record<string, unknown>
       if (!Array.isArray(raw.providers) || !Array.isArray(raw.pool) || (raw.mode !== 'chat' && raw.mode !== 'pool')) throw new Error('invalid-envelope')
       const parsedProviders = (raw.providers as Array<Record<string, unknown>>).map((item) => item && typeof item === 'object' ? this.validateProvider(item) : null)
@@ -177,22 +172,23 @@ export class AdsCopyModelStore {
   }
 
   private async persist(pool: AdsCopyModelPool, retryEpoch: number | null): Promise<void> {
-    await mkdir(path.dirname(this.filePath), { recursive: true })
+    const { filePath, backend } = this.storage
+    await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 })
     // A user action that began after a shared failure may explicitly retry
     // an initial save; a failure occurring later must not cause a second prompt.
-    const encrypted = this.coordinator.encrypt(this.backend, JSON.stringify(pool), { retry: retryEpoch !== null, retryEpoch })
-    const tmp = `${this.filePath}.${randomUUID()}.tmp`
+    const encrypted = this.coordinator.encrypt(backend, JSON.stringify(pool), { retry: retryEpoch !== null, retryEpoch })
+    const tmp = `${filePath}.${randomUUID()}.tmp`
     try {
       await writeFile(tmp, encrypted.toString('base64'), { mode: 0o600, flag: 'wx' })
       await chmod(tmp, 0o600)
-      await rename(tmp, this.filePath)
+      await rename(tmp, filePath)
     } finally {
       await unlink(tmp).catch(() => undefined)
     }
   }
 
   private async exclusive<T>(action: () => Promise<T>): Promise<T> {
-    const key = this.filePath
+    const key = this.storage.filePath
     const previous = writes.get(key) ?? Promise.resolve()
     const result = previous.catch(() => undefined).then(action)
     const tail = result.then(() => undefined, () => undefined)
@@ -323,7 +319,7 @@ export class AdsCopyModelStore {
 
   async clear(): Promise<void> {
     return this.exclusive(async () => {
-      try { await unlink(this.filePath) }
+      try { await unlink(this.storage.filePath) }
       catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error }
     })
   }

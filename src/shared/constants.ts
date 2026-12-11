@@ -39,6 +39,8 @@ export const IPC_CHANNELS = {
   /** Open a granted workspace in Finder/Terminal/VS Code; grant id in, real path resolved in Main. */
   CHAT_ATTACHMENT: 'chat:attachment',
   CHAT_ATTACHMENT_FOLDER: 'chat:attachment-folder',
+  /** Copy an authorized attachment path to the native clipboard in Main. */
+  CHAT_ATTACHMENT_COPY_PATH: 'chat:attachment-copy-path',
   CHAT_MEDIA_PREVIEW: 'chat:media-preview',
   CHAT_MEDIA_CONVERT: 'chat:media-convert',
   CHAT_MEDIA_GRANT_DROPPED_FILE: 'chat:media-grant-dropped-file',
@@ -221,6 +223,9 @@ export const IPC_CHANNELS = {
   OMP_SESSION_TRANSCRIPT: 'omp:session-transcript',
   OMP_LIST_SESSION_HISTORY: 'omp:list-session-history',
   IMPORT_AGENT_HISTORY: 'app:import-agent-history',
+  SESSION_RECOVERY_SCAN: 'session-recovery:scan',
+  SESSION_RECOVERY_PREVIEW: 'session-recovery:preview',
+  SESSION_RECOVERY_RESTORE: 'session-recovery:restore',
   /** Cross-project read-only history listing (metadata, no capability). */
   OMP_LIST_ALL_SESSION_HISTORY: 'omp:list-all-session-history',
   // --- Scheduled tasks -------------------------------------------------------

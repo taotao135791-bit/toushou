@@ -1,13 +1,15 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import ExtensionUiDialog from './ExtensionUiDialog'
-import { useAppStore } from '../store'
 import type { UiRequest } from '../store'
+
+const state = vi.hoisted(() => ({ language: 'en' as 'en' | 'zh' }))
+vi.mock('../store', () => ({ useAppStore: (select: (value: typeof state) => unknown) => select(state) }))
 
 const request = (title:string, message?:string): UiRequest => ({ type:'ui_request',sessionId:'synthetic',id:'test',method:'select',title,message,options:['Allow once','Reject'] })
 describe('extension approval display', () => {
   it('puts a human summary first and keeps the received request in collapsed text, not rendered HTML', () => {
-    useAppStore.setState({language:'en'})
+    state.language = 'en'
     const raw='Allow tool: write\nPath: /workspace/chat-board.html\nContent: <script>synthetic</script>'
     const html=renderToStaticMarkup(<ExtensionUiDialog sessionId="synthetic" request={request(raw,'Extra context')} />)
     expect(html).toContain('Save HTML file');expect(html).toContain('chat-board.html')
@@ -17,17 +19,45 @@ describe('extension approval display', () => {
     expect(html).toContain('Allow once');expect(html).toContain('Reject')
   })
   it('marks a request at the existing runtime limit as potentially truncated', () => {
-    useAppStore.setState({language:'en'})
+    state.language = 'en'
     const prefix='Allow tool: write\nPath: chat-board.html\nContent: '
     const html=renderToStaticMarkup(<ExtensionUiDialog sessionId="synthetic" request={request(prefix+'x'.repeat(2000-prefix.length))} />)
     expect(html).toContain('Save HTML file');expect(html).toContain('The received request may have been truncated.')
   })
   it('keeps unknown request details visible and bounds long headings', () => {
-    useAppStore.setState({language:'en'})
+    state.language = 'en'
     const title='Unknown operation '+ 'z'.repeat(200)
     const html=renderToStaticMarkup(<ExtensionUiDialog sessionId="synthetic" request={request(title)} />)
     expect(html).toContain(title);expect(html).toContain('max-h-16');expect(html).toContain('max-h-32')
     expect(html).not.toContain('Technical details (received request)')
+  })
+
+  it.each([
+    ['zh', '点击应用控件', '仅允许这一次', '本会话允许此类操作'],
+    ['en', 'Click app control', 'Allow once', 'Allow this action type in this conversation']
+  ] as const)('shows the two approval scopes for an OMP click in %s', (language, action, once, conversation) => {
+    state.language = language
+    const title = 'Allow tool: computer_click'
+    const html = renderToStaticMarkup(<ExtensionUiDialog sessionId="synthetic" request={{
+      ...request(title), options: ['Approve', 'Approve computer_click for this session', 'Deny']
+    }} />)
+    expect(html).toContain(`>${action}</h3>`)
+    expect(html).toMatch(new RegExp(`<button[^>]+data-dialog-autofocus="true"[^>]*>${once}</button>`))
+    expect(html).toContain(`>${conversation}</button>`)
+    expect(html).toContain(title)
+    expect(html).not.toContain('Approve computer_click for this session')
+  })
+
+  it('shows the legacy browser click scope only when the runtime offers it for that tool', () => {
+    state.language = 'en'
+    const title = 'Allow tool: write\nPath: xd://browser_click\nContent: {"ref":1}'
+    const render = (option: string) => renderToStaticMarkup(<ExtensionUiDialog sessionId="synthetic" request={{
+      ...request(title), options: ['Approve', option, 'Deny']
+    }} />)
+    expect(render('Approve browser_click for this session')).toContain('Allow this action type in this conversation')
+    const genericWrite = render('Approve write for this session')
+    expect(genericWrite).toContain('Approve write for this session')
+    expect(genericWrite).not.toContain('Allow this action type in this conversation')
   })
 })
 

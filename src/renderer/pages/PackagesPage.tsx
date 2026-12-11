@@ -118,7 +118,8 @@ export default function PackagesPage() {
   const setPackages = useAppStore((s) => s.setPackages)
   const t = useT()
   const navigate = useNavigate()
-  const supportsKimiBridge = shortcutPlatform() === 'darwin'
+  const platform = shortcutPlatform()
+  const supportsKimiBridge = platform === 'darwin'
   const [toolCommandByPackage, setToolCommandByPackage] = useState<Record<string, string>>({})
   const [source, setSource] = useState('')
   const [sourceMode, setSourceMode] = useState<SourceMode>('github')
@@ -235,7 +236,10 @@ export default function PackagesPage() {
         setComputerUseReadiness(status.readiness)
       }
     } catch {
-      if (generation === computerUseRefreshGeneration.current) setComputerUseReadiness('status-unavailable')
+      if (generation === computerUseRefreshGeneration.current) {
+        setComputerUseStatus(null)
+        setComputerUseReadiness('status-unavailable')
+      }
     } finally {
       if (generation === computerUseRefreshGeneration.current) setComputerUsePending(false)
     }
@@ -511,6 +515,7 @@ export default function PackagesPage() {
   ) : null
   const computerUseCard = (
     <ComputerUseCard
+      platform={platform}
       readiness={computerUseReadiness}
       status={computerUseStatus}
       pending={computerUsePending}
@@ -942,22 +947,33 @@ export default function PackagesPage() {
   )
 }
 
-function ComputerUseCard({ readiness, status, pending, onAction }: {
+export function ComputerUseCard({ platform, readiness, status, pending, onAction }: {
+  platform: string
   readiness: ComputerUseReadiness
   status: ComputerUseStatus | null
   pending: boolean
   onAction: (request: ComputerUseAction) => void
 }) {
   const t = useT()
+  const isMac = platform === 'darwin'
+  const isWindows = platform === 'win32'
   const desktopReady = readiness === 'ready' || readiness === 'screen-permission-required'
-  const outdated = Boolean(status?.version && status.latestVersion && status.version !== status.latestVersion)
+  const observationReady = readiness === 'observation-ready'
+  const outdated = isMac && Boolean(status?.version && status.latestVersion && status.version !== status.latestVersion)
   // A damaged helper at the same version ("driver-unavailable") needs the
   // same repair entry as a missing/outdated one — a status check alone can
   // never fix a broken install.
-  const canInstall = readiness === 'not-available' || outdated || readiness === 'driver-unavailable'
+  const canInstall = isMac && (readiness === 'not-available' || outdated || readiness === 'driver-unavailable')
   const canCheck = readiness === 'driver-unavailable' || readiness === 'status-unavailable'
-  const canOpenSettings = readiness !== 'not-available' && readiness !== 'unsupported-platform' &&
+  const canOpenSettings = isMac && readiness !== 'not-available' && readiness !== 'unsupported-platform' &&
     readiness !== 'status-unavailable'
+  const windowsProbe = status?.windowsProbe
+  const windowsChecks = [
+    ['driver', windowsProbe ? (windowsProbe.driverResponding ? 'verified' : 'failed') : 'unknown'],
+    ['observation', windowsProbe?.windowEnumeration ?? 'unknown'],
+    ['screenshot', 'unknown']
+  ] as const
+  const canReveal = isMac && status?.accessibilityGranted === false
 
   return (
     <section aria-labelledby="computer-use-heading" className="rounded-[16px] border border-line bg-ink-850 p-4 shadow-card">
@@ -974,7 +990,7 @@ function ComputerUseCard({ readiness, status, pending, onAction }: {
               <span
                 role="status"
                 className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                  desktopReady ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-dim'
+                  desktopReady || observationReady ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-overlay text-cream-dim'
                 }`}
               >
                 {t(`plugins.computerUse.status.${readiness}`)}
@@ -995,40 +1011,62 @@ function ComputerUseCard({ readiness, status, pending, onAction }: {
         </button>
       </div>
 
-      <div className="mt-3 rounded-xl border border-line bg-ink-900/60 px-3 py-2.5">
-        <ComputerUsePermissionRow
-          label={t('plugins.computerUse.permission.accessibility')}
-          granted={status?.accessibilityGranted}
-          disabled={pending || !canOpenSettings}
-          onOpen={() => onAction('accessibility')}
-        />
-        <ComputerUsePermissionRow
-          label={t('plugins.computerUse.permission.screen')}
-          granted={status?.screenRecordingGranted}
-          disabled={pending || !canOpenSettings}
-          onOpen={() => onAction('screen')}
-        />
-      </div>
+      {isMac && readiness !== 'unsupported-platform' && (
+        <div className="mt-3 rounded-xl border border-line bg-ink-900/60 px-3 py-2.5">
+          <ComputerUsePermissionRow
+            label={t('plugins.computerUse.permission.accessibility')}
+            granted={status?.accessibilityGranted}
+            disabled={pending || !canOpenSettings}
+            onOpen={() => onAction('accessibility')}
+          />
+          <ComputerUsePermissionRow
+            label={t('plugins.computerUse.permission.screen')}
+            granted={status?.screenRecordingGranted}
+            disabled={pending || !canOpenSettings}
+            onOpen={() => onAction('screen')}
+          />
+        </div>
+      )}
+      {isWindows && readiness !== 'unsupported-platform' && (
+        <dl className="mt-3 rounded-xl border border-line bg-ink-900/60 px-3 py-2.5 text-[11px] leading-4">
+          {windowsChecks.map(([label, value]) => (
+            <div key={label} className="flex gap-2 py-0.5">
+              <dt className="text-cream-dim">{t(`plugins.computerUse.windows.${label}`)}</dt>
+              <dd className={value === 'verified' ? 'text-emerald-700 dark:text-emerald-400' : 'text-cream-faint'}>
+                {t(`plugins.computerUse.windows.${value}`)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
 
       {status?.detail && <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{status.detail}</p>}
-      {status?.permissionProbeFailed && (
+      {isMac && status?.permissionProbeFailed && (
         <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.probeFailedHint')}</p>
       )}
-      {desktopReady && status?.bridgeReady === false && (
-        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.bridgeHint')}</p>
+      {(desktopReady || observationReady) && status?.bridgeReady === false && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">
+          {t(isWindows ? 'plugins.computerUse.windows.bridgeHint' : 'plugins.computerUse.bridgeHint')}
+        </p>
+      )}
+      {isWindows && readiness === 'not-available' && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.windows.installHint')}</p>
+      )}
+      {!isMac && (
+        <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.browserHint')}</p>
       )}
       {outdated && <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.outdated')}</p>}
-      {status?.accessibilityGranted === false && (
+      {canReveal && (
         <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.permissionHint')}</p>
       )}
-      {status?.accessibilityGranted === false && status?.permissionProbeFailed !== true && (
+      {canReveal && status?.permissionProbeFailed !== true && (
         <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.staleGrantHint')}</p>
       )}
-      {status?.screenRecordingGranted === false && status.accessibilityGranted === true && (
+      {isMac && status?.screenRecordingGranted === false && status.accessibilityGranted === true && (
         <p className="mt-1.5 text-[11px] leading-4 text-cream-dim">{t('plugins.computerUse.screenPermissionHint')}</p>
       )}
 
-      {(canInstall || status?.accessibilityGranted === false || canCheck) && (
+      {(canInstall || canReveal || canCheck) && (
         <div className="mt-2.5 flex flex-wrap gap-2">
           {canInstall && (
             <button
@@ -1041,7 +1079,7 @@ function ComputerUseCard({ readiness, status, pending, onAction }: {
               {t('plugins.computerUse.action.install')}
             </button>
           )}
-          {status?.accessibilityGranted === false && (
+          {canReveal && (
             <button
               type="button"
               onClick={() => onAction('reveal')}

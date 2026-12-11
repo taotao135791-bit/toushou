@@ -38,6 +38,12 @@ function readJson(name: string): Record<string, unknown> {
 }
 
 describe('agent directory override', () => {
+  beforeEach(() => {
+    vi.stubEnv('PI_CONFIG_DIR', '')
+    vi.stubEnv('OMP_PROFILE', undefined)
+    vi.stubEnv('PI_PROFILE', undefined)
+  })
+
   it('uses an absolute override for omp and pi without requiring the directory to exist', () => {
     const override = path.join(dir, 'isolated', '..', 'future-agent')
     vi.stubEnv('PI_CODING_AGENT_DIR', override)
@@ -75,13 +81,32 @@ describe('agent directory override', () => {
       expect(defaultPiAgentDir('omp')).toBe(path.join(homedir(), '.omp', 'agent'))
     }
   })
-  it('keeps the existing OMP fallback for an unsupported named profile with an override', () => {
+  it('uses the named OMP profile even with an absolute agent override, while pi keeps that override', () => {
     vi.stubEnv('PI_CODING_AGENT_DIR', dir)
+    vi.stubEnv('PI_PROFILE', 'secondary')
     vi.stubEnv('OMP_PROFILE', 'fixture')
-    expect(defaultPiAgentDir('omp')).toBe(path.join(homedir(), '.omp', 'agent'))
+    expect(defaultPiAgentDir('omp')).toBe(path.join(homedir(), '.omp', 'profiles', 'fixture', 'agent'))
     expect(defaultPiAgentDir('pi')).toBe(dir)
-    vi.stubEnv('OMP_PROFILE', 'default')
+    vi.stubEnv('OMP_PROFILE', ' default ')
     expect(defaultPiAgentDir('omp')).toBe(dir)
+    vi.stubEnv('OMP_PROFILE', '')
+    expect(defaultPiAgentDir('omp')).toBe(dir)
+    vi.stubEnv('OMP_PROFILE', undefined)
+    expect(defaultPiAgentDir('omp')).toBe(path.join(homedir(), '.omp', 'profiles', 'secondary', 'agent'))
+  })
+  it('honors a HOME-relative OMP configuration folder and refuses invalid profile path components', () => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', dir)
+    vi.stubEnv('PI_CONFIG_DIR', '.settings/toushou')
+    vi.stubEnv('OMP_PROFILE', 'fixture.a-1_2')
+    const root = path.join(homedir(), '.settings', 'toushou')
+    expect(defaultPiAgentDir('omp')).toBe(path.join(root, 'profiles', 'fixture.a-1_2', 'agent'))
+    for (const profile of ['../outside', 'nested/profile', 'BadCase', 'com1.x', 'name.', 'a'.repeat(65)]) {
+      vi.stubEnv('OMP_PROFILE', profile)
+      expect(defaultPiAgentDir('omp')).toBe(path.join(root, 'agent'))
+    }
+    vi.stubEnv('OMP_PROFILE', 'fixture')
+    vi.stubEnv('PI_CONFIG_DIR', '../outside')
+    expect(defaultPiAgentDir('omp')).toBe(path.join(homedir(), '.omp', 'profiles', 'fixture', 'agent'))
   })
 })
 

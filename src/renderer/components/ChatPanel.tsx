@@ -29,6 +29,7 @@ import ExecutionActivity from './ExecutionActivity'
 import Composer from './Composer'
 import ComputerUseRow from './ComputerUseRow'
 import ProjectRecovery from './ProjectRecovery'
+import HistoryPreviewRecovery from './HistoryPreviewRecovery'
 import ExtensionUiDialog from './ExtensionUiDialog'
 import GitChip from './GitChip'
 import OpenWithMenu from './OpenWithMenu'
@@ -76,6 +77,7 @@ export default function ChatPanel() {
     currentSessionId ? Boolean(s.busy[currentSessionId]) : false
   )
 
+  const computerHandedOff = useAppStore(s => Boolean(currentSessionId && s.computerUseStates[currentSessionId]?.phase === 'handed_off'))
   const isCompacting = useAppStore((s) =>
     currentSessionId ? Boolean(s.compacting[currentSessionId]) : false
   )
@@ -219,6 +221,10 @@ export default function ChatPanel() {
         store.setSessionError(sessionId, 'chat.queueWorkspaceChanged')
         return false
       }
+      if (store.computerUseStates[sessionId]?.phase === 'handed_off') {
+        store.enqueueQueuedMessage(sessionId, { id: crypto.randomUUID(), text: trimmed, images })
+        return true
+      }
       if (store.busy[sessionId] || store.queueDispatching[sessionId]) return false
       store.setSessionError(sessionId, null)
       // The user bubble lands immediately; the runtime snapshot below (a
@@ -283,7 +289,7 @@ export default function ChatPanel() {
     const state = useAppStore.getState()
     return retryFailedMessage(sessionId, message, {
       currentSessionId: state.currentSessionId,
-      busy: Boolean(state.busy[sessionId]),
+      busy: Boolean(state.busy[sessionId]) || state.computerUseStates[sessionId]?.phase === 'handed_off',
       enqueue: state.enqueueQueuedMessage,
       send: handleSend,
       createId: () => crypto.randomUUID()
@@ -504,7 +510,10 @@ export default function ChatPanel() {
       )}
 
       <div className="relative min-h-0 flex-1">
-        <div ref={scrollRef} onScroll={handleTranscriptScroll} className="relative h-full overflow-y-auto" style={{ overflowAnchor: 'none' }}>
+        {/* 贴底跟随时关闭原生锚定（由 useTranscriptScroll 的跟随逻辑接管）；
+            阅读历史时交还浏览器：上方图片/卡片加载或折行重排时原生锚定会
+            在绘制前修正 scrollTop，消除上翻时的弹跳。 */}
+        <div ref={scrollRef} onScroll={handleTranscriptScroll} className="relative h-full overflow-y-auto" style={{ overflowAnchor: showJump ? 'auto' : 'none' }}>
         <div ref={contentRef} className="min-h-full">
         {showHero ? (
           <div className="agent-home flex min-h-full flex-col items-center">
@@ -581,12 +590,12 @@ export default function ChatPanel() {
             )}
           </div>
         )}
-        {previewActive && (
-          <div className="msg-in flex items-center gap-2 px-6 pb-2 text-[12px] text-cream-faint">
-            {sessionPreview?.failed ? <CircleAlert size={13} className="text-amber-600" /> : <Loader2 size={13} className="animate-spin" />}
-            {sessionPreview?.failed ? t('chat.previewFailed') : t('chat.previewRestoring')}
-          </div>
-        )}
+        {sessionPreview && currentSessionId && (sessionPreview.failed
+          ? <HistoryPreviewRecovery key={currentSessionId} previewId={currentSessionId} preview={sessionPreview} />
+          : <div className="msg-in flex items-center gap-2 px-6 pb-2 text-[12px] text-cream-faint">
+            <Loader2 size={13} className="animate-spin" />
+            {t('chat.previewRestoring')}
+          </div>)}
         {creatingSession && (
           <div className="msg-in flex items-center gap-2 px-6 pb-6 text-[12px] text-cream-faint">
             <Loader2 size={13} className="animate-spin" />
@@ -630,7 +639,7 @@ export default function ChatPanel() {
                 <button
                   type="button"
                   onClick={closedQueue ? recoverQueuedMessages : () => { useAppStore.getState().resumeQueuedMessages(currentSessionId) }}
-                  disabled={isBusy || isStopping || Boolean(queueDispatching) || recoveringQueue}
+                  disabled={isBusy || isStopping || computerHandedOff || Boolean(queueDispatching) || recoveringQueue}
                   className="focus-ring shrink-0 rounded-md border border-line px-2.5 py-1 text-cream transition-colors hover:bg-overlay-strong disabled:opacity-50"
                 >
                   {t(closedQueue ? 'chat.queueRecover' : queuePauseReason === 'unknown' ? 'chat.queueRetryUnknown' : 'chat.queueResume')}
@@ -639,7 +648,7 @@ export default function ChatPanel() {
             </div>
           )}
           {isBusy && currentSessionId && <RunningTurnProgress key={currentSessionId} sessionId={currentSessionId} waiting={Boolean(pendingUi)} stopping={isStopping} compacting={isCompacting} />}
-          <ComputerUseRow sessionId={currentSessionId} />
+          <ComputerUseRow sessionId={currentSessionId} onStop={handleStop} />
           <Composer
             onSend={handleSend}
             onStop={handleStop}

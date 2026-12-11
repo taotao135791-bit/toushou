@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { defaultThinkingOptionsFor, sessionThinkingOptionsFor } from './thinking'
+import { defaultThinkingOptionsFor, sessionThinkingOptionsFor, supportedSessionThinking } from './thinking'
 
 describe('sessionThinkingOptionsFor', () => {
   it('offers only the model-supported levels (plus off) on current profile', () => {
@@ -56,6 +56,24 @@ describe('sessionThinkingOptionsFor', () => {
     })).toContain('high')
   })
 
+  it('keeps exact session limits even when the model catalog offers more levels', () => {
+    const catalog = { reasoning: true, thinking: ['low', 'high'] }
+    expect(sessionThinkingOptionsFor('current', catalog, { reasoning: true, thinking: [], effortsReported: true }))
+      .toEqual(['off'])
+    expect(sessionThinkingOptionsFor('current', catalog, { reasoning: true, thinking: ['low'], effortsReported: true }))
+      .toEqual(['off', 'low'])
+  })
+
+  it('offers no off for required thinking and keeps exact live efforts', () => {
+    const catalog = { reasoning: true, thinkingRequired: true, thinking: ['low', 'high', 'max'] }
+    expect(sessionThinkingOptionsFor('current', catalog)).toEqual(['low', 'high', 'max'])
+    expect(sessionThinkingOptionsFor('current', catalog, { reasoning: true, thinking: ['low'], effortsReported: true }))
+      .toEqual(['low'])
+    expect(sessionThinkingOptionsFor('current', catalog, { reasoning: true, thinking: [], effortsReported: true }))
+      .toEqual([])
+    expect(sessionThinkingOptionsFor('current', { ...catalog, thinking: [] })).toEqual([])
+  })
+
   it('legacy profile never offers max', () => {
     expect(sessionThinkingOptionsFor('legacy', undefined)).toEqual([
       'off',
@@ -66,6 +84,14 @@ describe('sessionThinkingOptionsFor', () => {
       'xhigh'
     ])
     expect(sessionThinkingOptionsFor('legacy', { thinking: ['max'] })).not.toContain('max')
+  })
+})
+
+describe('supportedSessionThinking', () => {
+  it('moves a stale off choice to the lowest available effort or follows the model', () => {
+    expect(supportedSessionThinking('off', ['low', 'high', 'max'])).toBe('low')
+    expect(supportedSessionThinking('off', [])).toBe('auto')
+    expect(supportedSessionThinking('off', ['off', 'low'])).toBe('off')
   })
 })
 
@@ -88,6 +114,11 @@ describe('defaultThinkingOptionsFor', () => {
       'medium',
       'high'
     ])
+  })
+
+  it('only offers auto for a confirmed model without thinking', () => {
+    expect(defaultThinkingOptionsFor({ reasoning: false, thinking: [] })).toEqual(['auto'])
+    expect(defaultThinkingOptionsFor({ reasoning: true, thinkingRequired: true, thinking: [] })).toEqual(['auto'])
   })
 
   it('never includes off (not a legal config default)', () => {

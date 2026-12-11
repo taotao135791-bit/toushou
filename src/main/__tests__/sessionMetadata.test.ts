@@ -111,6 +111,19 @@ describe('reconstructSessionMetadata (branch-aware)', () => {
     ])
   })
 
+  it('keeps the explicitly selected branch when an inactive model and malformed rows follow', async () => {
+    const file = writeSession([
+      entry('session', null),
+      entry('model_change', 'e0', { model: 'test/current' }),
+      entry('message', 'e1', { message: { role: 'user', content: 'keep this' } }),
+      entry('model_change', 'e1', { model: 'retired/old', activeLeafId: 'e2' }),
+      'null',
+      '{}',
+      '{torn'
+    ])
+    expect((await reconstructSessionMetadata(file)).turns).toEqual([{ model: 'test/current' }])
+  })
+
   it('returns [] for an unreadable file', async () => {
     await expect(reconstructSessionMetadata(path.join(dir, 'missing.jsonl'))).resolves.toEqual({ turns: [] })
   })

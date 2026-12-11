@@ -7,6 +7,7 @@ import {
   handoff,
   inputAllowed,
   noteCursor,
+  peekState,
   setPreviewVisible,
   stateForTest,
   stopSession
@@ -58,6 +59,67 @@ describe('computer use live surface', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(stateForTest('live-rebind')?.preview.data).toBeUndefined()
     stopSession('live-rebind')
+  })
+
+  it('recovers the current sequence for the owning window without swallowing the next stop', () => {
+    const surface = owner()
+    const sessionId = 'live-recovery'
+    beginRun(sessionId, 1, surface)
+    handoff(sessionId, 1, 'Complete sign-in')
+    const recovered = peekState(sessionId, surface)
+    expect(peekState(sessionId, owner())).toBeNull()
+
+    endRun(sessionId, 1, 'stopped')
+    expect(surface.send).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+      phase: 'stopped',
+      seq: recovered!.seq + 1
+    }))
+    stopSession(sessionId)
+  })
+
+  it.each(['handoff', 'stop'] as const)('discards a preview that completes after %s', async (transition) => {
+    vi.useFakeTimers()
+    const surface = owner()
+    const sessionId = 'live-frozen'
+    beginRun(sessionId, 1, surface)
+    setPreviewVisible(surface, true)
+    let deliver!: (frame: { frame: { data: string; width: number; height: number } }) => void
+    const target = { kind: 'window' as const, appName: 'Fixture', title: 'Fixture window' }
+    const initial = { frame: { data: 'Zmlyc3Q=', width: 100, height: 50 } }
+    const capture = vi.fn()
+      .mockResolvedValueOnce(initial)
+      .mockImplementation(() => new Promise(resolve => { deliver = resolve }))
+    bindWindow(sessionId, 1, target, capture)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(capture).toHaveBeenCalledTimes(2)
+
+    if (transition === 'handoff') handoff(sessionId, 1, 'Complete sign-in')
+    else endRun(sessionId, 1, 'stopped')
+    const stopped = peekState(sessionId)
+    deliver({ frame: { data: 'bGF0ZQ==', width: 100, height: 50 } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(peekState(sessionId)).toEqual(stopped)
+    expect(stopped?.preview).toMatchObject({ data: initial.frame.data, live: false })
+    expect(capture).toHaveBeenCalledTimes(2)
+    stopSession(sessionId)
+  })
+
+  it('keeps the last frame and explains why the target stopped producing frames', async () => {
+    vi.useFakeTimers()
+    const surface = owner()
+    const sessionId = 'live-target-closed'
+    beginRun(sessionId, 1, surface)
+    setPreviewVisible(surface, true)
+    const capture = vi.fn()
+      .mockResolvedValueOnce({ frame: { data: 'ZnJhbWU=', width: 100, height: 50 } })
+      .mockResolvedValue({ unavailable: '目标窗口已关闭' })
+    bindWindow(sessionId, 1, { kind: 'window', appName: 'Fixture', title: 'Fixture window' }, capture)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(stateForTest(sessionId)?.preview).toMatchObject({
+      data: 'ZnJhbWU=', live: false, unavailable: '目标窗口已关闭'
+    })
+    expect(capture).toHaveBeenCalledTimes(2)
+    stopSession(sessionId)
   })
 
   it('reports an unavailable cursor position instead of guessing coordinates', () => {

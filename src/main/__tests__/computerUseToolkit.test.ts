@@ -74,6 +74,28 @@ describe('desktop control runtime toolkit', () => {
     expect(output.content).toEqual([{ type: 'text', text: '{"ok":false,"error":"snapshot-stale"}' }])
   })
 
+  it('does not expose or send an approval field for click and type', async () => {
+    vi.stubEnv('TOUSHOU_COMPUTER_USE', 'http://127.0.0.1:37840/mock-session')
+    const fetch = captureBridge({ ok: false, status: 'needs_user', error: 'confirmation-required' })
+    const registered = tools()
+    const click = registered.get('computer_click')!
+    const type = registered.get('computer_type')!
+    const target = { windowId: 'window-a', snapshotId: 'snapshot-a', ref: 1 }
+
+    for (const tool of [click, type]) {
+      expect(tool.parameters).not.toHaveProperty('properties.confirmed')
+    }
+    await click.execute('click-probe', { ...target, confirmed: true })
+    await type.execute('type-probe', { ...target, text: '100', confirmed: true })
+
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({
+      action: 'click', ...target, toolCallId: 'click-probe'
+    })
+    expect(JSON.parse(String(fetch.mock.calls[1][1].body))).toEqual({
+      action: 'type', ...target, text: '100', toolCallId: 'type-probe'
+    })
+  })
+
   it('sends only an optional application filter when listing windows', async () => {
     vi.stubEnv('TOUSHOU_COMPUTER_USE', 'http://127.0.0.1:37840/mock-session')
     const fetch = captureBridge({ ok: true, windows: [] })

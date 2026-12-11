@@ -16,7 +16,9 @@ vi.mock('../omp', () => ({
 import {
   clearProviderKey,
   deleteCustomProvider,
+  installCatalogModel,
   listCustomProviders,
+  modelConfigFile,
   repairCatalogModelCapabilities,
   repairDiscoveredModelThinking,
   sanitizeCustomProviderSpec,
@@ -36,7 +38,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-function spec(patch: Partial<CustomProviderSpec> = {}): CustomProviderSpec {
+type ExplicitProviderSpec = CustomProviderSpec & { id: string }
+
+function spec(patch: Partial<ExplicitProviderSpec> = {}): ExplicitProviderSpec {
   return {
     id: 'my-gateway',
     baseUrl: 'https://api.example.com/v1',
@@ -109,7 +113,7 @@ describe('save → list round-trip', () => {
     expect(readDoc().google).toMatchObject({ api: specGoogle.api, headers: { 'X-Header': 'keep' }, modelOverrides: { 'another-id': { name: 'keep' } },
       models: [{ id: 'new-id', input: ['text'], contextWindow: 500000 }] })
     expect(await saveCustomProvider({ ...specGoogle, baseUrl: 'https://other.example/v1beta' }, deps)).toMatchObject({ ok: false, error: 'invalid-api' })
-    expect(await saveCustomProvider({ ...specGoogle, id: 'relay' }, deps)).toMatchObject({ ok: false, error: 'invalid-api' })
+    expect(await saveCustomProvider({ ...specGoogle, id: 'relay', baseUrl: 'https://other.example/v1beta' }, deps)).toMatchObject({ ok: true })
     expect(await saveCustomProvider({ ...specGoogle, authNone: true }, deps)).toMatchObject({ ok: false, error: 'invalid-api-key' })
     expect(await saveCustomProvider({ ...specGoogle, discovery: true, models: [] }, deps)).toMatchObject({ ok: false, error: 'invalid-models' })
     expect(sanitizeCustomProviderSpec({ ...specGoogle, api: 'openrouter' })).toBeNull()
@@ -178,6 +182,44 @@ describe('save → list round-trip', () => {
     expect(readDoc().sample.modelOverrides).toEqual({ v2: { maxTokens: 10000 } })
   })
 
+  it('disables an inherited Qianfan V3.2 ladder only on the exact native route', async () => {
+    const baseUrl = 'https://qianfan.baidubce.com/v2'
+    const id = 'deepseek-v3.2'
+    const model: RuntimeModelInfo = {
+      provider: 'qianfan', id, selector: `qianfan/${id}`, name: id, baseUrl, api: 'openai-completions',
+      input: ['text'], contextWindow: 98_304, maxTokens: 32_768, reasoning: false, thinking: []
+    }
+    const row = { id, reasoning: true }
+    for (const route of [
+      { baseUrl: 'https://relay.example/v1', models: [row] },
+      { baseUrl, models: [{ ...row, api: 'openai-responses' }] },
+      { baseUrl, models: [{ ...row, transport: { baseUrl: 'https://relay.example/v1' } }] },
+      { baseUrl, models: [row], modelOverrides: { [id]: { baseUrl: 'https://relay.example/v1' } } }
+    ]) {
+      const original = YAML.stringify({ providers: { qianfan: route } })
+      writeFileSync(modelsFile, original)
+      expect(await repairCatalogModelCapabilities([model], modelsFile)).toBe(false)
+      expect(readFileSync(modelsFile, 'utf8')).toBe(original)
+    }
+    writeFileSync(modelsFile, YAML.stringify({ providers: { qianfan: { baseUrl, models: [row,
+      { id: 'deepseek-v3.2-think', reasoning: true }
+    ] } } }))
+    expect(await repairCatalogModelCapabilities([model], modelsFile)).toBe(true)
+    expect(await repairCatalogModelCapabilities([model], modelsFile)).toBe(false)
+    expect(readDoc().qianfan).toMatchObject({
+      models: [{ id, contextWindow: 98_304 }, { id: 'deepseek-v3.2-think', reasoning: true }],
+      modelOverrides: { [id]: { reasoning: false } }
+    })
+
+    writeFileSync(modelsFile, YAML.stringify({ providers: { qianfan: { apiKey: 'fixture' } } }))
+    expect(await repairCatalogModelCapabilities([{
+      ...model, discovered: { contextWindow: 131_072, maxTokens: 65_536, input: ['text', 'image'] }
+    }], modelsFile)).toBe(true)
+    expect(readDoc().qianfan).toMatchObject({ modelOverrides: {
+      [id]: { reasoning: false, input: ['text'], contextWindow: 98_304, maxTokens: 32_768 }
+    } })
+  })
+
   it('retains native capability declarations when editing the same custom model', async () => {
     const thinking = { mode: 'effort', efforts: ['low', 'high'] }
     const provider = spec()
@@ -187,6 +229,42 @@ describe('save → list round-trip', () => {
     } } }))
     expect(await saveCustomProvider(provider, { modelsFile, runner: null })).toMatchObject({ ok: true })
     expect(readDoc()[provider.id].models).toMatchObject([{ id: 'model-a', reasoning: true, thinking }])
+  })
+
+  it('persists a thinking toggle without replacing existing mode or effort settings', async () => {
+    const provider = spec()
+    const thinking = { mode: 'effort', efforts: ['low', 'high'] }
+    const runner: CliRunner = async () => {
+      const entry = readDoc()[provider.id]
+      const override = (entry.modelOverrides as Record<string, { reasoning: boolean }>)['model-a']
+      return { ok: true, stderr: '', stdout: JSON.stringify({ models: [{
+        provider: provider.id, id: 'model-a', reasoning: override.reasoning,
+        thinking: override.reasoning ? thinking.efforts : null
+      }] }) }
+    }
+    writeFileSync(modelsFile, YAML.stringify({ providers: { [provider.id]: {
+      baseUrl: provider.baseUrl, api: provider.api, apiKey: provider.apiKey,
+      models: [{ id: 'model-a', reasoning: false, thinking }],
+      modelOverrides: { 'model-a': { reasoning: false, name: 'Existing model' } }
+    } } }))
+    for (const reasoning of [true, false]) {
+      const models = [{ ...provider.models[0], reasoning }]
+      expect(await saveCustomProvider({ ...provider, models }, { modelsFile, runner })).toEqual({ ok: true, verified: true })
+      expect(readDoc()[provider.id]).toMatchObject({
+        models: [{ id: 'model-a', reasoning, thinking }],
+        modelOverrides: { 'model-a': { reasoning, name: 'Existing model' } }
+      })
+      expect(listCustomProviders({ modelsFile })).toMatchObject({ ok: true, providers: [{ models: [{ id: 'model-a', reasoning }] }] })
+    }
+  })
+
+  it('rolls back when OMP does not report any configured thinking levels', async () => {
+    const provider = spec({ models: [{ id: 'model-a', name: 'Model A', reasoning: true }] })
+    const runner: CliRunner = async () => ({ ok: true, stderr: '', stdout: JSON.stringify({ models: [{
+      provider: provider.id, id: 'model-a', reasoning: true, thinking: null
+    }] }) })
+    expect(await saveCustomProvider(provider, { modelsFile, runner })).toEqual({ ok: false, error: 'verify-failed' })
+    expect(existsSync(modelsFile)).toBe(false)
   })
   it('saves a provider and lists it back without the key material', async () => {
     const r = await saveCustomProvider(spec(), { modelsFile, runner: verifyRunner(['my-gateway']) })
@@ -239,7 +317,7 @@ describe('save → list round-trip', () => {
     const entry = readDoc()['local-llm']
     expect(entry.auth).toBe('none')
     expect(entry.apiKey).toBeUndefined()
-    expect(entry.discovery).toEqual({ type: 'openai-models-list' })
+    expect(entry.discovery).toEqual({ type: 'openai-models-list', injectV1: false })
     expect(entry.models).toBeUndefined()
     const list = listCustomProviders({ modelsFile })
     if (list.ok) {
@@ -316,6 +394,168 @@ describe('native model thinking repair', () => {
     expect(await repairDiscoveredModelThinking(models, metadata, modelsFile)).toBe(false)
     expect(readFileSync(modelsFile, 'utf8')).toBe(config)
   })
+
+  it('repairs missing thinking on an exact catalog route while retaining custom choices', async () => {
+    const provider = { baseUrl: 'https://api.example.com/v1', api: 'openai-completions' }
+    const overrides = { optedOut: { reasoning: false }, custom: { reasoning: true, thinking: budget } }
+    const rows = [
+      { id: 'published', reasoning: true },
+      { id: 'optedOut' },
+      { id: 'custom' },
+      { id: 'differentRoute', baseUrl: 'https://other.example.com/v1' }
+    ]
+    writeFileSync(modelsFile, YAML.stringify({ providers: {
+      'cloud-a': { ...provider, apiKey: 'synthetic', models: rows, modelOverrides: overrides }
+    } }))
+    const models = rows.map(({ id }) => model('cloud-a', id))
+    const metadata = new Map(models.map(({ selector }) => [selector, effort]))
+    const catalog = new Map(models.map(native => [native.selector, { ...native, ...provider }]))
+    expect(await repairDiscoveredModelThinking(models, metadata, modelsFile, catalog)).toBe(true)
+    expect(readDoc()['cloud-a']).toEqual({ ...provider, apiKey: 'synthetic', models: rows, modelOverrides: {
+      ...overrides, published: { reasoning: true, thinking: effort }
+    } })
+  })
+})
+
+describe('manual provider registration', () => {
+  it('keeps multiple exact model IDs under a canonical endpoint and never infers their capabilities by name', async () => {
+    const deps = { modelsFile, runner: null, modelCatalog: [] }
+    const manual: CustomProviderSpec = {
+      ...spec(), id: undefined, baseUrl: 'HTTPS://API.EXAMPLE.COM:443/Tenant/v1/chat/completions/',
+      models: [{ id: 'team/model-a', name: 'Model A', input: ['text', 'image'] }]
+    }
+    const saved = await saveCustomProvider(manual, deps)
+    expect(saved).toMatchObject({ ok: true, providerId: expect.stringMatching(/^relay-api-example-com-/) })
+    if (!saved.ok || !saved.providerId) throw new Error('Missing generated ID')
+    const second = await saveCustomProvider({ ...manual, baseUrl: 'https://api.example.com/Tenant/v1',
+      apiKey: undefined, models: [{ id: 'team/model-b', name: 'Model B' }] }, deps)
+    expect(second).toEqual({ ok: true, verified: false, providerId: saved.providerId })
+    expect(readDoc()[saved.providerId]).toMatchObject({ baseUrl: 'https://api.example.com/Tenant/v1',
+      apiKey: 'sk-test-123', models: [
+        { id: 'team/model-a', contextWindow: 128000, input: ['text', 'image'], compat: { stripImageInput: false } },
+        { id: 'team/model-b', contextWindow: 128000, input: ['text'] }
+      ]
+    })
+    const differentPath = await saveCustomProvider({ ...manual, baseUrl: 'https://api.example.com/tenant/v1' }, deps)
+    const differentApi = await saveCustomProvider({ ...manual, api: 'openai-responses', baseUrl: 'https://api.example.com/Tenant/v1' }, deps)
+    expect(differentPath).toMatchObject({ ok: true })
+    expect(differentApi).toMatchObject({ ok: true })
+    expect(Object.keys(readDoc())).toHaveLength(3)
+  })
+
+  it('keeps separate relay credentials and finds an existing match even after deleting the first entry', async () => {
+    const deps = { modelsFile, runner: null, modelCatalog: [] }
+    const request: CustomProviderSpec = { ...spec(), id: undefined }
+    const first = await saveCustomProvider(request, deps)
+    const second = await saveCustomProvider({ ...request, apiKey: 'sk-second',
+      models: [{ id: 'model-b', name: 'Model B' }] }, deps)
+    if (!first.ok || !first.providerId || !second.ok || !second.providerId) throw new Error('Missing generated ID')
+    expect(second.providerId).toBe(first.providerId + '-2')
+    expect(await saveCustomProvider({ ...request, apiKey: undefined }, deps))
+      .toEqual({ ok: false, error: 'invalid-api-key' })
+    expect(readDoc()).toMatchObject({
+      [first.providerId]: { apiKey: request.apiKey, models: [{ id: 'model-a' }] },
+      [second.providerId]: { apiKey: 'sk-second', models: [{ id: 'model-b' }] }
+    })
+    expect(await deleteCustomProvider(first.providerId, deps)).toEqual({ ok: true })
+    const added = await saveCustomProvider({ ...request, apiKey: 'sk-second', models: [{ id: 'model-c', name: 'Model C' }] }, deps)
+    expect(added).toMatchObject({ ok: true, providerId: second.providerId })
+    expect(readDoc()).toMatchObject({
+      [second.providerId]: { apiKey: 'sk-second', models: [{ id: 'model-b' }, { id: 'model-c' }] }
+    })
+    expect(Object.keys(readDoc())).toEqual([second.providerId])
+  })
+
+  it('preserves an existing entry if a generated identifier is already occupied', async () => {
+    const deps = { modelsFile, runner: null, modelCatalog: [] }
+    const manual = { ...spec(), id: undefined }
+    const initial = await saveCustomProvider(manual, deps)
+    if (!initial.ok || !initial.providerId) throw new Error('Missing generated ID')
+    const old = { baseUrl: 'https://unrelated.example/v1', api: 'openai-completions', apiKey: 'different-key' }
+    writeFileSync(modelsFile, YAML.stringify({ providers: { [initial.providerId]: old } }))
+    const created = await saveCustomProvider(manual, deps)
+    expect(created).toMatchObject({ ok: true, providerId: initial.providerId + '-2' })
+    expect(readDoc()[initial.providerId]).toEqual(old)
+  })
+
+  it('keeps a discovery configuration when no models are currently available, but rolls back schema rejection', async () => {
+    const discovery = spec({ discovery: true, models: [] })
+    expect(await saveCustomProvider(discovery, { modelsFile, runner: verifyRunner([]) }))
+      .toEqual({ ok: true, verified: false })
+    const before = readFileSync(modelsFile, 'utf8')
+    const runner: CliRunner = async () => ({ ok: true, stdout: '{"models":[]}', stderr: 'models.yaml validation failed:' })
+    expect(await saveCustomProvider(discovery, { modelsFile, runner }))
+      .toEqual({ ok: false, error: 'verify-failed' })
+    expect(readFileSync(modelsFile, 'utf8')).toBe(before)
+  })
+
+  it('uses the existing models.yaml rather than creating a higher-precedence models.yml', () => {
+    const alternate = path.join(dir, 'models.yaml')
+    expect(modelConfigFile(dir)).toBe(modelsFile)
+    writeFileSync(alternate, 'providers: {}\n')
+    expect(modelConfigFile(dir)).toBe(alternate)
+    writeFileSync(modelsFile, 'providers: {}\n')
+    expect(modelConfigFile(dir)).toBe(modelsFile)
+  })
+
+  it('rotates a manually declared relay key without requiring /models privileges', async () => {
+    await saveCustomProvider(spec(), { modelsFile, runner: verifyRunner(['my-gateway']) })
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('unexpected discovery'))
+    expect(await saveProviderKey('my-gateway', 'sk-rotation', {
+      modelsFile, runner: verifyRunner(['my-gateway']), fetchImpl
+    })).toEqual({ ok: true, verified: true })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(readDoc()['my-gateway'].apiKey).toBe('sk-rotation')
+  })
+})
+
+describe('catalog model registration', () => {
+  const model: RuntimeModelInfo = {
+    id: 'step-5', name: 'Step 5', selector: 'stepfun/step-5', provider: 'stepfun',
+    baseUrl: 'https://api.stepfun.ai/v1', api: 'openai-completions',
+    reasoning: true, thinking: [], input: ['text', 'image'], contextWindow: 256000, maxTokens: 64000
+  }
+
+  it('preserves credentials, legacy models and comments while registering the exact native model', async () => {
+    const before = 'providers:\n  stepfun:\n    apiKey: example # keep this note\n    models:\n      - id: step-previous\n'
+    writeFileSync(modelsFile, before)
+    const runner: CliRunner = async () => ({ ok: true, stderr: '', stdout: JSON.stringify({ models: [model] }) })
+    expect(await installCatalogModel(model, undefined, { modelsFile, runner })).toBe('ready')
+    expect(readFileSync(modelsFile, 'utf8')).toContain('# keep this note')
+    expect(readDoc().stepfun).toMatchObject({ baseUrl: model.baseUrl, api: model.api, apiKey: 'example', models: [
+      { id: 'step-previous' },
+      { id: model.id, input: model.input, contextWindow: model.contextWindow, maxTokens: model.maxTokens,
+        compat: { stripImageInput: false } }
+    ] })
+  })
+
+  it('keeps a configured route and rejects a misleading registration when OMP only reports another model', async () => {
+    const before = 'providers:\n  stepfun:\n    apiKey: example\n'
+    writeFileSync(modelsFile, before)
+    const runner = verifyRunner(['stepfun'])
+    expect(await installCatalogModel(model, undefined, { modelsFile, runner })).toBe('failed')
+    expect(readFileSync(modelsFile, 'utf8')).toBe(before)
+    const relay = before + '    baseUrl: https://unrelated.example/v1\n'
+    writeFileSync(modelsFile, relay)
+    expect(await installCatalogModel(model, undefined, { modelsFile, runner })).toBe('unsupported')
+    expect(readFileSync(modelsFile, 'utf8')).toBe(relay)
+  })
+
+  it('requires a configured key instead of inventing a credential for the user', async () => {
+    expect(await installCatalogModel(model, undefined, { modelsFile, runner: verifyRunner([]) })).toBe('key-required')
+    expect(existsSync(modelsFile)).toBe(false)
+  })
+
+  it('does not replace the working route of another native model using the same API', async () => {
+    const before = 'providers:\n  stepfun:\n    apiKey: example\n'
+    writeFileSync(modelsFile, before)
+    const runner = vi.fn(verifyRunner(['stepfun']))
+    expect(await installCatalogModel(model, undefined, { modelsFile, runner, existingRoutes: [
+      { ...model, id: 'step-legacy', selector: 'stepfun/step-legacy', baseUrl: 'https://another-route.example/v1' }
+    ] })).toBe('unsupported')
+    expect(readFileSync(modelsFile, 'utf8')).toBe(before)
+    expect(runner).not.toHaveBeenCalled()
+  })
 })
 
 describe('spec validation', () => {
@@ -325,7 +565,10 @@ describe('spec validation', () => {
     ['remote http baseUrl', spec({ baseUrl: 'http://api.example.com/v1' }), 'invalid-base-url'],
     ['non-url baseUrl', spec({ baseUrl: 'api.example.com' }), 'invalid-base-url'],
     ['baseUrl with spaces', spec({ baseUrl: 'https://api.exam ple.com' }), 'invalid-base-url'],
-    ['unknown api', spec({ api: 'google-generative-ai' as never }), 'invalid-api'],
+    ['unknown api', spec({ api: 'unknown-api' as never }), 'invalid-api'],
+    ['baseUrl with URL credentials', spec({ baseUrl: 'https://user:pass@api.example.com' }), 'invalid-base-url'],
+    ['baseUrl with URL query', spec({ baseUrl: 'https://api.example.com/v1?api_key=example' }), 'invalid-base-url'],
+    ['model ID with spaces', spec({ models: [{ id: 'provider/a b', name: 'A' }] }), 'invalid-models'],
     ['empty key', spec({ apiKey: '   ' }), 'invalid-api-key'],
     ['key over 1000 chars', spec({ apiKey: 'k'.repeat(1001) }), 'invalid-api-key'],
     ['key with newline', spec({ apiKey: 'sk-a\nb' }), 'invalid-api-key'],
@@ -478,6 +721,9 @@ describe('sanitizeCustomProviderSpec (IPC boundary)', () => {
     expect(
       sanitizeCustomProviderSpec({ id: 'a', baseUrl: 'https://x', api: 'openai-completions', models: [{ id: 'm' }] })
     ).toMatchObject({ models: [{ id: 'm', name: '' }] })
+    expect(sanitizeCustomProviderSpec({
+      baseUrl: 'https://x', api: 'openai-completions', models: [{ id: 'm', reasoning: 'yes' }]
+    })).toBeNull()
     expect(
       sanitizeCustomProviderSpec({
         id: 'a',
@@ -585,7 +831,7 @@ describe('live key check', () => {
     (() => Promise.resolve({ status })) as unknown as typeof fetch
 
   it('rejects a key the provider actively refuses, rolling the file back', async () => {
-    await saveCustomProvider(spec(), { modelsFile, runner: verifyRunner(['my-gateway']) })
+    await saveCustomProvider(spec({ discovery: true, models: [] }), { modelsFile, runner: verifyRunner(['my-gateway']) })
     const before = readFileSync(modelsFile, 'utf-8')
     const r = await saveProviderKey('my-gateway', 'sk-wrong', {
       modelsFile,
@@ -597,7 +843,7 @@ describe('live key check', () => {
   })
 
   it('saves when the provider answers 200', async () => {
-    await saveCustomProvider(spec(), { modelsFile, runner: verifyRunner(['my-gateway']) })
+    await saveCustomProvider(spec({ discovery: true, models: [] }), { modelsFile, runner: verifyRunner(['my-gateway']) })
     const r = await saveProviderKey('my-gateway', 'sk-right', {
       modelsFile,
       runner: keyRunnerForLive(['my-gateway']),
@@ -608,7 +854,7 @@ describe('live key check', () => {
   })
 
   it('never false-negatives: a network error during the live check still saves', async () => {
-    await saveCustomProvider(spec(), { modelsFile, runner: verifyRunner(['my-gateway']) })
+    await saveCustomProvider(spec({ discovery: true, models: [] }), { modelsFile, runner: verifyRunner(['my-gateway']) })
     const r = await saveProviderKey('my-gateway', 'sk-maybe', {
       modelsFile,
       runner: keyRunnerForLive(['my-gateway']),

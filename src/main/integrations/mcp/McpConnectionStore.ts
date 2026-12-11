@@ -337,16 +337,19 @@ export function addMcpConnection(
 
 export function removeMcpConnection(
   name: string,
-  paths: McpStorePaths = defaultMcpStorePaths()
+  paths: McpStorePaths = defaultMcpStorePaths(),
+  matches?: (entry: Record<string, unknown>) => boolean
 ): { ok: true } | { ok: false; error: string } {
   try {
     const registry = readRegistry(paths)
     if (!registry.names.includes(name)) {
+      if (matches) return { ok: true }
       return { ok: false, error: '该服务器不是投手添加的（手写配置请直接编辑 ~/.omp/agent/mcp.json）' }
     }
     const config = readOmpMcp(paths)
     const file = config.config
     const entry = file.mcpServers?.[name]
+    if (matches && (!entry || !matches(entry))) return { ok: true }
     const removingJianying = name === JIANYING_MCP_NAME && registry.value.jianyingPreset !== undefined
     if (removingJianying && entry && !isOwnedJianying(registry, entry, paths)) return { ok: false, error: '剪映连接已在外部修改，原配置已保留。' }
     if (file.mcpServers && Object.prototype.hasOwnProperty.call(file.mcpServers, name)) {

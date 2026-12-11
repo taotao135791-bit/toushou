@@ -1,5 +1,5 @@
 import type { HistorySessionDescriptor, RecentWorkspaceDescriptor, WorkspaceGrant } from '@shared/types'
-import type { SessionRecord } from './sessionRegistry'
+import { recordDurableUuid, type SessionRecord } from './sessionRegistry'
 
 export interface HistoryResumeState {
   currentWorkspace: WorkspaceGrant | null
@@ -23,14 +23,18 @@ export async function openGlobalHistory(
   row: { uuid: string; cwd: string },
   deps: {
     getState: () => HistoryResumeState
+    activateProject?: (cwd: string) => Promise<'registered' | 'legacy' | 'unavailable'>
     activateWorkspace: (id: string) => Promise<void>
     loadHistory: (grantId: string) => Promise<void>
     resume: (info: HistorySessionDescriptor, expectedWorkspace: string) => Promise<boolean>
+    selectLive?: (runtimeSessionId: string) => boolean
   }
 ): Promise<GlobalHistoryOpenResult> {
   try {
+    const project = deps.activateProject ? await deps.activateProject(row.cwd) : 'legacy'
+    if (project === 'unavailable') return 'history-unavailable'
     const initial = deps.getState()
-    if (!initial.currentWorkspace || initial.currentWorkspace.realPath !== row.cwd) {
+    if (project === 'legacy' && initial.currentWorkspace?.realPath !== row.cwd) {
       // Main canonicalizes recent descriptors before returning them. Basename
       // matching can silently choose the wrong one when projects share a name.
       const target = initial.recentWorkspaces.find(entry => entry.displayPath === row.cwd)
@@ -46,6 +50,10 @@ export async function openGlobalHistory(
     await deps.loadHistory(grant.id)
     const fresh = deps.getState()
     if (fresh.currentWorkspace?.id !== grant.id || fresh.currentWorkspace.realPath !== row.cwd || fresh.historyLoading) return 'history-unavailable'
+    if (deps.selectLive) {
+      const open = fresh.sessionRecords.find(record => record.isLive && record.workspaceRealPath === row.cwd && recordDurableUuid(record) === row.uuid)
+      if (open?.runtimeSessionId && deps.selectLive(open.runtimeSessionId)) return 'opened'
+    }
     const match = fresh.sessionRecords.find(record => !record.isLive && record.workspaceRealPath === row.cwd && record.history?.uuid === row.uuid)
     if (!match?.history) return 'history-unavailable'
     return await deps.resume(match.history, row.cwd) ? 'opened' : 'resume-failed'

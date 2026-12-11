@@ -104,7 +104,7 @@ describe('buildTodayChatPrompt', () => {
     const prompt = buildTodayChatPrompt('zh', '近7天', '2026-09-24 – 2026-09-30', [
       {
         platform: 'Facebook',
-        name: '三国IOS',
+        name: '示例-IOS',
         status: '还没有这个日期的核对',
         spend: null,
         delta: null,

@@ -18,7 +18,9 @@ const errorLabels: Record<Operation | 'bridge', I18nKey> = {
 
 let lastSnapshot: MetaAdsConnectionSnapshot | null = null
 
-const guideLabels: Record<MetaAdsPluginSetupResult | 'preparing', I18nKey> = {
+type PluginSetup = Exclude<MetaAdsPluginSetupResult, 'cancelled'> | 'preparing'
+
+const guideLabels: Record<PluginSetup, I18nKey> = {
   preparing: 'connections.metaAdsGuideChecking',
   'ready-for-confirmation': 'connections.metaAdsGuideReady',
   'needs-user': 'connections.metaAdsGuideNeedsUser',
@@ -32,7 +34,7 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
   const t = useT()
   const [snapshot, setSnapshot] = useState<MetaAdsConnectionSnapshot | null>(() => lastSnapshot)
   const [busy, setBusy] = useState<Operation | null>(() => lastSnapshot ? null : 'status')
-  const [pluginSetup, setPluginSetup] = useState<MetaAdsPluginSetupResult | 'preparing' | null>(null)
+  const [pluginSetup, setPluginSetup] = useState<PluginSetup | null>(null)
   const [error, setError] = useState<Operation | 'bridge' | null>(null)
   const sequence = useRef(0)
   const eventVersion = useRef(0)
@@ -74,7 +76,7 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
     setError(null)
     try {
       const result = await window.electronAPI.metaAdsPreparePlugin()
-      if (mounted.current && current === sequence.current) setPluginSetup(result)
+      if (mounted.current && current === sequence.current) setPluginSetup(result === 'cancelled' ? null : result)
     } catch {
       if (mounted.current && current === sequence.current) setPluginSetup('unavailable')
     }
@@ -173,7 +175,7 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
         {waiting && metaSettings && (
           <div className="mt-3 rounded-xl bg-overlay px-3 py-2.5 text-[12px] leading-5 text-cream-dim">
             {pluginSetup && <p role="status" className="mb-2 font-medium text-cream">{t(guideLabels[pluginSetup])}</p>}
-            {pluginSetup !== 'ready-for-confirmation' && (
+            {(pluginSetup === 'needs-user' || pluginSetup === 'unavailable') && (
               <ol className="list-decimal space-y-1 pl-4">
                 <li>{t('connections.metaAdsGuideFind')}</li>
                 <li>{t('connections.metaAdsGuideFields')} <code className="select-all">{META_ADS_MCP_URL}</code></li>

@@ -7,7 +7,14 @@ import MessageList from './MessageList'
 import { useAppStore, type MessageLike } from '../store'
 
 useAppStore.setState({ language: 'en' })
-const fixture = { checks: [] as unknown[], listCalls: 0, state: useAppStore, answers: [] as SessionUiAnswer[] }
+let pendingPreview: ((available: boolean) => void) | undefined
+const fixture = {
+  checks: [] as unknown[], listCalls: 0, state: useAppStore, answers: [] as SessionUiAnswer[], deferPreview: false,
+  settlePreview(available: boolean) {
+    pendingPreview?.(available)
+    pendingPreview = undefined
+  }
+}
 const widget: BoardWidget = { id: 'native-table', type: 'table', title: 'Daily table', config: { source: 'dataset', datasetId: 'synthetic-data', columns: ['Account', 'Cost'] }, layout: { x: 0, y: 0, w: 8, h: 4 } }
 const reach: BoardWidget = { id: 'manual-counter', type: 'counter', title: 'Saved total', config: { value: 732, label: 'events' }, layout: { x: 8, y: 0, w: 4, h: 4 } }
 const html: BoardWidget = { id: 'html-view', type: 'file', title: 'Static presentation', config: { filePath: 'report.html' }, layout: { x: 0, y: 0, w: 12, h: 5 } }
@@ -40,6 +47,11 @@ Object.assign(window, { deliveryFixture: fixture, electronAPI: {
     const board = verified.find(item => item.id === input.boardId)
     if (!board) return { ok: false, error: 'not-found' }
     if (!input.widgetId) return { ok: true, source: 'board', board }
+    if (fixture.deferPreview) {
+      fixture.deferPreview = false
+      const available = await new Promise<boolean>(resolve => { pendingPreview = resolve })
+      if (!available) return { ok: false, error: 'not-found' }
+    }
     const item = board.widgets.find(widget => widget.id === input.widgetId)
     if (!item) return { ok: false, error: 'not-found' }
     return { ok: true, source: item.type === 'file' ? 'file' : 'module', html: '<p>Verified ' + item.title + '</p>', boardName: board.name, widgetTitle: item.title }

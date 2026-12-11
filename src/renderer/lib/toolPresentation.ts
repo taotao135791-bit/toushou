@@ -65,6 +65,10 @@ const TYPES: Record<string, Label> = {
   'tt-reading': ['TikTok 读数', 'TikTok reading'], 'fb-reading': ['Facebook 读数', 'Facebook reading'], 'fb-reading-summary': ['Facebook 读数汇总', 'Facebook summary'],
   'fb-report-reading': ['Facebook 报表', 'Facebook report'], 'google-report-reading': ['Google 报表', 'Google report']
 }
+
+export function knownToolLabel(tool: string, language: Language): string | undefined {
+  return LABELS[tool]?.[language === 'zh' ? 0 : 1]
+}
 const PROXY_TOOLS = new Set(['toushou_boards_list', 'toushou_board_get', 'toushou_board_create', 'toushou_board_customize', 'toushou_board_check', 'toushou_af_dataset_pull', 'toushou_board_add_widget', 'toushou_board_update_widget', 'toushou_board_remove_widget', 'toushou_board_rename', 'toushou_dataset_import', 'toushou_tiktok_status', 'toushou_tiktok_update', 'toushou_appsflyer_apps', 'toushou_appsflyer_query', 'toushou_board_edit_targets', 'toushou_board_build_begin', 'toushou_board_build_status', 'toushou_board_build_preflight', 'toushou_board_build_commit', 'toushou_board_build_abort', 'toushou_board_refresh', 'toushou_board_meta_accounts'])
 PROXY_TOOLS.add('toushou_dingtalk_search_messages')
 PROXY_TOOLS.add('toushou_dingtalk_search_documents')

@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 
 const require_ = createRequire(import.meta.url)
 
-it('selects catalog models and round-trips custom limits in the Electron settings form', { timeout: 60000 }, () => {
+it('configures API models and preserves catalog settings in the Electron form', { timeout: 60000 }, () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'toushou-model-settings-'))
   try {
     const esbuild = require_(require_.resolve('esbuild', { paths: [require_.resolve('vite')] }))

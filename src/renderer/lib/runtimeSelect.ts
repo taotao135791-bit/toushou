@@ -27,3 +27,33 @@ export function currentValueState(
   if (availableValues.includes(currentValue)) return { value: currentValue, unavailable: false }
   return { value: currentValue, unavailable: true }
 }
+
+export function customEndpointLabel(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined
+  try {
+    const { host, pathname } = new URL(baseUrl)
+    if (host) return host + pathname.replace(/\/+$/, '')
+  } catch {
+    return undefined
+  }
+}
+
+export function modelSelectorLabel(selector: string): string {
+  const separator = selector.indexOf('/')
+  return selector.startsWith('relay-') && separator > 0 ? selector.slice(separator + 1) : selector
+}
+
+const regionalProviderLabels = {
+  stepfun: 'settings.stepFunInternational',
+  'stepfun-cn': 'settings.stepFunCn',
+  'step-plan-cn': 'settings.stepPlanCn',
+  moonshot: 'settings.moonshotInternational',
+  'moonshot-cn': 'settings.moonshotCn',
+  'kimi-code': 'settings.kimiCodeCn',
+  'kimi-code-global': 'settings.kimiCodeInternational'
+} as const
+
+export function regionalProviderLabelKey(provider: string) {
+  return Object.hasOwn(regionalProviderLabels, provider)
+    ? regionalProviderLabels[provider as keyof typeof regionalProviderLabels] : undefined
+}

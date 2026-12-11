@@ -5,6 +5,7 @@ import type { BoardRefreshRequest, BoardRefreshResult } from '../shared/boardRef
 import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron'
 import { IPC_CHANNELS } from '../shared/constants'
 import type { SessionImportResult, SessionImportSource } from '../shared/sessionImport'
+import type { HistoryResumeError, RecoveryPreviewResult, RecoveryResult, RecoveryScanResult } from '../shared/sessionRecovery'
 import type { SaveReadingSnapshotInput } from '../shared/readingSnapshot'
 import type { SaveReadingSnapshotResult } from './readingSnapshots'
 import type { ReadingSnapshotExportResult } from './readingSnapshotExport'
@@ -168,7 +169,7 @@ import {
 export interface ElectronAPI {
   detectCli: (force?: boolean) => Promise<CliInfo>
   /** CLI version + RPC feature surface of the detected CLI. */
-  getCapabilities: () => Promise<CliCapabilities>
+  getCapabilities: (retryVersion?: boolean) => Promise<CliCapabilities>
   listSessions: () => Promise<Session[]>
   /** Cross-project read-only history rows (metadata; no resume capability). */
   listAllSessionHistory: () => Promise<HistorySessionRow[]>
@@ -258,7 +259,7 @@ export interface ElectronAPI {
   /** Re-read the current state after a renderer reload/re-subscribe. */
   getComputerUseState: (sessionId: string) => Promise<ComputerUseState | null>
   /** Resume a handed-off run in the same conversation (user gesture). */
-  continueComputerUse: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
+  continueComputerUse: (sessionId: string, runEpoch: number) => Promise<{ ok: boolean; error?: string }>
   /** Tell Main whether the preview surface is on screen (throttle hint). */
   setComputerUsePreviewActive: (active: boolean) => void
   getKimiComputerUseStatus: () => Promise<KimiComputerUseStatus>
@@ -459,17 +460,20 @@ export interface ElectronAPI {
   /** Persisted sessions of a workspace, represented by opaque Main-held ids. */
   listSessionHistory: (grantId: string) => Promise<HistorySessionDescriptor[]>
   importAgentHistory: (source: SessionImportSource, chooseFolder?: boolean) => Promise<SessionImportResult>
+  scanSessionRecovery: (chooseFolder?: boolean) => Promise<RecoveryScanResult>
+  previewRecoverySource: (id: string) => Promise<RecoveryPreviewResult>
+  recoverSessions: (sourceIds: string[], modelSelector: string) => Promise<RecoveryResult>
   /**
    * Resume an opaque history entry under the workspace grant that listed it.
-   * Fails with `{ error: 'transcript_unavailable' }` when the session opened
-   * but its conversation could not be loaded — callers must keep the row and
-   * surface the failure instead of opening a blank chat.
+   * An explicit model recovers a copy of the journal and starts that copy.
+   * On failure keep the source row and its readable preview.
    */
   resumeSession: (
     grantId: string,
-    historyId: string
+    historyId: string,
+    modelSelector?: string
   ) => Promise<
-    | { error: 'transcript_unavailable' }
+    | { error: HistoryResumeError }
     | { session: Session; messages: ChatMessage[]; historicalAgents: HistoricalAgentRecord[] }
     | null
   >
@@ -545,9 +549,11 @@ export interface ElectronAPI {
   /** Unified diff of one file (synthetic new-file diff for untracked files). */
   gitFileDiff: (grantId: string, filePath: string) => Promise<string | null>
   /** Open, save or show a conversation attachment in its system folder. */
-  chatAttachment: (workspaceId: string, target: string, action: 'open' | 'save' | 'reveal', sessionId?: string | null) => Promise<'ok' | 'unavailable' | 'cancelled'>
+  chatAttachment: (workspaceId: string, target: string, action: 'open' | 'save' | 'reveal', sessionId?: string | null, replyKey?: string) => Promise<'ok' | 'unavailable' | 'cancelled'>
   openChatAttachmentFolder: (workspaceId: string, directory: string, sessionId?: string | null) => Promise<'ok' | 'unavailable'>
-  getChatMedia: (workspaceId: string | null, target: string, sessionId: string | null, mode: 'thumbnail' | 'open' | 'draft') => Promise<ChatMediaPreview | null>
+  /** Copy an authorized attachment path without returning filesystem metadata. */
+  copyChatAttachmentPath: (workspaceId: string, target: string, sessionId?: string | null, replyKey?: string) => Promise<'ok' | 'unavailable'>
+  getChatMedia: (workspaceId: string | null, target: string, sessionId: string | null, mode: 'thumbnail' | 'open' | 'draft', replyKey?: string) => Promise<ChatMediaPreview | null>
   convertChatVideo: (playbackUrl: string) => Promise<string | null>
   grantDroppedChatMedia: (file: File) => Promise<void>
   adjustConnectionStatus: () => Promise<AdjustConnectionSnapshot>
@@ -764,7 +770,7 @@ function sanitizeTikTokCredentialInput(input: TikTokCredentialInput): TikTokCred
 
 const api: ElectronAPI = {
   detectCli: (force?: boolean) => ipcRenderer.invoke(IPC_CHANNELS.OMP_DETECT, force),
-  getCapabilities: () => ipcRenderer.invoke(IPC_CHANNELS.OMP_CAPABILITIES),
+  getCapabilities: (retryVersion?: boolean) => ipcRenderer.invoke(IPC_CHANNELS.OMP_CAPABILITIES, retryVersion),
   listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.OMP_LIST_SESSIONS),
   listAllSessionHistory: () =>
     ipcRenderer.invoke(IPC_CHANNELS.OMP_LIST_ALL_SESSION_HISTORY) as Promise<HistorySessionRow[]>,
@@ -869,7 +875,7 @@ const api: ElectronAPI = {
     }
   },
   getComputerUseState: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_STATE, sessionId),
-  continueComputerUse: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_CONTINUE, sessionId),
+  continueComputerUse: (sessionId: string, runEpoch: number) => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_CONTINUE, sessionId, runEpoch),
   setComputerUsePreviewActive: (active: boolean) =>
     ipcRenderer.send(IPC_CHANNELS.COMPUTER_USE_PREVIEW_ACTIVE, active),
   getKimiComputerUseStatus: () => ipcRenderer.invoke(IPC_CHANNELS.KIMI_CU_STATUS),
@@ -1089,8 +1095,11 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.OMP_LIST_SESSION_HISTORY, grantId),
   importAgentHistory: (source: SessionImportSource, chooseFolder = false) =>
     ipcRenderer.invoke(IPC_CHANNELS.IMPORT_AGENT_HISTORY, source, chooseFolder),
-  resumeSession: (grantId: string, historyId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.OMP_RESUME_SESSION, grantId, historyId),
+  scanSessionRecovery: (chooseFolder = false) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_SCAN, chooseFolder),
+  previewRecoverySource: id => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_PREVIEW, id),
+  recoverSessions: (sourceIds, modelSelector) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECOVERY_RESTORE, sourceIds, modelSelector),
+  resumeSession: (grantId: string, historyId: string, modelSelector?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.OMP_RESUME_SESSION, grantId, historyId, modelSelector),
   peekSession: (grantId: string, historyId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.OMP_PEEK_SESSION, grantId, historyId),
   forkSession: (grantId: string, payload: { historyId?: string; liveSessionId?: string; reply?: ReplyForkTarget; keepUserTurns?: number; completeTurnsOnly?: boolean }) =>
@@ -1118,9 +1127,10 @@ const api: ElectronAPI = {
   gitInfo: (grantId: string) => ipcRenderer.invoke(IPC_CHANNELS.GIT_INFO, grantId),
   gitFileDiff: (grantId: string, filePath: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.GIT_FILE_DIFF, grantId, filePath),
-  chatAttachment: (workspaceId, target, action, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT, workspaceId, target, action, sessionId),
+  chatAttachment: (workspaceId, target, action, sessionId, replyKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT, workspaceId, target, action, sessionId, replyKey),
   openChatAttachmentFolder: (workspaceId, directory, sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_FOLDER, workspaceId, directory, sessionId),
-  getChatMedia: (workspaceId, target, sessionId, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, workspaceId, target, sessionId, mode),
+  copyChatAttachmentPath: (workspaceId, target, sessionId, replyKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ATTACHMENT_COPY_PATH, workspaceId, target, sessionId, replyKey),
+  getChatMedia: (workspaceId, target, sessionId, mode, replyKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_PREVIEW, workspaceId, target, sessionId, mode, replyKey),
   convertChatVideo: playbackUrl => ipcRenderer.invoke(IPC_CHANNELS.CHAT_MEDIA_CONVERT, playbackUrl),
   grantDroppedChatMedia: async file => {
     const filePath = webUtils.getPathForFile(file)

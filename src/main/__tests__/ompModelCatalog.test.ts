@@ -1,7 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { detectCli } from '../omp/OmpCapabilities'
 import {
   bundledCatalogFile,
   catalogOrigin,
@@ -11,6 +12,8 @@ import {
   refreshModelCatalog,
   refreshedCatalogFile
 } from '../omp/settings/OmpModelCatalog'
+
+vi.mock('../omp/OmpCapabilities', () => ({ detectCli: vi.fn(() => ({ available: false, command: 'omp' })) }))
 
 let root: string
 let appPath: string
@@ -56,6 +59,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.mocked(detectCli).mockReset()
+  vi.mocked(detectCli).mockReturnValue({ available: false, command: 'omp' })
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -70,7 +75,7 @@ describe('layered catalog loading', () => {
 
   it('decodes compact model rows and retains provider-level fields and exact chat IDs', async () => {
     writeBundled(compact())
-    const models = await listOmpModelCatalog(undefined, { appPath, userDataDir })
+    const models = await listOmpModelCatalog('gateway', { appPath, userDataDir })
     expect(models).toEqual([expect.objectContaining({
       selector: 'gateway/gateway/vision', id: 'gateway/vision', provider: 'gateway',
       input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 384_000,
@@ -93,6 +98,159 @@ describe('layered catalog loading', () => {
     expect(listOmpModelCapabilities({ appPath, userDataDir }).get('gateway/gateway/vision')?.baseUrl).toBe('https://new.example/v1')
   })
 
+  it('prefers a dated app snapshot to a pre-upgrade compact refresh', () => {
+    const options = { appPath, userDataDir }
+    writeBundled({ ...compact(), sourceUpdatedAt: '2026-12-02T21:15:21Z' })
+    const cached = refreshedCatalogFile(userDataDir)!
+    writeFileSync(cached, JSON.stringify(compact('gateway', 'gateway/vision', 'https://old.example/v1')))
+
+    const before = new Date('2026-11-20T10:00:00Z')
+    utimesSync(cached, before, before)
+    expect(catalogOrigin(options)).toBe('bundled')
+    expect(listOmpModelCapabilities(options).get('gateway/gateway/vision')?.baseUrl).toBe('https://gateway.example/v1')
+
+    const after = new Date('2026-12-03T10:00:00Z')
+    utimesSync(cached, after, after)
+    expect(catalogOrigin(options)).toBe('refreshed')
+    expect(listOmpModelCapabilities(options).get('gateway/gateway/vision')?.baseUrl).toBe('https://old.example/v1')
+  })
+
+  it('takes newer input and context facts while respecting runtime connection details', () => {
+    const opts = { appPath, userDataDir }
+    const cli = path.join(root, 'omp')
+    writeFileSync(cli, '')
+    const installed = path.join(root, 'node_modules', '@oh-my-pi', 'pi-catalog', 'src')
+    mkdirSync(installed, { recursive: true })
+    const api = 'openai-completions'
+    writeFileSync(path.join(installed, 'models.json'), JSON.stringify({ gateway: {
+      vision: { id: 'vision', api, baseUrl: 'https://gateway.example/v1/', input: ['text'], contextWindow: 32_000 },
+      previous: { id: 'previous', api, baseUrl: 'https://previous.example/v1', input: ['text'], contextWindow: 16_000 }
+    } }))
+    vi.mocked(detectCli).mockReturnValue({ available: true, command: 'omp', path: cli })
+    writeBundled({ gateway: {
+      vision: { id: 'vision', api, baseUrl: 'https://gateway.example/v1', input: ['text', 'image'], contextWindow: 1_000_000 },
+      previous: {
+        id: 'previous', api, baseUrl: 'https://elsewhere.example/v1', input: ['text', 'image'], contextWindow: 1_000_000,
+        reasoning: true, thinking: { mode: 'effort', efforts: ['high'] }
+      },
+      latest: { id: 'latest', api, baseUrl: 'https://gateway.example/v1', input: ['text', 'image'], contextWindow: 1_000_000 }
+    } })
+
+    const models = listOmpModelCapabilities(opts)
+    expect(models.get('gateway/vision')).toMatchObject({ input: ['text', 'image'], contextWindow: 1_000_000 })
+    expect(models.get('gateway/latest')).toMatchObject({ input: ['text', 'image'], contextWindow: 1_000_000 })
+    expect(models.get('gateway/previous')).toMatchObject({
+      baseUrl: 'https://previous.example/v1', input: ['text'], contextWindow: 16_000
+    })
+    expect(listOmpModelThinking(opts).has('gateway/previous')).toBe(false)
+  })
+
+  it('ships official Step 5 and Preview input, token budgets, and reasoning options', async () => {
+    const appPath = path.resolve(import.meta.dirname, '../../..')
+    const models = await listOmpModelCatalog('stepfun', { appPath, userDataDir })
+    expect(models.find(model => model.id === 'step-5')).toMatchObject({
+      name: 'Step 5', input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 64_000,
+      thinking: ['low', 'medium', 'high', 'xhigh', 'max']
+    })
+    expect(models.find(model => model.id === 'step-5-preview')).toMatchObject({
+      name: 'Step 5 Preview', input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 64_000,
+      thinking: ['low', 'medium', 'high']
+    })
+  })
+
+  it('keeps extended context specs and the image inputs supported on each route', () => {
+    const appPath = path.resolve(import.meta.dirname, '../../..')
+    const models = listOmpModelCapabilities({ appPath, userDataDir })
+    expect(models.get('openai-codex/gpt-6.2-sol')).toMatchObject({ contextWindow: 500_000, maxContextWindow: 872_000 })
+    expect(models.get('openai-codex/gpt-5.6-sol')?.maxContextWindow).toBeUndefined()
+    expect(models.get('fireworks/deepseek-v4-flash')?.input).toEqual(['text'])
+    expect(models.get('deepseek/deepseek-flash')?.input).toEqual(['text', 'image'])
+  })
+
+  it('retains required thinking from the bundled catalog across supported protocols', () => {
+    const options = { appPath: path.resolve(import.meta.dirname, '../../..'), userDataDir }
+    const capabilities = listOmpModelCapabilities(options)
+    const thinking = listOmpModelThinking(options)
+    expect(capabilities.get('google/gemini-3.1-pro-preview')).toMatchObject({
+      api: 'google-generative-ai', thinking: ['low', 'high'], thinkingRequired: true
+    })
+    expect(thinking.get('azure/o1')).toMatchObject({ mode: 'effort', requiresEffort: true })
+    expect(capabilities.get('stepfun/step-5')?.thinkingRequired).toBeUndefined()
+  })
+
+  it('keeps direct OpenAI GPT-6.2 reasoning enabled only on the verified API route', () => {
+    const options = { appPath: path.resolve(import.meta.dirname, '../../..'), userDataDir }
+    const capabilities = listOmpModelCapabilities(options)
+    expect(capabilities.get('openai/gpt-6.2-astra')?.thinkingRequired).toBe(true)
+    expect(capabilities.get('openai/gpt-6.2-sol')?.thinkingRequired).toBe(true)
+    expect(capabilities.get('openai-codex/gpt-6.2-sol')?.thinkingRequired).toBeUndefined()
+
+    writeBundled(compact('openai', 'gpt-6.2-sol', 'https://relay.example/v1'))
+    expect(listOmpModelCapabilities({ appPath, userDataDir }).get('openai/gpt-6.2-sol')?.thinkingRequired).toBeUndefined()
+  })
+
+  it('fills a missing thinking requirement from the same transport only', () => {
+    const options = { appPath, userDataDir }
+    const api = 'openai-completions'
+    const baseUrl = 'https://native.example/v1'
+    const native = { api, baseUrl, reasoning: true, thinking: { mode: 'effort', efforts: ['low', 'high'], requiresEffort: true } }
+    const refreshed = { api, baseUrl, reasoning: true, thinking: { mode: 'effort', efforts: ['low', 'high'] } }
+    writeBundled({ vendor: { original: { ...native, id: 'original' }, overridden: { ...native, id: 'overridden' } } })
+    writeFileSync(refreshedCatalogFile(userDataDir)!, JSON.stringify({ vendor: {
+      original: { ...refreshed, id: 'original' },
+      overridden: { ...refreshed, id: 'overridden', baseUrl: 'https://relay.example/v1' }
+    } }))
+    const capabilities = listOmpModelCapabilities(options)
+    expect(capabilities.get('vendor/original')?.thinkingRequired).toBe(true)
+    expect(capabilities.get('vendor/overridden')?.thinkingRequired).toBeUndefined()
+  })
+
+  it('keeps Step 5 capabilities specific to the documented StepFun connection', () => {
+    writeBundled(compact('stepfun', 'step-5', 'https://gateway.example/v1'))
+    const capabilities = listOmpModelCapabilities({ appPath, userDataDir })
+    expect(capabilities.get('stepfun/step-5')).toMatchObject({ maxTokens: 384_000, thinking: ['low', 'high'] })
+  })
+
+  it('keeps Kimi Open Platform regions separate and does not suggest retired IDs to new users', async () => {
+    const options = { appPath: path.resolve(import.meta.dirname, '../../..'), userDataDir }
+    const china = await listOmpModelCatalog('moonshot-cn', options)
+    const global = await listOmpModelCatalog('moonshot', options)
+    const currentIds = ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed']
+    expect(china.map(model => model.id)).toEqual(currentIds)
+    expect(global.map(model => model.id)).toEqual(currentIds)
+    expect(china[0]).toMatchObject({ selector: 'moonshot-cn/kimi-k3', baseUrl: 'https://api.moonshot.cn/v1',
+      api: 'openai-completions', input: ['text', 'image'], contextWindow: 1_048_576, maxTokens: 131_072,
+      reasoning: true, thinking: ['low', 'high', 'max'], thinkingRequired: true })
+    expect(global[0]).toMatchObject({ baseUrl: 'https://api.moonshot.ai/v1', thinkingRequired: true })
+    expect(listOmpModelCapabilities(options).has('moonshot/kimi-k2.7-code')).toBe(true)
+    const thinking = listOmpModelThinking(options)
+    expect(thinking.get('moonshot-cn/kimi-k3.1-pro')).toMatchObject({ defaultLevel: 'max', requiresEffort: true })
+    expect(thinking.get('moonshot/kimi-k3.1-pro')).toMatchObject({ defaultLevel: 'max', requiresEffort: true })
+  })
+
+  it('keeps Kimi Code regions and effort defaults separate from Kimi Open Platform', async () => {
+    const options = { appPath: path.resolve(import.meta.dirname, '../../..'), userDataDir }
+    const catalog = listOmpModelCapabilities(options)
+    const thinking = listOmpModelThinking(options)
+    expect(catalog.get('kimi-code/k3.1-pro')).toMatchObject({
+      baseUrl: 'https://api.kimi.com/coding/v1', api: 'openai-completions', input: ['text', 'image'],
+      contextWindow: 1_048_576, thinking: ['low', 'high', 'max'], thinkingRequired: true
+    })
+    expect(catalog.get('kimi-code-global/k3-256k')).toMatchObject({
+      baseUrl: 'https://api.kimi.ai/coding/v1', input: ['text', 'image'], contextWindow: 262_144, thinkingRequired: true
+    })
+    expect(thinking.get('kimi-code/k3.1-pro')?.defaultLevel).toBe('high')
+    expect(thinking.get('kimi-code-global/kimi-for-coding')?.defaultLevel).toBe('max')
+    expect(thinking.has('kimi-code/kimi-for-coding-highspeed')).toBe(false)
+    expect(catalog.get('kimi-code/kimi-for-coding-highspeed')).toMatchObject({ reasoning: true, thinking: [], thinkingRequired: true })
+
+    writeBundled(compact('kimi-code', 'k3.1-pro', 'https://gateway.example/v1'))
+    expect(listOmpModelCapabilities({ appPath, userDataDir }).get('kimi-code/k3.1-pro')).toMatchObject({
+      thinking: ['low', 'high'], baseUrl: 'https://gateway.example/v1'
+    })
+    expect(listOmpModelThinking({ appPath, userDataDir }).get('kimi-code/k3.1-pro')?.requiresEffort).toBeUndefined()
+  })
+
   it('preserves published DeepSeek Flash limits and default thinking only on the official endpoint', () => {
     const paths = { appPath, userDataDir }
     writeBundled(compact('deepseek', 'deepseek-flash', 'https://api.deepseek.com'))
@@ -106,6 +264,21 @@ describe('layered catalog loading', () => {
     })
   })
 
+  it('treats Qianfan DeepSeek V3.2 as text-only and non-thinking on the official API', () => {
+    const paths = { appPath, userDataDir }
+    const selector = 'qianfan/deepseek-v3.2'
+    writeBundled(compact('qianfan', 'deepseek-v3.2', 'https://qianfan.baidubce.com/v2/'))
+    expect(listOmpModelCapabilities(paths).get(selector)).toMatchObject({
+      input: ['text'], contextWindow: 98_304, maxContextWindow: 131_072, maxTokens: 32_768,
+      reasoning: false, thinking: []
+    })
+    expect(listOmpModelThinking(paths).has(selector)).toBe(false)
+
+    writeBundled(compact('qianfan', 'deepseek-v3.2'))
+    expect(listOmpModelCapabilities(paths).get(selector)).toMatchObject({ reasoning: true, thinking: ['low', 'high'] })
+    expect(listOmpModelThinking(paths).has(selector)).toBe(true)
+  })
+
   it('prefers the refreshed userData copy over the bundled snapshot', async () => {
     writeBundled()
     writeFileSync(
@@ -113,7 +286,7 @@ describe('layered catalog loading', () => {
       JSON.stringify({ 'refreshed-prov': { m: { id: 'm', name: 'M' } } })
     )
     const models = await listOmpModelCatalog(undefined, { appPath, userDataDir })
-    expect(models.map((m) => m.provider)).toEqual(['refreshed-prov', 'test-prov', 'test-prov'])
+    expect(models.filter(m => m.provider.endsWith('-prov')).map(m => m.provider)).toEqual(['refreshed-prov', 'test-prov', 'test-prov'])
     expect(catalogOrigin({ appPath, userDataDir })).toBe('refreshed')
   })
 
@@ -149,8 +322,9 @@ describe('layered catalog loading', () => {
     expect(catalog.get('vendor/three')?.input).toEqual(base.input)
   })
 
-  it('returns empty with honest origin when nothing exists', async () => {
-    expect(await listOmpModelCatalog(undefined, { appPath, userDataDir })).toEqual([])
+  it('keeps the embedded presets available even when no catalog file exists', async () => {
+    expect(await listOmpModelCatalog('test-prov', { appPath, userDataDir })).toEqual([])
+    expect((await listOmpModelCatalog('moonshot-cn', { appPath, userDataDir })).length).toBe(3)
     expect(catalogOrigin({ appPath, userDataDir })).toBe('none')
     expect(bundledCatalogFile(appPath)).toContain('resources')
   })
@@ -158,7 +332,7 @@ describe('layered catalog loading', () => {
   it('skips a corrupt layer and uses the next one', async () => {
     writeBundled()
     writeFileSync(refreshedCatalogFile(userDataDir)!, 'not json')
-    const models = await listOmpModelCatalog(undefined, { appPath, userDataDir })
+    const models = await listOmpModelCatalog('test-prov', { appPath, userDataDir })
     expect(models.length).toBe(2)
     expect(catalogOrigin({ appPath, userDataDir })).toBe('bundled')
   })

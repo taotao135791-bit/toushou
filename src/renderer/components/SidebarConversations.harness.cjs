@@ -347,7 +347,27 @@ app.whenReady().then(async () => {
     const historyInstruction = await js(`({current:window.sidebarFixture.snapshot().current, title:document.querySelector('#session-instruction-name')?.textContent})`)
     await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`)
     await waitFor(`!document.querySelector('[role=dialog]')`)
-    console.log('E2E_RESULT ' + JSON.stringify({ defaultHidden, duplicateTitlesKept, rowAppearance, projectNameOnly, instruction, historyInstruction, rowCues, before, after, ordered, projectOrder, actionMenuCount, pinKeyboard, deleteKeyboard, beforeHover, centerMouse, oneClickHistory, afterProjectSelect, noExtraActivation, afterLateResume, archivedSemantics, archivedLockRejected, archivedLockAvailable, allRowsSemantic, globalNewChat, lateActivation, composerWins, firstSend, lateCreate, firstArchive, resetArchive, finalArchive, fullTitle, nativeKeyboardClicks, lateFork, lockedLiveDelete, liveDelete, pages }))
+    phase = 'read-only history recovers using an explicit model'
+    const recoveryRow = row('[data-all-conversations]', 1001)
+    const modelSelect = `document.querySelector('select[aria-label="Choose a model"]')`
+    await js(`window.sidebarFixture.recoveryHistoryUuid=window.sidebarFixture.uuid(1001);${recoveryRow}.querySelector('[data-conversation-select]').click()`)
+    await waitFor(`!!${modelSelect}&&document.body.textContent.includes('History recovered from an independent profile.')`)
+    const chooseRecoveryModel = selector => js(`(() => {const field=${modelSelect};field.value=${JSON.stringify(selector)};field.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+    const restorePreview = () => js(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Recover and continue').click()`)
+    await chooseRecoveryModel('synthetic/offline')
+    await restorePreview()
+    await waitFor(`document.body.textContent.includes('This model is unavailable. Refresh the list or choose another model.')`)
+    const failedRecoveryPreview = await js(`window.sidebarFixture.snapshot().current.startsWith('preview:')&&document.body.textContent.includes('History recovered from an independent profile.')`)
+    await chooseRecoveryModel('another/available')
+    await restorePreview()
+    await waitFor(`window.sidebarFixture.snapshot().current==='fixture-recovered-session'&&!${modelSelect}`)
+    await typePrompt('Continue the recovered conversation.')
+    await js(`document.querySelector('button[aria-label="Send"]').click()`)
+    await waitFor(`window.sidebarFixture.sent.at(-1)?.id==='fixture-recovered-session'`)
+    const previewRecovery = await js(`({failedRecoveryPreview:${failedRecoveryPreview},sourceVisible:!!${recoveryRow},sent:window.sidebarFixture.sent.at(-1),
+      models:window.sidebarFixture.recoveryModels,historyPreserved:document.body.textContent.includes('History recovered from an independent profile.'),
+      snapshot:window.sidebarFixture.snapshot()})`)
+    console.log('E2E_RESULT ' + JSON.stringify({ defaultHidden, duplicateTitlesKept, rowAppearance, projectNameOnly, instruction, historyInstruction, rowCues, before, after, ordered, projectOrder, actionMenuCount, pinKeyboard, deleteKeyboard, beforeHover, centerMouse, oneClickHistory, afterProjectSelect, noExtraActivation, afterLateResume, archivedSemantics, archivedLockRejected, archivedLockAvailable, allRowsSemantic, globalNewChat, lateActivation, composerWins, firstSend, lateCreate, firstArchive, resetArchive, finalArchive, fullTitle, nativeKeyboardClicks, lateFork, lockedLiveDelete, liveDelete, pages, previewRecovery }))
   } catch (error) { console.log('E2E_RESULT ' + JSON.stringify({ fatal: String(error), phase, dimensions: await dimensions() })); process.exitCode = 1 }
   finally { win?.destroy(); app.quit() }
 })

@@ -81,8 +81,13 @@ export class McpOAuthConnectionManager {
   private accessRejected = false
   private readonly refreshRetryDelays: number[]
   constructor(private readonly profile: McpOAuthProfile, options: McpOAuthOptions) {
-    this.filePath = options.credentialStore ? undefined : path.join(app.getPath('userData'), `${profile.definition.id}-credentials.bin`)
-    this.store = options.credentialStore ?? new TikTokCredentialStore({ filePath: this.filePath })
+    if (options.credentialStore) {
+      this.store = options.credentialStore
+    } else {
+      const store = new TikTokCredentialStore({ filePath: path.join(app.getPath('userData'), `${profile.definition.id}-credentials.bin`) })
+      this.store = store
+      this.filePath = store.filePath
+    }
     this.fetcher = options.fetchImpl ?? (async (url, init) => (await proxyFetchFor(url, profile.definition.id))(url, init))
     this.open = options.openExternal ?? ((url) => shell.openExternal(url))
     this.onChange = options.onChange ?? (() => {})

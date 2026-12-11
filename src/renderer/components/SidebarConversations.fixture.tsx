@@ -49,6 +49,7 @@ const fixture = {
     })))
     await useAppStore.getState().loadAllHistorySessions()
   },
+  recoveryHistoryUuid: '', recoveryModels: [] as string[],
   slowResume: false, finishResume: null as (() => void) | null,
   slowHistory: new Set<string>(),
   pendingHistory: new Map<string, () => void>(),
@@ -106,9 +107,28 @@ window.electronAPI = {
     return result
   },
   activateRecentWorkspace: async (id: string) => grant(id),
-  resumeSession: (grantId: string, historyId: string) => new Promise(resolve => {
+  runtimeListModels: async () => [
+    { provider: 'synthetic', selector: 'synthetic/offline', id: 'offline', name: 'Fixture unavailable' },
+    { provider: 'another', selector: 'another/available', id: 'available', name: 'Fixture available' }
+  ],
+  peekSession: async (_grantId: string, historyId: string) =>
+    fixture.caps.get(historyId)?.row.uuid === fixture.recoveryHistoryUuid
+      ? { ok: true, messages: [{ id: 'fixture-old', role: 'user', content: 'History recovered from an independent profile.' }] }
+      : null,
+  resumeSession: (grantId: string, historyId: string, selector?: string) => new Promise(resolve => {
     const cap = fixture.caps.get(historyId)!
     fixture.resumeCalls.push({ grantId, historyId, cwd: cap.row.cwd })
+    if (cap.row.uuid === fixture.recoveryHistoryUuid) {
+      if (selector) fixture.recoveryModels.push(selector)
+      if (selector !== 'another/available') {
+        resolve({ error: selector ? 'recovery_model_unavailable' : 'transcript_unavailable' })
+      } else {
+        const session = { id: 'fixture-recovered-session', cwd: cap.row.cwd, title: 'Recovered synthetic copy',
+          createdAt: cap.row.timestamp, status: 'idle', draftSessionUuid: uuid(5000) }
+        resolve({ session, messages: [{ id: 'fixture-old', role: 'user', content: 'History recovered from an independent profile.' }], historicalAgents: [] })
+      }
+      return
+    }
     const finish = () => { fixture.finishResume = null; resolve({ session: { id: `resumed-${cap.row.uuid}`, cwd: cap.row.cwd, title: cap.row.title, createdAt: cap.row.timestamp, status: 'idle', sessionFile: `/synthetic/${cap.row.uuid}.jsonl`, resumedHistoryId: historyId }, messages: [], historicalAgents: [] }) }
     if (fixture.slowResume) fixture.finishResume = finish
     else finish()

@@ -160,6 +160,8 @@ export interface SpawnOptions {
   language: Language
   /** Persisted session file to resume (history panel). */
   resumeSessionPath?: string
+  /** Trusted storage directory for a GUI history open. */
+  resumeSessionDir?: string
   /** One-shot session-scoped model override (--model spawn arg). */
   modelSelector?: string
   /** One-shot session-scoped thinking override (--thinking spawn arg). */
@@ -232,6 +234,7 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
   }
   // Resume a persisted session file when requested (history panel).
   if (opts.resumeSessionPath) {
+    if (isCurrent && opts.resumeSessionDir) args.push('--session-dir', opts.resumeSessionDir)
     args.push('--session', opts.resumeSessionPath)
   }
   // One-shot session-scoped overrides from the composer pickers. These are

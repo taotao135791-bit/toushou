@@ -95,7 +95,8 @@ models. Selecting a model shows its known input types and context window.
 Choose **Custom model IDs…** in this menu to open that provider’s editor
 when a model is missing. If the native protocol only supports catalog and
 discovered models (for example, OpenRouter), **Add provider…** opens a
-separate compatible endpoint configuration. Use a distinct provider ID.
+separate compatible endpoint configuration. TouShou assigns the provider ID
+for a new manual endpoint.
 On a supported native endpoint such as Gemini, the editor fills in the
 address and API dialect. Manually defining models requires a provider API
 key or an existing models.yml key.
@@ -105,15 +106,35 @@ capabilities. Catalog information uses the provider ID, full wire model ID,
 API dialect and endpoint. A gateway with a different URL can therefore
 declare its own capabilities even when it reuses an official model name.
 
-A new manually entered model with unknown limits requires a context window
-of **200k, 256k, 300k, 500k or 1M**. Previously configured models retain
+A new manually entered model can use the default window or choose
+**200k, 256k, 300k, 500k or 1M** in Advanced settings. Previously configured models retain
 their saved context, including a blank runtime default or a size outside
 these presets. If the gateway supports
-images, select **Text and images** (文字和图片) under **Input types**.
-Click **Save provider** (保存服务商). Leaving the key field empty retains the
+images, select **Text and images** under **Input types**. Turn on **Supports thinking** for a manually declared model when its endpoint supports reasoning. Click **Save configuration**. Leaving the key field empty retains the
 saved key. Reopen the conversation or start a new session to load the
 updated model declaration. With **Auto-discover models** enabled,
 OMP supplies the discovered model list.
+
+### Provider routes
+
+Model limits and thinking behavior are scoped to a provider, full model ID,
+protocol and endpoint. The bundled catalog retains upstream capability flags.
+The public API docs establish the distinctions below. Credential and request
+tests use an isolated OMP 19.3.0 profile with synthetic keys and a local server.
+
+| Service | Official route or product distinction | Reference |
+| --- | --- | --- |
+| StepFun | Domestic pay-as-you-go uses `api.stepfun.com/v1`. Domestic Step Plan uses `api.stepfun.com/step_plan/v1` and needs an active subscription. International uses `api.stepfun.ai/v1`. | [Regional endpoints](https://platform.stepfun.ai/cookbook/step-5-tool-calling) · [Step Plan](https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api) |
+| Kimi | China Open Platform uses `api.moonshot.cn/v1`. International Open Platform uses `api.moonshot.ai/v1`. Kimi Code in China and internationally uses the separate `api.kimi.com/coding/v1` and `api.kimi.ai/coding/v1` routes with its own model roster. | [China models](https://platform.kimi.com/docs/models) · [International models](https://platform.kimi.ai/docs/models) · [Kimi Code](https://www.kimi.com/help/kimi-code/faq) |
+| MiniMax | The current public docs give `api.minimax.cn` for domestic API and `api.minimax.io` internationally. M Plan has its own subscription credential. | [China](https://platform.minimax.cn/docs/guides/text-generation) · [International](https://platform.minimax.io/docs/guides/text-generation) · [M Plan](https://platform.minimax.cn/subscribe/coding-plan) |
+| Zhipu / Z.ai | Standard APIs use `/api/paas/v4`, and Coding Plan uses `/api/coding/paas/v4`. Use the issuer and key for the specific product and region. | [China quick start](https://docs.bigmodel.cn/cn/guide/start/quick-start) · [International quick start](https://docs.z.ai/guides/overview/quick-start) |
+| Alibaba Model Studio | Model Studio specifies separate regional pay-as-you-go endpoints and dedicated Coding Plan and Token Plan endpoints. Model-specific effort and budget parameters vary. | [China endpoints](https://help.aliyun.com/zh/model-studio/base-url) · [International endpoints](https://www.alibabacloud.com/help/en/model-studio/base-url) |
+| DeepSeek / Baidu Qianfan | Direct DeepSeek and Qianfan use their own model IDs and limits. Qianfan `deepseek-v3.2` is the non-thinking SKU. | [DeepSeek thinking](https://api-docs.deepseek.com/guides/thinking_mode/) · [Qianfan model notes](https://cloud.baidu.com/doc/qianfan/s/Imj11954v) |
+
+TouShou has dedicated key entry for StepFun China, Step Plan China and the
+Kimi China Open Platform. Existing OMP sign-in providers use the routes
+reported by the pinned runtime. Use the configuration supplied for the
+specific service when manually adding another endpoint.
 
 ## Thinking levels
 
@@ -132,8 +153,9 @@ so a session enum value can never be written to global config.
 Per-model subsets are available from the live session model and from
 `omp models --json`. The composer prefers the live model's capabilities in
 an active session and uses the catalog for the selected next-session model.
-If a reasoning model has no recognized effort list, the picker offers the
-standard levels and lets the runtime resolve the selection. The Settings
+An explicit set of selectable efforts from OMP controls the picker. When a
+model requires thinking, the available choices follow its supported efforts.
+The Settings
 default picker always offers `auto`.
 
 When a discovered model lacks its effort metadata, the app can recover it

@@ -25,6 +25,7 @@ import { HandshakeOutcome } from './OmpHandshake'
 // every time so the app picks up a CLI installed after launch.
 let cliInfoCache: CliInfo | null = null
 let capabilitiesCache: CliCapabilities | null = null
+let capabilitiesProbe: Promise<CliCapabilities> | null = null
 let managedOmpPath: string | null = null
 let cliGeneration = 0
 /** Handshake facts observed before the first getCapabilities() call. */
@@ -65,6 +66,7 @@ export function invalidateCliCache(): void {
   cliGeneration++
   cliInfoCache = null
   capabilitiesCache = null
+  capabilitiesProbe = null
   pendingHandshake = null
   lastFailedVersionProbeAt = 0
 }
@@ -223,52 +225,41 @@ function handshakeFacts(outcome: HandshakeOutcome): Partial<CliCapabilities> {
  * CLI proved responsive — via the --version probe here, or via a runtime
  * get_state (noteSessionState).
  *
- * A failed --version probe is NOT cached as final: the first spawn of a cold
- * CLI (fresh install, Gatekeeper/bun warm-up) can exceed the probe timeout,
- * and a permanently cached "not detected" version makes Settings claim the
- * runtime is missing while everything else works. When the cache holds no
- * version, later calls trigger a fire-and-forget re-probe (at most once per
- * FAILED_VERSION_REPROBE_MS) and still answer immediately from the cache.
+ * A cold CLI can miss the first --version timeout. Normal callers may reuse
+ * cached capabilities while a throttled retry runs. Settings can request and
+ * await a fresh version probe without resetting model discovery or RPC facts.
  */
 const FAILED_VERSION_REPROBE_MS = 15_000
 let lastFailedVersionProbeAt = 0
 
-export async function getCapabilities(): Promise<CliCapabilities> {
-  const generation = cliGeneration
+export async function getCapabilities(retryVersion = false): Promise<CliCapabilities> {
   const cached = capabilitiesCache
-  if (cached) {
-    const cli = detectCli()
-    if (cli.available && !cached.cliVersion && Date.now() - lastFailedVersionProbeAt > FAILED_VERSION_REPROBE_MS) {
-      lastFailedVersionProbeAt = Date.now()
-      // Fire-and-forget: the caller gets the cached answer immediately; a
-      // later call picks up the healed version. The guard keeps the spread
-      // non-null and drops a stale write if the cache was invalidated.
-      void probeCliVersion(cli).then((probed) => {
-        if (probed && generation === cliGeneration && capabilitiesCache && !capabilitiesCache.cliVersion) {
-          capabilitiesCache = {
-            ...capabilitiesCache,
-            cliVersion: probed,
-            ...featureMatrix(true)
-          }
-        }
-      })
-    }
-    return cached
-  }
+  if (cached?.cliVersion) return cached
+  if (capabilitiesProbe) return cached && !retryVersion ? cached : capabilitiesProbe
   const cli = detectCli()
-  const cliVersion = await probeCliVersion(cli)
-  if (generation !== cliGeneration) return getCapabilities()
-  if (cli.available && !cliVersion) {
-    lastFailedVersionProbeAt = Date.now()
-  }
-  capabilitiesCache = {
-    cliVersion,
-    protocol: pendingHandshake?.protocolVersion ?? 1,
-    ...(pendingHandshake ? handshakeFacts(pendingHandshake) : {}),
-    ...featureMatrix(cliVersion !== null),
-    ...SUBAGENT_CAPABILITY_DEFAULTS
-  }
-  return capabilitiesCache
+  if (cached && (!cli.available || (!retryVersion && Date.now() - lastFailedVersionProbeAt <= FAILED_VERSION_REPROBE_MS))) return cached
+
+  const generation = cliGeneration
+  const probe = probeCliVersion(cli).then((cliVersion) => {
+    if (generation !== cliGeneration) return getCapabilities()
+    if (cli.available && !cliVersion) lastFailedVersionProbeAt = Date.now()
+    if (!capabilitiesCache) {
+      capabilitiesCache = {
+        cliVersion,
+        protocol: pendingHandshake?.protocolVersion ?? 1,
+        ...(pendingHandshake ? handshakeFacts(pendingHandshake) : {}),
+        ...featureMatrix(cliVersion !== null),
+        ...SUBAGENT_CAPABILITY_DEFAULTS
+      }
+    } else if (cliVersion) {
+      capabilitiesCache = { ...capabilitiesCache, cliVersion, ...featureMatrix(true) }
+    }
+    return capabilitiesCache
+  }).finally(() => {
+    if (capabilitiesProbe === probe) capabilitiesProbe = null
+  })
+  capabilitiesProbe = probe
+  return cached && !retryVersion ? cached : probe
 }
 
 /**

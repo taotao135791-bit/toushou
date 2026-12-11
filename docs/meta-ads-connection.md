@@ -2,7 +2,7 @@
 
 在「连接 → Meta Ads」打开配置。已有授权可用「连接 Meta」通过 Codex CLI 验证账户及报表工具。首次使用需要在浏览器完成 ChatGPT 登录和 Meta 授权。
 
-macOS 用户可点击「用电脑控制配置 Meta MCP」。投手通过本机电脑控制在 Google Chrome 打开 [ChatGPT 插件](https://chatgpt.com/plugins)，选择「添加 → 添加自定义 MCP 服务器」，填入名称 Meta Ads、Meta 官方地址 `https://mcp.facebook.com/ads` 并选择 OAuth。此步骤需要 Chrome 登录 ChatGPT、工作区允许自定义 MCP，以及投手电脑控制拥有辅助功能权限。填表通过 Chrome 的前台控件完成，无需开启屏幕录制。用户在浏览器中确认创建和授权，回到投手后复检账户，通过后可点「开始查数」。Windows 或电脑控制不可用时，可从卡片打开插件页并按同样步骤配置。网页版创建插件后仍以投手通过 Codex CLI 读取账户的结果为准。
+macOS 用户可点击「用电脑控制配置 Meta MCP」。在投手的原生确认框选择「打开 Chrome」后，投手会打开 ChatGPT 插件页，填写 Meta Ads 官方地址并选择 OAuth。该步骤需要 Chrome 已登录 ChatGPT、工作区允许添加自定义 MCP，且电脑控制拥有辅助功能权限。投手在填表后交回控制，用户在浏览器确认创建和授权，再回到投手复检。Windows、无法使用电脑控制或工作区限制自定义 MCP 的用户，可用原有的「打开 ChatGPT 应用设置」入口。
 
 Mac 和 Windows 均按 App Server 和 Meta 工具的实际能力检测。有安装目录且缺少所需接口时提示更新，未检测到 CLI 时提供官方安装指引。旧投手版本需升级到包含新连接页的版本。macOS 本机用已有授权做实际验证，Windows 和全新 Meta 账号的交付验收仍待执行。
 

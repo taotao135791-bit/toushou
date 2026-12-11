@@ -10,7 +10,7 @@ import { emptyProjection, foldExecutionEvent } from '../lib/execution'
 import { useAppStore, type MessageLike } from '../store'
 import { useProjects } from '../store/projects'
 
-const current: Session = { id: 'current', cwd: '/synthetic/current', title: 'Current conversation', status: 'idle', createdAt: 1 }
+const current: Session = { id: 'current', cwd: '/synthetic/current', title: 'Current conversation', status: 'idle', createdAt: 1, nativePermissionMode: 'full' }
 const sessions: Session[] = [current, ...Array.from({ length: 200 }, (_, i) => ({ ...current, id: `background-${i}`, title: `Background ${i}` }))]
 const defaultProject: ProjectRecord = { id: 'default', name: 'TouShou workspace', path: '/synthetic/default-save-folder', isDefault: true, archived: false, missing: true, unavailableReason: 'identity-changed', createdAt: 1 }
 const defaultGrant: WorkspaceGrant = { id: 'grant-default', realPath: defaultProject.path, displayPath: defaultProject.path, source: 'default', createdAt: 1 }
@@ -98,6 +98,21 @@ const fixture = {
     state.setMessages(current.id, [])
     state.setSessionError(current.id, null)
   },
+  computerUseContinues: [] as Array<{ sessionId: string; runEpoch: number }>,
+  computerUseStops: [] as string[],
+  startComputerUseHandoff(runEpoch: number, background = false) {
+    const store = useAppStore.getState()
+    const sessionId = background ? reviewSessionId : hydrationSessionId
+    if (background) store.setWorkspacePanel(null)
+    store.applyComputerUseEvent({
+      sessionId, runEpoch, seq: 1, phase: 'handed_off',
+      target: { kind: 'window', appName: 'Synthetic app', title: 'Sign-in page' },
+      preview: { live: false },
+      handoff: { reason: 'Complete the synthetic sign-in', instructions: 'Use the test window and then continue.', canContinue: true }
+    })
+    return useAppStore.getState().workspacePanel?.kind ?? null
+  },
+  closeComputerUseSession() { useAppStore.getState().applySessionEvent({ type: 'closed', sessionId: hydrationSessionId }) },
   thinkingSelections: [] as Array<{ sessionId: string; level: SessionThinkingSelection }>,
   reset() { fixture.commits = 0; fixture.renderMs = 0; fixture.backgroundUpdates = 0 },
   async updateBackground() {
@@ -333,6 +348,24 @@ window.electronAPI = {
     tokens: { input: 352000, output: 6500, cacheRead: 0, cacheWrite: 0, total: 358500 },
     contextUsage: { tokens: fixture.compactCalls ? 350 : 120000, contextWindow: 200000, percent: null }
   }),
+  continueComputerUse: async (sessionId: string, runEpoch: number) => {
+    fixture.computerUseContinues.push({ sessionId, runEpoch })
+    useAppStore.getState().applyComputerUseEvent({
+      sessionId, runEpoch: runEpoch + 1, seq: 1, phase: 'observing', target: null, preview: { live: false }
+    })
+    return { ok: true }
+  },
+  abortSession: async (sessionId: string) => {
+    fixture.computerUseStops.push(sessionId)
+    const store = useAppStore.getState()
+    const currentState = store.computerUseStates[sessionId]
+    if (!currentState) return false
+    store.applyComputerUseEvent({
+      sessionId, runEpoch: currentState.runEpoch, seq: currentState.seq + 1, phase: 'stopped',
+      target: currentState.target, preview: { live: false }
+    })
+    return true
+  },
   setStore: async () => undefined,
   checkpointList: async () => [],
   listProjects: async () => [{ ...defaultProject }], listRecentWorkspaces: async () => [],

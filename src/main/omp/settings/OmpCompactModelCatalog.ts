@@ -17,7 +17,7 @@ function indexOf(value: unknown, size: number): number {
   return value
 }
 
-/** OMP compact catalog v1. The app reads model metadata, so API compatibility deltas are not expanded. */
+/** OMP compact catalog v1. Resolve the compatibility flag that affects image input. */
 export function compactModelRows(data: CatalogObject): CatalogRow[] | null {
   const { version, keys, booleanShapes, nodes, compat, providers } = data
   if (version !== 1 || !Array.isArray(keys) || !keys.every(key => typeof key === 'string') ||
@@ -70,6 +70,7 @@ export function compactModelRows(data: CatalogObject): CatalogRow[] | null {
   }
 
   try {
+    const compatBases = new Map<string, unknown>(compat)
     const rows: CatalogRow[] = []
     const providerIds = new Set<string>()
     for (const provider of providers) {
@@ -87,8 +88,21 @@ export function compactModelRows(data: CatalogObject): CatalogRow[] | null {
         ids.add(id)
         const specific = decode(fields)
         if (!catalogObject(specific)) return null
-        const entry = { id, provider: providerId, ...common, ...specific }
+        const entry: CatalogObject = { id, provider: providerId, ...common, ...specific }
         if (typeof entry.id !== 'string' || !entry.id || typeof entry.provider !== 'string' || !entry.provider) return null
+        const delta = model[2]
+        if (entry.api === 'openai-completions' && Array.isArray(entry.input) && entry.input.includes('image')) {
+          let stripImageInput = catalogObject(entry.compat) && entry.compat.stripImageInput === true
+          if (delta !== undefined) {
+            if (!Array.isArray(delta) || delta.length !== 2 || !Array.isArray(delta[0])) return null
+            const base = decode(compatBases.get(entry.api))
+            const changes = decode(delta[1])
+            if (!catalogObject(base) || !catalogObject(changes)) return null
+            stripImageInput = Object.hasOwn(changes, 'stripImageInput') ? changes.stripImageInput === true :
+              base.stripImageInput === true && !delta[0].some(key => keyAt(key) === 'stripImageInput')
+          }
+          if (stripImageInput) entry.input = entry.input.filter(input => input !== 'image')
+        }
         rows.push({ providerId, entry })
       }
     }

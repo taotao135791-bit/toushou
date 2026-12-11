@@ -45,7 +45,7 @@ const fixture: any = { listener: null, initial: null, beginResolve: null, beginF
 ;(window as any).electronAPI = {
  platform: 'darwin',
  metaAdsPreparePlugin: async () => {
-   fixture.listener({ status:'waiting_for_user', setup:'meta_settings', connected:false, authorizationUrl:'https://chatgpt.com/plugins' })
+   fixture.listener({ status:'waiting_for_user', setup:'meta_settings', connected:false, authorizationUrl:'https://chatgpt.com/#settings/Apps' })
    return fixture.guideResult
  },
  onMetaAdsStatus: (listener: any) => { fixture.listener = listener; return () => { fixture.listener = null } },
@@ -142,8 +142,8 @@ app.whenReady().then(async () => {
   await js("window.cardFixture.emit('waiting_for_user')")
   await wait('document.body.textContent.includes("Complete Meta authorization")')
   if (await js('document.body.textContent.includes("Set up Meta MCP with computer control")')) throw new Error('Direct authorization offered desktop inspection')
-  await js("window.cardFixture.listener({...{status:'waiting_for_user',setup:'meta_settings',connected:false,authorizationUrl:'https://chatgpt.com/plugins'}})")
-  await wait('document.body.textContent.includes("Set up Meta MCP with computer control") && document.querySelectorAll("ol li").length === 3')
+  await js("window.cardFixture.listener({...{status:'waiting_for_user',setup:'meta_settings',connected:false,authorizationUrl:'https://chatgpt.com/#settings/Apps'}})")
+  await wait('document.body.textContent.includes("Set up Meta MCP with computer control") && document.body.textContent.includes("Open ChatGPT Apps")')
   await js('window.cardFixture.guideResult = "unavailable"')
   await click('Set up Meta MCP with computer control')
   await wait('document.body.textContent.includes("Computer control is unavailable") && document.querySelectorAll("ol li").length === 3')
@@ -157,8 +157,8 @@ app.whenReady().then(async () => {
   await click('Start querying')
   const guidedRecheck = await js('window.cardFixture.startedReading === true')
 
-  await js("window.electronAPI.platform = 'win32'; window.cardFixture.listener({status:'waiting_for_user',setup:'meta_settings',connected:false,authorizationUrl:'https://chatgpt.com/plugins'})")
-  await wait('document.body.textContent.includes("Open ChatGPT Plugins") && document.querySelectorAll("ol li").length === 3')
+  await js("window.electronAPI.platform = 'win32'; window.cardFixture.listener({status:'waiting_for_user',setup:'meta_settings',connected:false,authorizationUrl:'https://chatgpt.com/#settings/Apps'})")
+  await wait('document.body.textContent.includes("Open ChatGPT Apps") && document.querySelectorAll("ol li").length === 0')
   const windowsManualFlow = !await js('document.body.textContent.includes("Set up Meta MCP with computer control")')
   console.log('E2E_RESULT '+JSON.stringify({staleInitialIgnored,cancelledPendingBegin,lateBeginIgnored,failureReleased,retryConnected,expiredDoesNotShowReady,failedDisconnectRetry,disconnected,noDeveloperForm,statusFailureRecoverable,staleMainExplained,guidedRecheck,windowsManualFlow}))
  } catch (error) { console.log('E2E_RESULT '+JSON.stringify({fatal:String(error)})); process.exitCode=1 }

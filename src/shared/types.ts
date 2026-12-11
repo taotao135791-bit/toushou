@@ -519,6 +519,8 @@ export interface CustomProviderModelSpec {
   hasCustomTransport?: boolean
   /** Omitted retains a native declaration, null requests the catalog default. */
   input?: ModelInput[] | null
+  /** Omitted preserves the stored setting or uses a known preset's capability. */
+  reasoning?: boolean
   id: string
   name: string
   contextWindow?: number
@@ -527,7 +529,8 @@ export interface CustomProviderModelSpec {
 
 /** Write spec for a custom provider (renderer → main, sanitized + revalidated in main). */
 export interface CustomProviderSpec {
-  id: string
+  /** Existing provider or catalog preset. Main assigns an ID for a new manual endpoint. */
+  id?: string
   baseUrl: string
   api: CustomProviderApi
   /** New API key. Omitted when editing keeps the key already in models.yml. */
@@ -572,7 +575,7 @@ export type CustomProviderError =
   | 'verify-failed'
 
 export type CustomProviderSaveResult =
-  | { ok: true; verified: boolean }
+  | { ok: true; verified: boolean; providerId?: string }
   | { ok: false; error: CustomProviderError; detail?: string }
 
 export type CustomProviderDeleteResult = { ok: boolean; error?: 'parse' | 'read' | 'write-failed' }
@@ -686,10 +689,14 @@ export interface RuntimeModelInfo {
   selector: string
   name: string
   contextWindow?: number
+  /** Published extended window. Effective context is reported separately by the runtime. */
+  maxContextWindow?: number
   maxTokens?: number
   reasoning: boolean
-  /** Per-model supported thinking levels (off is universal); empty = unknown. */
+  /** Per-model supported thinking efforts, excluding Off. */
   thinking: string[]
+  /** The runtime keeps thinking enabled on this model. */
+  thinkingRequired?: boolean
   /** Provider endpoint metadata (catalog only) — used for live key checks. */
   baseUrl?: string
   api?: string
@@ -1006,7 +1013,9 @@ export interface PackageActionResult {
 
 // ---------------------------------------------------------------------------
 export interface ComputerUseStatus {
-  readiness: 'ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+  readiness: 'ready' | 'observation-ready' | 'permission-required' | 'screen-permission-required' | 'driver-unavailable' | 'not-available' | 'unsupported-platform'
+  /** Windows can verify its driver and its window listing without requesting OS permissions. */
+  windowsProbe?: { driverResponding: boolean; windowEnumeration: 'verified' | 'failed' | 'unknown' }
   /** Short, user-facing cause for anything that is not ready. */
   detail?: string
   /** Cua driver version inside the installed helper app. */
@@ -1982,7 +1991,7 @@ export interface SessionState {
   autoThinking?: boolean
   model?: unknown
   /** Thinking capabilities reported by the live model, when exposed by the runtime. */
-  modelThinking?: { reasoning?: boolean; thinking: string[] }
+  modelThinking?: { reasoning?: boolean; thinking: string[]; thinkingRequired?: boolean; effortsReported?: true }
   autoCompactionEnabled?: boolean
 }
 

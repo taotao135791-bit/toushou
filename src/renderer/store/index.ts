@@ -1,5 +1,6 @@
 import { sessionThinkingOptionsFor, supportedSessionThinking } from '../lib/thinking'
 import { modelSelectorOf } from '../lib/runtimeSnapshot'
+import { parseModelSelector } from '@shared/modelSelector'
 import { create } from 'zustand'
 import { CheckpointInfo, ComputerUseState, ExternalSessionDescriptor, FileGrant, HistorySessionRow, ScheduledTask, OfficeEditCell, Session, SessionEvent, SessionRuntimeState, SessionStats, PackageDescriptor, InstallStatus, Language, ModelConfig, PermissionMode, PiModel, PromptImage, RuntimeOverview, RuntimeModelInfo, LoginState, LoginAnswer, SessionThinkingSelection, SESSION_THINKING_LEVELS, RecentChatPreferences, HistoricalAgentRecord, WorkspaceGrant, RecentWorkspaceDescriptor } from '@shared/types'
 import { applyToolResult, ToolCallRecord } from '../lib/toolCalls'
@@ -204,6 +205,8 @@ interface SessionPreview {
   failed: boolean
   cwd: string
   uuid: string
+  /** Identifies the open that installed this preview. */
+  intent?: number
 }
 
 interface AppState {
@@ -1159,7 +1162,8 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
     // Show the live surface once per run, and always for a handoff, without
     // hijacking an already-open browser/office workspace.
     const seen = current.computerUseAutoOpened[state.sessionId] ?? -1
-    const shouldOpen = Boolean(state.target) && (active || state.phase === 'handed_off') && seen < state.runEpoch
+    const shouldOpen = current.currentSessionId === state.sessionId &&
+      Boolean(state.target) && (active || state.phase === 'handed_off') && seen < state.runEpoch
     return {
       computerUseStates: { ...current.computerUseStates, [state.sessionId]: state },
       ...(shouldOpen && {
@@ -1284,7 +1288,8 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
     }),
   reserveQueuedMessage: (sessionId, id) => {
     const state = get()
-    if (state.queuePauseReasons[sessionId] || state.queueDispatching[sessionId]?.id === id) return false
+    if (state.computerUseStates[sessionId]?.phase === 'handed_off' ||
+        state.queuePauseReasons[sessionId] || state.queueDispatching[sessionId]?.id === id) return false
     if (!(state.queuedMessages[sessionId] || []).some((message) => message.id === id)) return false
     const reserved = state.steeringQueuedIds[sessionId] || []
     if (reserved.includes(id)) return false
@@ -1307,6 +1312,7 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
     const state = get()
     const next = state.queuedMessages[sessionId]?.[0]
     if (!next || state.busy[sessionId] || state.queuePauseReasons[sessionId] || state.queueDispatching[sessionId] ||
+      state.computerUseStates[sessionId]?.phase === 'handed_off' ||
       state.steeringQueuedIds[sessionId]?.includes(next.id)) return false
     set((current) => ({
       busy: { ...current.busy, [sessionId]: true },
@@ -1320,7 +1326,7 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
         await get().createCheckpointForMessage(sessionId, get().messages[sessionId]?.length ?? 0, next.text)
       } catch { checkpointFailed = true }
       if (get().queueDispatching[sessionId]?.id !== next.id) return
-      if (get().queuePauseReasons[sessionId]) {
+      if (get().queuePauseReasons[sessionId] || get().computerUseStates[sessionId]?.phase === 'handed_off') {
         set((current) => ({
           busy: { ...current.busy, [sessionId]: false },
           queueDispatching: { ...current.queueDispatching, [sessionId]: undefined }
@@ -1389,7 +1395,7 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
     const state = get()
     const first = state.queuedMessages[sessionId]?.[0]
     if (!first || state.busy[sessionId] || state.queueDispatching[sessionId] || state.queuePauseReasons[sessionId] === 'closed' ||
-      state.steeringQueuedIds[sessionId]?.includes(first.id) || state.sessions.find((session) => session.id === sessionId)?.status === 'error') return false
+      state.computerUseStates[sessionId]?.phase === 'handed_off' || state.steeringQueuedIds[sessionId]?.includes(first.id) || state.sessions.find((session) => session.id === sessionId)?.status === 'error') return false
     set((current) => ({ queuePauseReasons: { ...current.queuePauseReasons, [sessionId]: undefined } }))
     return get().drainQueuedMessage(sessionId)
   },
@@ -1813,10 +1819,16 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
   setPendingThinking: (thinking) => get().rememberChatPreferences({ model: get().pendingModel, thinking }),
 
   getSessionOverrides: () => {
-    const { pendingModel, pendingThinking } = get()
+    const { pendingModel, pendingThinking, runtimeOverview, runtimeModels } = get()
+    let thinking = pendingThinking
+    if (thinking === 'off' && runtimeOverview?.profile === 'current') {
+      const selector = parseModelSelector(pendingModel ?? runtimeOverview.modelState.defaultModel ?? '')?.modelSelector
+      const model = runtimeModels.find(item => item.selector === selector)
+      if (model?.thinkingRequired) thinking = supportedSessionThinking(thinking, sessionThinkingOptionsFor('current', model))
+    }
     return {
       ...(pendingModel ? { modelSelector: pendingModel } : {}),
-      ...(pendingThinking ? { thinkingLevel: pendingThinking } : {})
+      ...(thinking ? { thinkingLevel: thinking } : {})
     }
   },
 
@@ -2031,10 +2043,14 @@ export const useAppStore = create<AppState>((set, get) => ({  theme: 'light',
       }
     } else if (event.type === 'closed') {
       queueCompactionRow({ type: 'compaction', sessionId: event.sessionId, phase: 'end', outcome: 'aborted' }, true)
+      const { [event.sessionId]: _computerUse, ...computerUseStates } = get().computerUseStates
+      const { [event.sessionId]: _autoOpened, ...computerUseAutoOpened } = get().computerUseAutoOpened
       set((state) => ({
         busy: { ...state.busy, [event.sessionId]: false },
         compacting: { ...state.compacting, [event.sessionId]: false },
         uiRequests: { ...state.uiRequests, [event.sessionId]: [] },
+        computerUseStates,
+        computerUseAutoOpened,
         ...(state.queuedMessages[event.sessionId]?.length ? {
           sessions: state.sessions.map((session) => session.id === event.sessionId ? { ...session, status: 'error' } : session),
           queuePauseReasons: {

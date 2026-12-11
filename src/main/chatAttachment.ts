@@ -11,6 +11,8 @@ import { FsGuard } from './fsGuard'
 interface AttachmentDownloads {
   directory: string
   isReferenced: (target: string, kind: 'file' | 'folder') => Promise<boolean>
+  /** Main-verified reply path. Null represents an ambiguous same-name reference. */
+  replyPath?: (target: string) => Promise<string | null | undefined>
 }
 
 /** Only recognize an exact file reference inside the selected transcript. */
@@ -35,18 +37,20 @@ function absoluteAttachmentPath(target: string): string | undefined {
 
 export async function resolveChatMediaSource(
   workspace: string, raw: unknown, downloads: AttachmentDownloads,
-  sessionScope: string | undefined, allowPicker: boolean, selectedPath?: string
+  sessionScope: string | undefined, allowPicker: boolean, selectedPath?: string, platform: NodeJS.Platform = process.platform
 ): Promise<string | undefined> {
   const file = chatAttachment(raw)
   if (!file || file.remote || (file.kind !== 'photo' && file.kind !== 'video')) return
-  const candidate = absoluteAttachmentPath(file.target) ?? path.resolve(workspace, file.target)
+  const { candidate, target, ambiguous } = await attachmentTarget(workspace, file, downloads, platform)
   const copyKey = sessionScope && JSON.stringify([workspace, sessionScope, file.sandbox ? file.target : candidate])
   let source = copyKey ? await findRememberedCopy(copyKey) : undefined
-  if (!source && !file.sandbox) source = selectedPath ?? await grantedSource(workspace, file.target, candidate, downloads)
+  if (!source && !file.sandbox && !ambiguous) {
+    source = selectedPath ?? await grantedSource(workspace, target, candidate, downloads)
+  }
   if (!source && allowPicker) {
     const result = await dialog.showOpenDialog({
       title: '选择附件 · ' + file.name,
-      defaultPath: file.sandbox ? file.name : candidate,
+      defaultPath: file.sandbox || ambiguous ? file.name : candidate,
       properties: ['openFile'], filters: [{ name: file.ext.toUpperCase(), extensions: [file.ext] }]
     })
     const picked = result.canceled ? undefined : result.filePaths[0]
@@ -208,11 +212,57 @@ export function trustsExistingAttachmentPath(platform: NodeJS.Platform = process
   return platform === 'win32'
 }
 
+type AttachmentFile = NonNullable<ReturnType<typeof chatAttachment>>
+
+async function attachmentTarget(
+  workspace: string, file: AttachmentFile, downloads: AttachmentDownloads | undefined, platform: NodeJS.Platform, verifyAbsolute = false
+) {
+  const absolute = absoluteAttachmentPath(file.target)
+  // A directory-qualified reference already states which file it describes.
+  const reply = trustsExistingAttachmentPath(platform) && !file.sandbox && (file.target === file.name || (verifyAbsolute && absolute))
+    ? await downloads?.replyPath?.(file.target) : undefined
+  const resolvedReply = typeof reply === 'string' ? absoluteAttachmentPath(reply) : undefined
+  const target = resolvedReply ?? file.target
+  return {
+    candidate: resolvedReply ?? absolute ?? path.resolve(workspace, file.target),
+    target, ambiguous: reply === null, fromReply: resolvedReply !== undefined
+  }
+}
+
+async function realAttachmentFile(candidate: string, ext: string | undefined, exact = false): Promise<string | undefined> {
+  const source = await fs.realpath(candidate).catch(() => undefined)
+  if (!source || (ext && path.extname(source).slice(1).toLowerCase() !== ext) || (exact && path.relative(candidate, source))) return
+  const stat = await fs.lstat(source).catch(() => undefined)
+  return stat?.isFile() ? source : undefined
+}
+
+/**
+ * Resolve a source for copying its path. A saved copy, selected file,
+ * workspace grant or verified Windows reply authorizes this lookup.
+ */
+export async function resolveChatAttachment(
+  workspace: string, raw: unknown, downloads?: AttachmentDownloads, platform: NodeJS.Platform = process.platform,
+  sessionScope?: string, selectedPath?: string
+): Promise<string | undefined> {
+  const file = chatAttachment(raw)
+  if (!file || file.remote) return
+  try {
+    const { candidate, target, ambiguous, fromReply } = await attachmentTarget(workspace, file, downloads, platform, true)
+    const copyKey = sessionScope && JSON.stringify([workspace, sessionScope, file.sandbox ? file.target : candidate])
+    const copy = copyKey ? await findRememberedCopy(copyKey) : undefined
+    if (copy) return copy
+    if (file.sandbox || ambiguous) return
+    const granted = selectedPath ?? await grantedSource(workspace, target, candidate, downloads)
+    if (granted) return await realAttachmentFile(granted, file.ext, true)
+    if (fromReply) return await realAttachmentFile(candidate, file.ext, true)
+  } catch { return undefined }
+}
+
 export async function handleChatAttachment(workspace: string, raw: unknown, action: unknown, downloads?: AttachmentDownloads, sessionScope?: string, platform: NodeJS.Platform = process.platform) {
   const file = chatAttachment(raw)
   if (!file || file.remote || (action !== 'open' && action !== 'save' && action !== 'reveal')) return 'unavailable'
   try {
-    const candidate = absoluteAttachmentPath(file.target) ?? path.resolve(workspace, file.target)
+    const { candidate, target, ambiguous, fromReply } = await attachmentTarget(workspace, file, downloads, platform)
     const copyKey = sessionScope && JSON.stringify([workspace, sessionScope, file.sandbox ? file.target : candidate])
     const reveal = action === 'reveal' || file.revealOnly
     if (copyKey && action !== 'save') {
@@ -224,23 +274,17 @@ export async function handleChatAttachment(workspace: string, raw: unknown, acti
      * 是文件就直接 open/reveal，不做路径守卫。打开仍核对"标签扩展名 =
      * 目标实际扩展名"，防 report.pdf 实为指向 .exe 的链接这种标签替换
      * （reveal 只开资源管理器，无此风险）。 */
-    if (trustsExistingAttachmentPath(platform) && action !== 'save' && !file.sandbox) {
-      const resolved = await fs.realpath(candidate).catch(() => undefined)
-      if (resolved) {
-        const stat = await fs.stat(resolved).catch(() => undefined)
-        if (stat?.isFile() && (reveal || path.extname(resolved).slice(1).toLowerCase() === file.ext)) {
-          return await openAttachmentFile(resolved, reveal)
-        }
-      }
-      // 文件不在 candidate 路径（或扩展名对不上）→ 落入下方 grantedSource + dialog 原流程
+    if (trustsExistingAttachmentPath(platform) && action !== 'save' && !file.sandbox && !ambiguous) {
+      const resolved = await realAttachmentFile(candidate, reveal && !fromReply ? undefined : file.ext, fromReply)
+      if (resolved) return await openAttachmentFile(resolved, reveal)
     }
 
-    const granted = file.sandbox ? undefined : await grantedSource(workspace, file.target, candidate, downloads)
+    const granted = file.sandbox || ambiguous ? undefined : await grantedSource(workspace, target, candidate, downloads)
     let source = granted
     if (!source) {
       const selected = await dialog.showOpenDialog({
         title: '选择附件 · ' + file.name,
-        defaultPath: file.sandbox ? file.name : candidate,
+        defaultPath: file.sandbox || ambiguous ? file.name : candidate,
         properties: ['openFile'], filters: [{ name: file.ext.toUpperCase(), extensions: [file.ext] }]
       })
       if (selected.canceled || !selected.filePaths[0]) return 'cancelled'
