@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "投手 Chrome 桥",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "投手桌面版通过原生消息控制你现有的 Chrome：列标签页、读页面、点击、输入、截图。",
   "permissions": [
     "tabs",

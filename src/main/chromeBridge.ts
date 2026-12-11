@@ -773,7 +773,7 @@ async function runChromeActionInner(
       try { assertChromeBridgeHost(tab.url); return true } catch { return false }
     })
     audit.detail = { total: list.length, visible: visible.length }
-    return visible
+    return visible.map(publicTabResult)
   }
   if (action === 'new_tab') {
     const url = webUrl(body.url)
@@ -793,11 +793,24 @@ async function runChromeActionInner(
   check()
   audit.url = displayUrl(document.url)
   const documentParams = { tabId: tab, url: document.url, documentId: document.documentId }
-  if (action === 'read' || action === 'screenshot') {
-    const result = await transport(action === 'read' ? 'tab.ax' : 'tab.screenshot', documentParams)
+  if (action === 'read') {
+    const result = await transport('tab.ax', documentParams)
     check()
     assertChromeBridgeHost(document.url)
-    if (action === 'read') return result
+    return publicTabResult(result)
+  }
+  if (action === 'screenshot') {
+    await confirmBrowserOperation({
+      browser, title: displayLabel(document.title), url: audit.url, action: '截取网页画面（可能包含敏感信息）'
+    }, false, check)
+    const latest = await readTabDocument(tab, transport)
+    check()
+    if (latest.documentId !== document.documentId || latest.url !== document.url) {
+      throw new Error('截取前页面已变化，请重新查看后操作')
+    }
+    const result = await transport('tab.screenshot', documentParams)
+    check()
+    assertChromeBridgeHost(document.url)
     const { data } = (result ?? {}) as { data?: unknown }
     if (typeof data !== 'string' || !data || data.length > 24 * 1024 * 1024) throw new Error('截图失败或过大')
     const dir = path.join(app.getPath('userData'), 'chrome-bridge', 'shots')
@@ -818,7 +831,7 @@ async function runChromeActionInner(
     check()
     assertChromeBridgeHost(document.url)
     assertChromeBridgeHost(targetUrl)
-    const result = await transport('tab.navigate', { ...documentParams, targetUrl })
+    const result = await transport('tab.navigateDocument', { ...documentParams, targetUrl })
     return restrictResultSite(result)
   }
 
@@ -849,7 +862,14 @@ function restrictResultSite(result: unknown): unknown {
   const url = (result as { url?: unknown } | undefined)?.url
   if (typeof url !== 'string' || !url) throw new Error('浏览器尚未确认目的页面')
   assertChromeBridgeHost(url)
-  return result
+  return publicTabResult(result)
+}
+
+/** URL secrets can be used for identity checks without being sent to the model. */
+function publicTabResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object') return result
+  const { url, ...fields } = result as Record<string, unknown>
+  return typeof url === 'string' && hostOf(url) ? { ...fields, url: displayUrl(url) } : fields
 }
 
 function clickParams(body: Record<string, unknown>): Record<string, unknown> {
@@ -876,6 +896,7 @@ function webUrl(value: unknown): string {
   let url: URL
   try { url = new URL(value) } catch { throw new Error('URL 格式不正确') }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('只允许 http/https 地址')
+  if (url.username || url.password) throw new Error('浏览器地址不能包含登录凭据')
   return url.toString()
 }
 

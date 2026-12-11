@@ -175,7 +175,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
   api.registerTool({
     name: 'toushou_bridge_screenshot',
     label: '网页截图',
-    description: '截取指定标签页的可见区域，保存为本地 PNG 并返回文件路径。只在需要视觉确认时使用，不要和读取操作同时重复调用。',
+    description: '截取指定标签页的可见区域，保存为本地 PNG 并返回文件路径。只在需要视觉确认时使用。截图包含原始画面，每次需要用户确认。',
     parameters: { type: 'object', properties: { tabId: tabIdSchema, browser: browserSchema }, required: ['tabId'] },
     approval: 'read',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'screenshot', withBrowser(params, { tabId: params.tabId }), signal))

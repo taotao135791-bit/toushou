@@ -76,7 +76,7 @@ async function dispatch(method, params) {
     case 'ping': return { ok: true, browser: 'firefox', extension: browser.runtime.id }
     case 'tabs.list': return listTabs()
     case 'tabs.new': return newTab(params)
-    case 'tab.navigate': return navigate(params)
+    case 'tab.navigateDocument': return navigate(params)
     case 'tab.ax': return snapshot(params)
     case 'tab.prepare': return prepare(params)
     case 'tab.commit': return commit(params)
@@ -140,10 +140,21 @@ function waitForComplete(tabId, timeoutMs = 15000) {
 }
 
 async function navigate(params) {
-  await runPage(params.tabId, 'verify', params)
-  await browser.tabs.update(params.tabId, { url: params.targetUrl })
-  await waitForComplete(params.tabId)
-  return tabResult(await getTab(params.tabId))
+  const { tabId } = params
+  const { unchanged } = await runPage(tabId, 'navigate', params)
+  if (unchanged) return tabResult(await getTab(tabId))
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    const tab = await getTab(tabId)
+    if (tab.status === 'complete' && !tab.pendingUrl) {
+      const current = await runPage(tabId, 'identity').catch(() => undefined)
+      if (current && (current.documentId !== params.documentId || current.url !== params.url)) {
+        return { ...tabResult(tab), url: current.url, title: current.title }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error('浏览器尚未确认导航结果，请查看当前页签')
 }
 
 async function runPage(tabId, command, params = {}) {
@@ -199,6 +210,16 @@ function pageAccess(command, params) {
   if (command === 'identity') return { documentId: state.id, url: location.href, title: document.title.slice(0, 240) }
   if (state.id !== params.documentId || location.href !== params.url) return { error: '页面已变化，请重新查看后操作' }
   if (command === 'verify') return { ok: true }
+  if (command === 'navigate') {
+    const target = new URL(params.targetUrl)
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+      return { error: '只支持未包含登录凭据的 HTTP 和 HTTPS 页面' }
+    }
+    if (target.href === location.href) return { unchanged: true }
+    // Initiate the navigation in the same isolated document that passed the check.
+    location.assign(target.href)
+    return { unchanged: false }
+  }
   const label = el => {
     const actionInput = el instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(el.type)
     const formControl = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable || el.getAttribute('role') === 'textbox'

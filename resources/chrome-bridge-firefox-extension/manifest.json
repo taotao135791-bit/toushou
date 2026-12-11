@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "投手 Chrome 桥（Firefox）",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "投手通过原生消息读取和操作用户 Firefox 中已登录的页面",
   "permissions": [
     "tabs",

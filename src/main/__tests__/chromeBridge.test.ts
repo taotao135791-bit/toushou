@@ -132,8 +132,9 @@ describe('chrome bridge', () => {
       methods.push(String(message.method))
       const reply = (result: unknown) => writeFrame(host, { id: message.id, result })
       switch (message.method) {
-        case 'tabs.list': reply([{ tabId: 7, title: 'Synthetic tab', url: 'https://example.com/', active: true }]); break
-        case 'tab.ax': reply({ tabId: 7, text: '7\tbutton\t"Submit"', nodes: 3 }); break
+        case 'tabs.list': reply([{ tabId: 7, title: 'Synthetic tab', url: 'https://example.com/?fixture=query#fragment', active: true }]); break
+        case 'tab.ax': reply({ tabId: 7, url: 'https://example.com/?fixture=query#fragment', text: '7\tbutton\t"Submit"', nodes: 3 }); break
+        case 'tab.navigateDocument': reply({ tabId: 7, url: 'https://example.com/other?fixture=query#fragment' }); break
         case 'tab.screenshot': reply({ data: Buffer.from('png-fixture').toString('base64') }); break
         case 'tab.info': reply(EXAMPLE_DOCUMENT); break
         case 'tab.prepare': reply(SYNTHETIC_TARGET); break
@@ -151,7 +152,7 @@ describe('chrome bridge', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  it('lists tabs through the real pipe transport', async () => {
+  it('lists tabs without query or fragment values through the real pipe transport', async () => {
     const body = await callBridge(url, { action: 'tabs' })
     expect(body.ok).toBe(true)
     expect(body.result).toEqual([{ tabId: 7, title: 'Synthetic tab', url: 'https://example.com/', active: true }])
@@ -166,16 +167,47 @@ describe('chrome bridge', () => {
     expect(String(badUrl.error)).toContain('http')
   })
 
-  it('reads, clicks and saves screenshots', async () => {
+  it('reads, clicks and saves approved screenshots', async () => {
     const read = await callBridge(url, { action: 'read', tabId: 7 })
-    expect(read).toMatchObject({ ok: true, result: { tabId: 7 } })
+    expect(read).toMatchObject({ ok: true, result: { tabId: 7, url: 'https://example.com/' } })
     const click = await callBridge(url, { action: 'click', tabId: 7, text: 'Submit' })
     expect(click).toMatchObject({ ok: true, result: { clicked: true } })
+    vi.mocked(dialog.showMessageBox).mockClear()
     const shot = await callBridge(url, { action: 'screenshot', tabId: 7 })
     expect(shot.ok).toBe(true)
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
     const file = (shot.result as { file: string }).file
     expect(path.dirname(file)).toBe(path.join(dir, 'chrome-bridge', 'shots'))
     expect((await readFile(file, 'utf8'))).toBe('png-fixture')
+  })
+
+  it('skips capture on dismiss or a document change during screenshot confirmation', async () => {
+    const before = methods.filter(method => method === 'tab.screenshot').length
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1 } as never)
+    await expect(callBridge(url, { action: 'screenshot', tabId: 7 })).resolves.toMatchObject({ ok: false })
+    expect(methods.filter(method => method === 'tab.screenshot')).toHaveLength(before)
+
+    let reads = 0
+    setChromeBridgeTransportForTest(async method => {
+      expect(method).toBe('tab.info')
+      reads += 1
+      return { ...EXAMPLE_DOCUMENT, documentId: String(reads) }
+    })
+    try {
+      await expect(callBridge(url, { action: 'screenshot', tabId: 7 })).resolves.toMatchObject({
+        ok: false, error: expect.stringContaining('页面已变化')
+      })
+      expect(reads).toBe(2)
+    } finally {
+      setChromeBridgeTransportForTest(null)
+    }
+  })
+
+  it('uses only guarded navigation and excludes query and fragment values from the response', async () => {
+    const result = await callBridge(url, { action: 'navigate', tabId: 7, url: 'https://example.com/other?fixture=query#fragment' })
+    expect(result).toMatchObject({ ok: true, result: { tabId: 7, url: 'https://example.com/other' } })
+    expect(methods).toContain('tab.navigateDocument')
+    expect(methods).not.toContain('tab.navigate')
   })
 
   it('refuses unknown tokens and methods', async () => {
@@ -405,10 +437,11 @@ describe.each(['chrome-bridge-extension', 'chrome-bridge-firefox-extension'])('%
       runtime: { onInstalled: inertEvent, onStartup: inertEvent },
       alarms: { create: () => undefined, onAlarm: inertEvent }
     }
-    const context = vm.createContext({ chrome: extension, browser: extension, crypto: webcrypto, setInterval: () => undefined, addEventListener: () => undefined })
+    const context = vm.createContext({ chrome: extension, browser: extension, crypto: webcrypto, URL, setInterval: () => undefined, addEventListener: () => undefined })
     const result = await vm.runInContext(source + fixturePageTest, context)
     expect(result).toEqual({
-      labelsOnly: true, sensitiveFieldRefused: true, wrongDocumentRejected: true, changedTargetRejected: true, approvedTargetExecuted: true
+      labelsOnly: true, sensitiveFieldRefused: true, wrongDocumentRejected: true, changedTargetRejected: true, approvedTargetExecuted: true,
+      navigationBoundToDocument: true
     })
   })
 })
@@ -431,7 +464,11 @@ const fixturePageTest = `
     getBoundingClientRect() { return { width: 1, height: 1 } },
     click() { this.clicked += 1 },
   }
-  globalThis.location = { protocol: 'https:', href: 'https://example.test/settings' }
+  let requestedNavigation
+  globalThis.location = {
+    protocol: 'https:', href: 'https://example.test/settings',
+    assign: url => { requestedNavigation = url }
+  }
   globalThis.document = { querySelector: () => passwordField, querySelectorAll: () => [passwordField, button], title: 'Synthetic test page' }
   globalThis.HTMLInputElement = Input
   globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' })
@@ -456,12 +493,17 @@ const fixturePageTest = `
   const params = { ...targetDocument, action: 'click', targetId: prepared.targetId }
   location.href = 'https://example.test/another-section'
   const wrongDocument = pageAccess('commit', params)
+  const destination = 'https://example.test/next'
+  const staleNavigation = pageAccess('navigate', { ...targetDocument, targetUrl: destination })
+  const navigationDenied = Boolean(staleNavigation.error) && !requestedNavigation
   location.href = targetDocument.url
   button.innerText = 'Changed action'
   const changedTarget = pageAccess('commit', params)
   const final = pageAccess('prepare', { ...targetDocument, action: 'click', text: 'Changed action' })
   const correctTarget = pageAccess('commit', { ...params, targetId: final.targetId })
+  const navigation = pageAccess('navigate', { ...targetDocument, targetUrl: destination })
   return {
+    navigationBoundToDocument: navigationDenied && navigation.unchanged === false && requestedNavigation === destination,
     labelsOnly: capture.text.includes('Apply once') && !capture.text.includes(passwordField.value),
     sensitiveFieldRefused: Boolean(sensitiveField.error),
     wrongDocumentRejected: Boolean(wrongDocument.error),
@@ -470,3 +512,25 @@ const fixturePageTest = `
   }
 })()
 `
+
+it('drops stale Chromium AX references on debugger detach and restores a fresh map on reattach', async () => {
+  const source = await readFile(path.join(process.cwd(), 'resources', 'chrome-bridge-extension', 'background.js'), 'utf8')
+  let onDetach = (_event: { tabId: number }) => undefined
+  const event = { addListener: () => undefined }
+  const extension = {
+    debugger: {
+      onDetach: { addListener: (listener: typeof onDetach) => { onDetach = listener } },
+      attach: (_target: unknown, _version: string, callback: () => void) => callback()
+    },
+    tabs: { onRemoved: event },
+    runtime: { onInstalled: event, onStartup: event },
+    alarms: { create: () => undefined, onAlarm: event }
+  }
+  const context = vm.createContext({ chrome: extension })
+  vm.runInContext(source, context)
+  vm.runInContext("tabState.set(7, { documentId: 'stale-document', nodes: new Map([[123, 456]]), attached: true })", context)
+  onDetach({ tabId: 7 })
+  expect(vm.runInContext('tabState.has(7)', context)).toBe(false)
+  expect(await vm.runInContext("ensureAttached(7).then(state => ({ attached: state.attached, emptyNodes: state.nodes instanceof Map && state.nodes.size === 0 }))", context))
+    .toEqual({ attached: true, emptyNodes: true })
+})
