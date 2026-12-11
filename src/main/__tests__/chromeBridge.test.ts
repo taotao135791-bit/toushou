@@ -14,6 +14,11 @@ vi.mock('electron', () => ({
 vi.mock('../bundledPackages', () => ({
   bundledResourcePath: (dir: string) => `${process.env.TOUSSHOU_CHROME_TEST_DIR}/resources/${dir}`
 }))
+const preferences = vi.hoisted(() => new Map<string, unknown>())
+vi.mock('../store', () => ({
+  getStore: (key: string) => preferences.get(key),
+  setStore: (key: string, value: unknown) => { preferences.set(key, value) }
+}))
 
 const authority = vi.hoisted(() => ({
   epoch: 1 as number | null, active: true, mode: 'full' as 'full' | 'ask' | 'readonly', remoteReadonly: false
@@ -84,17 +89,22 @@ const SYNTHETIC_TARGET = { targetId: 'prepared-target', label: 'Synthetic button
 
 describe('chrome bridge', () => {
   let dir = ''
+  let tokenPath = ''
   let url = ''
   let host: net.Socket
   const methods: string[] = []
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'chrome-bridge-'))
-    process.env.TOUSSHOU_CHROME_TEST_DIR = dir
-    process.env.TOUSSHOU_CHROME_BRIDGE_PIPE = PIPE
+    vi.stubEnv('TOUSSHOU_CHROME_TEST_DIR', dir)
+    vi.stubEnv('TOUSSHOU_CHROME_BRIDGE_PIPE', process.platform === 'win32' ? PIPE : path.join(dir, 'bridge.sock'))
     // macOS CI 同样跑这些管道用例：跳过平台门禁（生产环境 macOS 走“待接入”界面）。
-    process.env.TOUSSHOU_CHROME_BRIDGE_FORCE = '1'
-    process.env.NO_PROXY = '127.0.0.1,localhost'
+    vi.stubEnv('TOUSSHOU_CHROME_BRIDGE_FORCE', '1')
+    vi.stubEnv('NO_PROXY', '127.0.0.1,localhost')
+    tokenPath = path.join(dir, 'chrome-bridge', 'bridge-token')
+    await initChromeBridge()
+    await expect(readFile(tokenPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    setChromeBridgeEnabled(true)
     await initChromeBridge()
     // 回环 HTTP 端口在 init 之后的微任务里就绪；短轮询拿 URL。
     for (let i = 0; i < 100 && !url; i++) {
@@ -102,7 +112,7 @@ describe('chrome bridge', () => {
       if (!url) await new Promise(resolve => setTimeout(resolve, 20))
     }
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//)
-    const token = (await readFile(path.join(dir, 'chrome-bridge', 'bridge-token'), 'utf8')).trim()
+    const token = (await readFile(tokenPath, 'utf8')).trim()
     host = net.connect(chromeBridgePipeName())
     await new Promise<void>((resolve, reject) => { host.once('connect', () => resolve()); host.once('error', reject) })
     // 双向认证：主机先发 nonce，应用用运行期令牌回 HMAC；主机再用应用给的 nonce 回 HMAC。
@@ -146,10 +156,9 @@ describe('chrome bridge', () => {
 
   afterAll(async () => {
     host?.destroy()
-    delete process.env.TOUSSHOU_CHROME_TEST_DIR
-    delete process.env.TOUSSHOU_CHROME_BRIDGE_PIPE
-    delete process.env.TOUSSHOU_CHROME_BRIDGE_FORCE
-    await rm(dir, { recursive: true, force: true })
+    setChromeBridgeEnabled(false)
+    vi.unstubAllEnvs()
+    if (dir) await rm(dir, { recursive: true, force: true })
   })
 
   it('lists tabs without query or fragment values through the real pipe transport', async () => {
@@ -353,7 +362,7 @@ describe('chrome bridge', () => {
   })
 
   it('identifies the browser by the native host process name, not the extension UA', async () => {
-    const token = (await readFile(path.join(dir, 'chrome-bridge', 'bridge-token'), 'utf8')).trim()
+    const token = (await readFile(tokenPath, 'utf8')).trim()
     const second = net.connect(chromeBridgePipeName())
     await new Promise<void>((resolve, reject) => { second.once('connect', () => resolve()); second.once('error', reject) })
     const nonce = randomBytes(32).toString('hex')
