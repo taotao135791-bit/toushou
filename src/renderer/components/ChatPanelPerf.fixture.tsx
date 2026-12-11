@@ -91,7 +91,15 @@ const fixture = {
   },
   currentModel: deepSeekModel,
   currentThinkingLevel: 'auto',
+  sentText: '',
   sentImages: [] as Array<{ data: string; mimeType: string }>,
+  steeredText: '',
+  failNextSend: false,
+  finishTurnAndDrainQueue() {
+    const state = useAppStore.getState()
+    state.setBusy(current.id, false)
+    state.drainQueuedMessage(current.id)
+  },
   finishImageTest() {
     const state = useAppStore.getState()
     state.setBusy(current.id, false)
@@ -277,8 +285,18 @@ window.chatPerfFixture = fixture
 window.electronAPI = {
   selectComposerAttachment: async () => ({ ok: true, name: 'pixel.png', mimeType: 'image/png',
     data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO9+v6kAAAAASUVORK5CYII=' }),
-  sendMessage: async (_id: string, _text: string, images: Array<{ data: string; mimeType: string }>) => {
-    fixture.sentImages = images
+  getPathForFile: (file: File) => `${current.cwd}/${file.name}`,
+  sendMessage: async (_id: string, text: string, images?: Array<{ data: string; mimeType: string }>) => {
+    fixture.sentText = text
+    fixture.sentImages = images ?? []
+    if (fixture.failNextSend) {
+      fixture.failNextSend = false
+      return false
+    }
+    return true
+  },
+  steer: async (_id: string, text: string) => {
+    fixture.steeredText = text
     return true
   },
   listCommands: async () => [], getModelConfig: async () => ({ defaultThinkingLevel: 'auto' }), listModels: async () => [],
