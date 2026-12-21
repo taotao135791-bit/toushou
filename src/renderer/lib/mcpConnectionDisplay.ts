@@ -13,6 +13,18 @@ export function isSocialpeta(entry: McpConnectionInfo): boolean {
     && entry.endpointMasked.replace(/\/$/, '') === SOCIALPETA_MCP_PRESET.url.slice(0, -1)
 }
 
+/** Adzviser API keys only authorize reporting; writes require OAuth and are not wired here. */
+export const ADZVISER_MCP_PRESET = {
+  name: 'adzviser_mcp',
+  url: 'https://mcp.adzviser.com/api/http',
+  keyPage: 'https://adzviser.com/set-up'
+} as const
+
+export function isAdzviser(entry: McpConnectionInfo): boolean {
+  return entry.name === ADZVISER_MCP_PRESET.name && entry.transport === 'http'
+    && entry.endpointMasked.replace(/\/$/, '') === ADZVISER_MCP_PRESET.url
+}
+
 const managedBrands = {
   'meta-ads': { brand: 'facebook', label: 'Meta Ads' },
   'tiktok-ads': { brand: 'tiktok', label: 'TikTok Ads' },
@@ -31,6 +43,7 @@ const officialHttpBrands = new Map<string, (typeof managedBrands)[keyof typeof m
 
 export function displayMcpConnection(entry: McpConnectionInfo, t: (key: I18nKey) => string) {
   if (isSocialpeta(entry)) return { brand: 'socialpeta' as const, label: t('connections.socialpeta') }
+  if (isAdzviser(entry)) return { brand: undefined, label: t('connections.adzviser') }
   if (entry.managed) {
     if (entry.preset === 'jianying') return { brand: 'jianying' as const, label: t('connections.jianying') }
     const match = Object.hasOwn(managedBrands, entry.name) && managedBrands[entry.name as keyof typeof managedBrands]

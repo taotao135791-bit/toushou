@@ -458,4 +458,31 @@ describe('testMcpConnection', () => {
     }
   })
 
+  it('validates Adzviser API keys with a read-only workspace listing after the public handshake', async () => {
+    const paths = makePaths()
+    addMcpConnection({ name: 'adzviser_mcp', url: 'https://mcp.adzviser.com/api/http', token: 'synthetic-adzviser-key', headerName: 'X-API-Key' }, paths)
+    const calls: Array<{ method: string; key: string | null }> = []
+    const respond = (body: Record<string, unknown>, keyValid: boolean, headers: Headers) => {
+      calls.push({ method: String(body.method), key: headers.get('x-api-key') })
+      if (body.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }))
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'list_workspace' }, { name: 'retrieve_reporting_data' }] } }))
+      if (body.method === 'tools/call' && (body.params as Record<string, unknown>)?.name === 'list_workspace') {
+        if (!keyValid) return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32603, message: '401 {"detail":"Invalid or inactive API key."}' } }))
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: '{"workspaces":[]}' }] } }))
+      }
+      return new Response('unexpected', { status: 500 })
+    }
+    proxyFetchFor.mockResolvedValue(async (_url: string, init: RequestInit) =>
+      respond(JSON.parse(String(init.body)) as Record<string, unknown>, false, new Headers(init.headers)))
+    expect(await testMcpConnection('adzviser_mcp', paths)).toEqual({ ok: false, detail: 'Adzviser API Key 无效或已停用，请重新生成后再试' })
+    expect(calls.map(call => call.method)).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call'])
+    expect(calls.every(call => call.key === 'synthetic-adzviser-key')).toBe(true)
+
+    calls.length = 0
+    proxyFetchFor.mockResolvedValue(async (_url: string, init: RequestInit) =>
+      respond(JSON.parse(String(init.body)) as Record<string, unknown>, true, new Headers(init.headers)))
+    expect(await testMcpConnection('adzviser_mcp', paths)).toEqual({ ok: true, detail: '连接成功，发现 2 个工具' })
+  })
+
 })

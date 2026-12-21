@@ -2,11 +2,11 @@ import { UpcomingMeasurementPartners } from '../components/UpcomingConnections'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { AlertTriangle, ArrowLeft, ArrowUpRight, Check, ChevronRight, LoaderCircle, LockKeyhole, MessageCircle, PenLine, Plug, QrCode, RefreshCw, Unplug } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowUpRight, BarChart3, Check, ChevronRight, LoaderCircle, LockKeyhole, MessageCircle, PenLine, Plug, QrCode, RefreshCw, Unplug } from 'lucide-react'
 import { FeishuCapability, FeishuConnectionSnapshot, FeishuOAuthAuthorizationView, FeishuRegistrationView , FEISHU_CAPABILITY_SCOPES } from '@shared/connections'
 import { useAppStore } from '../store'
 import { useT, I18nKey } from '../i18n'
-import McpConnectionsSection, { SocialpetaConnectionSection } from '../components/McpConnectionsSection'
+import McpConnectionsSection, { AdzviserConnectionSection, SocialpetaConnectionSection } from '../components/McpConnectionsSection'
 import AdsCopyModelsSection from '../components/AdsCopyModelsSection'
 import TikTokAdsConnectionCard from '../components/TikTokAdsConnectionCard'
 import MetaAdsConnectionCard from '../components/MetaAdsConnectionCard'
@@ -18,7 +18,7 @@ import BrandIcon from '../components/BrandIcon'
 import JianyingConnectionCard, { useJianyingConnection } from '../components/JianyingConnectionCard'
 import type { ConnectionOverviewId, ConnectionOverviewStatus } from '../components/connectionOverviewStatus'
 
-const detailIds = ['feishu', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'adjust', 'figma', 'jianying', 'socialpeta', 'mcp', 'copy-models'] as const
+const detailIds = ['feishu', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'adjust', 'figma', 'jianying', 'socialpeta', 'adzviser', 'mcp', 'copy-models'] as const
 type ConnectionDetail = typeof detailIds[number]
 type BadgeTone = 'neutral' | 'positive' | 'attention' | 'error'
 type OverviewBadge = { label: I18nKey; tone: BadgeTone; pending?: boolean }
@@ -111,6 +111,7 @@ export default function ConnectionsPage() {
   const overviewScroll = useRef(0)
   const previousDetail = useRef<ConnectionDetail>()
   const [socialpetaStatus, setSocialpetaStatus] = useState<ConnectionOverviewStatus>('checking')
+  const [adzviserStatus, setAdzviserStatus] = useState<ConnectionOverviewStatus>('checking')
   const [mcpStatus, setMcpStatus] = useState<ConnectionOverviewStatus>('checking')
   const [overviewStatuses, setOverviewStatuses] = useState<Partial<Record<ConnectionOverviewId, ConnectionOverviewStatus>>>({})
   const reportOverviewStatus = useCallback((id: ConnectionOverviewId, status: ConnectionOverviewStatus) => {
@@ -378,6 +379,7 @@ export default function ConnectionsPage() {
     { id: 'figma', title: t('connections.figma'), description: 'connections.overview.figma', icon: <BrandIcon brand="figma" size={23} />, badge: badgeFor('figma') },
     { id: 'jianying', title: t('connections.jianying'), description: 'connections.overview.jianying', icon: <BrandIcon brand="jianying" size={25} />, badge: statusBadges[jianying.overviewStatus] },
     { id: 'socialpeta', title: t('connections.socialpeta'), description: 'connections.overview.socialpeta', icon: <BrandIcon brand="socialpeta" size={25} />, badge: statusBadges[socialpetaStatus] },
+    { id: 'adzviser', title: t('connections.adzviser'), description: 'connections.overview.adzviser', icon: <BarChart3 size={18} />, badge: statusBadges[adzviserStatus] },
     { id: 'mcp', title: t('connections.mcpTitle'), description: 'connections.overview.mcp', icon: <Plug size={18} />, badge: statusBadges[mcpStatus] },
     { id: 'copy-models', title: t('adsCopy.section.title'), description: 'connections.overview.copyModels', icon: <PenLine size={18} /> },
     { id: 'google', title: 'Google Ads', description: 'connections.overview.google', icon: <BrandIcon brand="google" size={23} />, badge: { label: 'connections.overview.upcoming', tone: 'neutral' } }
@@ -632,6 +634,7 @@ export default function ConnectionsPage() {
           <div hidden={selected !== 'figma'} data-connection-detail="figma"><FigmaConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'jianying'} data-connection-detail="jianying"><JianyingConnectionCard connection={jianying} /></div>
           <div hidden={selected !== 'socialpeta'} data-connection-detail="socialpeta"><SocialpetaConnectionSection active={selected === 'socialpeta'} onStatus={setSocialpetaStatus} /></div>
+          <div hidden={selected !== 'adzviser'} data-connection-detail="adzviser"><AdzviserConnectionSection active={selected === 'adzviser'} onStatus={setAdzviserStatus} /></div>
           <div hidden={selected !== 'mcp'} data-connection-detail="mcp"><McpConnectionsSection active={selected === 'mcp'} onStatus={setMcpStatus} /></div>
           <div hidden={selected !== 'copy-models'} data-connection-detail="copy-models"><AdsCopyModelsSection /></div>
           </div>
