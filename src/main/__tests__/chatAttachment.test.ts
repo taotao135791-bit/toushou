@@ -137,7 +137,9 @@ describe('chat attachments', () => {
     } finally { await rm(base, { recursive: true, force: true }) }
   })
   it('opens a referenced existing folder directly on Windows without the picker', async () => {
-    const base = await mkdtemp(path.join(os.tmpdir(), 'ts-folder-win-'))
+    // Canonical base: on macOS os.tmpdir() sits behind the /var -> /private/var symlink,
+    // while the Windows trust check compares the path with its realpath.
+    const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ts-folder-win-')))
     try {
       const project = path.join(base, 'project'), downloads = path.join(base, 'Downloads')
       const real = path.join(base, 'external', 'reports')
