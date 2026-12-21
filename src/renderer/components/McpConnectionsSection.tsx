@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  BarChart3,
   Plug,
   Trash2,
   FlaskConical,
@@ -198,7 +197,7 @@ function McpConnectionPanel({ active, socialpeta = false, adzviser = false, onSt
         <div className="flex min-w-0 items-center gap-3">
           <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${isPreset ? 'bg-overlay' : 'bg-accent-soft text-accent'}`}>
             {preset === 'socialpeta' ? <BrandIcon brand="socialpeta" size={25} />
-              : preset === 'adzviser' ? <BarChart3 size={20} className="text-accent" aria-hidden="true" />
+              : preset === 'adzviser' ? <BrandIcon brand="adzviser" size={25} />
                 : <Plug size={18} aria-hidden="true" />}
           </div>
           <div className="min-w-0">

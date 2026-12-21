@@ -43,7 +43,7 @@ const officialHttpBrands = new Map<string, (typeof managedBrands)[keyof typeof m
 
 export function displayMcpConnection(entry: McpConnectionInfo, t: (key: I18nKey) => string) {
   if (isSocialpeta(entry)) return { brand: 'socialpeta' as const, label: t('connections.socialpeta') }
-  if (isAdzviser(entry)) return { brand: undefined, label: t('connections.adzviser') }
+  if (isAdzviser(entry)) return { brand: 'adzviser' as const, label: t('connections.adzviser') }
   if (entry.managed) {
     if (entry.preset === 'jianying') return { brand: 'jianying' as const, label: t('connections.jianying') }
     const match = Object.hasOwn(managedBrands, entry.name) && managedBrands[entry.name as keyof typeof managedBrands]

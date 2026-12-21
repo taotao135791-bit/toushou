@@ -38,7 +38,7 @@ describe('MCP connection display', () => {
     expect(displayMcpConnection(entry('npx synthetic-command', { managed: true, name: 'jianying', preset: 'jianying', transport: 'stdio' }), t).brand).toBe('jianying')
     expect(displayMcpConnection(entry('https://mcp.socialpeta.com/mcp/', { name: 'socialpeta_mcp' }), t).brand).toBe('socialpeta')
     expect(displayMcpConnection(entry('https://mcp.socialpeta.com/mcp/', { name: 'custom-social' }), t).brand).toBeUndefined()
-    expect(displayMcpConnection(entry('https://mcp.adzviser.com/api/http', { name: 'adzviser_mcp' }), t)).toEqual({ brand: undefined, label: 'connections.adzviser' })
+    expect(displayMcpConnection(entry('https://mcp.adzviser.com/api/http', { name: 'adzviser_mcp' }), t)).toEqual({ brand: 'adzviser', label: 'connections.adzviser' })
     expect(displayMcpConnection(entry('https://mcp.adzviser.com/api/http', { name: 'custom-adz' }), t).label).toBe('custom-adz')
   })
 })

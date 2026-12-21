@@ -2,7 +2,7 @@ import { UpcomingMeasurementPartners } from '../components/UpcomingConnections'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { AlertTriangle, ArrowLeft, ArrowUpRight, BarChart3, Check, ChevronRight, LoaderCircle, LockKeyhole, MessageCircle, PenLine, Plug, QrCode, RefreshCw, Unplug } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowUpRight, Check, ChevronRight, LoaderCircle, LockKeyhole, MessageCircle, PenLine, Plug, QrCode, RefreshCw, Unplug } from 'lucide-react'
 import { FeishuCapability, FeishuConnectionSnapshot, FeishuOAuthAuthorizationView, FeishuRegistrationView , FEISHU_CAPABILITY_SCOPES } from '@shared/connections'
 import { useAppStore } from '../store'
 import { useT, I18nKey } from '../i18n'
@@ -379,7 +379,7 @@ export default function ConnectionsPage() {
     { id: 'figma', title: t('connections.figma'), description: 'connections.overview.figma', icon: <BrandIcon brand="figma" size={23} />, badge: badgeFor('figma') },
     { id: 'jianying', title: t('connections.jianying'), description: 'connections.overview.jianying', icon: <BrandIcon brand="jianying" size={25} />, badge: statusBadges[jianying.overviewStatus] },
     { id: 'socialpeta', title: t('connections.socialpeta'), description: 'connections.overview.socialpeta', icon: <BrandIcon brand="socialpeta" size={25} />, badge: statusBadges[socialpetaStatus] },
-    { id: 'adzviser', title: t('connections.adzviser'), description: 'connections.overview.adzviser', icon: <BarChart3 size={18} />, badge: statusBadges[adzviserStatus] },
+    { id: 'adzviser', title: t('connections.adzviser'), description: 'connections.overview.adzviser', icon: <BrandIcon brand="adzviser" size={25} />, badge: statusBadges[adzviserStatus] },
     { id: 'mcp', title: t('connections.mcpTitle'), description: 'connections.overview.mcp', icon: <Plug size={18} />, badge: statusBadges[mcpStatus] },
     { id: 'copy-models', title: t('adsCopy.section.title'), description: 'connections.overview.copyModels', icon: <PenLine size={18} /> },
     { id: 'google', title: 'Google Ads', description: 'connections.overview.google', icon: <BrandIcon brand="google" size={23} />, badge: { label: 'connections.overview.upcoming', tone: 'neutral' } }
