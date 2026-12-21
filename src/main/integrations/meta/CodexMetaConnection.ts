@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { IPC_CHANNELS } from '../../../shared/constants'
-import type { MetaAdsConnectionSnapshot } from '../../../shared/connections'
+import type { MetaAdsConnectionSnapshot, MetaAdsPluginSetupResult } from '../../../shared/connections'
+import { prepareMetaAdsPluginInChrome } from '../../computerUseBridge'
 import { fetchCodexMetaAccounts } from './CodexMetaAccounts'
 import { failure, isFailure, object, readMetaPayload, withCodexAppServer, withCodexMetaReader } from './CodexMetaClient'
 import { invalidateBoardRefreshSource } from '../../boardRefresh'
@@ -17,6 +18,7 @@ let snapshot = initial()
 let operation: { controller: AbortController; promise: Promise<MetaAdsConnectionSnapshot> } | undefined
 let checkedAt = 0
 let readAccess = new AbortController()
+let pluginSetup: { controller: AbortController; promise: Promise<MetaAdsPluginSetupResult> } | undefined
 const STATUS_RECHECK_INTERVAL = 5 * 60_000
 
 function linkage(): string | null {
@@ -47,6 +49,10 @@ export async function withCodexMetaReadAccess<T>(
 function publish(value: Partial<MetaAdsConnectionSnapshot>) {
   const previouslyConnected = snapshot.connected
   snapshot = { ...initial(), ...value }
+  if (snapshot.status !== 'waiting_for_user' || snapshot.setup !== 'meta_settings' || snapshot.authorizationUrl !== META_SETTINGS) {
+    pluginSetup?.controller.abort()
+    pluginSetup = undefined
+  }
   if (previouslyConnected && !snapshot.connected) invalidateReadAccess()
   for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC_CHANNELS.META_ADS_STATUS, snapshot)
   return snapshot
@@ -188,6 +194,7 @@ function verify(interactive: boolean) {
 }
 
 export function getCodexMetaConnectionStatus() {
+  if (pluginSetup) return Promise.resolve(snapshot)
   if (operation) return snapshot.connected || snapshot.status === 'waiting_for_user' ? Promise.resolve(snapshot) : operation.promise
   if (snapshot.setup === 'meta' || snapshot.setup === 'meta_settings') return verify(false)
   if (linkage() === 'connected' && Date.now() - checkedAt >= STATUS_RECHECK_INTERVAL) {
@@ -198,7 +205,7 @@ export function getCodexMetaConnectionStatus() {
   return Promise.resolve(snapshot)
 }
 
-export function beginCodexMetaConnection() { return verify(true) }
+export function beginCodexMetaConnection() { return pluginSetup ? Promise.resolve(snapshot) : verify(true) }
 
 export function cancelCodexMetaConnection() {
   operation?.controller.abort()
@@ -210,6 +217,21 @@ export function disconnectCodexMetaConnection() {
   writeFileSync(marker(), 'disabled', { mode: 0o600 })
   if (!snapshot.connected) invalidateReadAccess()
   return cancelCodexMetaConnection()
+}
+
+export function prepareCodexMetaPlugin(requestSignal: AbortSignal): Promise<MetaAdsPluginSetupResult> {
+  if (requestSignal.aborted) return Promise.resolve('cancelled')
+  if (pluginSetup) return pluginSetup.promise
+  if (process.platform !== 'darwin' || snapshot.connected || operation || snapshot.status === 'connecting' ||
+      (snapshot.status === 'waiting_for_user' && snapshot.setup !== 'meta_settings')) return Promise.resolve('unavailable')
+  publish({ status: 'waiting_for_user', setup: 'meta_settings', authorizationUrl: META_SETTINGS })
+  const controller = new AbortController()
+  const signal = AbortSignal.any([requestSignal, controller.signal])
+  const promise = prepareMetaAdsPluginInChrome(signal).then(result => signal.aborted ? 'cancelled' as const : result).finally(() => {
+    if (pluginSetup?.controller === controller) pluginSetup = undefined
+  })
+  pluginSetup = { controller, promise }
+  return promise
 }
 
 export async function openCodexMetaAuthorizationUrl(url: string) {

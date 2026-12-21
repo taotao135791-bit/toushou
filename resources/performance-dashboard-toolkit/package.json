@@ -1,0 +1,25 @@
+{
+  "name": "toushou-dashboard",
+  "version": "0.1.0",
+  "description": "从优化师确认的媒体与归因报表创建本地表现看板",
+  "displayName": "投放看板生成",
+  "author": "投手团队",
+  "keywords": [
+    "pi-package",
+    "marketing-dashboard",
+    "report-analysis"
+  ],
+  "pi": {
+    "skills": [
+      "skills"
+    ]
+  },
+  "omp": {
+    "skills": [
+      "skills"
+    ]
+  },
+  "files": [
+    "skills"
+  ]
+}

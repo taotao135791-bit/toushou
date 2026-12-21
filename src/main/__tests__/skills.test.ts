@@ -254,6 +254,16 @@ describe('collectBundledSkills', () => {
     }
   })
 
+  it('exposes the report-to-dashboard Skill from its bundled package', () => {
+    const root = path.resolve(process.cwd(), 'resources/performance-dashboard-toolkit')
+    const entries = collectBundledSkills([pkg({ name: 'toushou-dashboard', path: root })])
+    expect(entries.map(({ id, name }) => ({ id, name }))).toEqual([{
+      id: 'toushou-dashboard/performance-dashboard',
+      name: '通用投放看板生成'
+    }])
+    expect(entries[0].description).toContain('独立 HTML 看板')
+  })
+
   it('skips disabled packages and packages without a skills folder', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'omp-bundled-'))
     try {

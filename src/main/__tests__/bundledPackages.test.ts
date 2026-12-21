@@ -171,6 +171,18 @@ describe('managed package preparation', () => {
 })
 
 describe('packaged toolkit resource layout', () => {
+  it('registers the report-to-dashboard Skill package at its bundled resource path', () => {
+    expect(BUNDLED_PACKAGES).toContainEqual({ name: 'toushou-dashboard', resourceDir: 'performance-dashboard-toolkit' })
+    expect(readBundledPackageVersion('performance-dashboard-toolkit')).toBe('0.1.0')
+  })
+
+  it('ships the dashboard toolkit as a Skill-only package', () => {
+    const manifest = JSON.parse(readFileSync(path.join(process.cwd(), 'resources/performance-dashboard-toolkit/package.json'), 'utf8'))
+    expect(manifest.pi).toEqual({ skills: ['skills'] })
+    expect(manifest.omp).toEqual({ skills: ['skills'] })
+    expect(manifest.files).toEqual(['skills'])
+  })
+
   it('registers the AppsFlyer read-only toolkit for fresh installs', () => {
     expect(BUNDLED_PACKAGES).toContainEqual({ name: 'toushou-appsflyer-toolkit', resourceDir: 'appsflyer-toolkit' })
     expect(readBundledPackageVersion('appsflyer-toolkit')).toBe('0.2.0')
