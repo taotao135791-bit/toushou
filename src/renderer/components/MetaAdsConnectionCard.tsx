@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowUpRight, CheckCircle2, LoaderCircle, RefreshCw, Unplug } from 'lucide-react'
-import { META_ADS_MCP_URL, type MetaAdsConnectionSnapshot, type MetaAdsPluginSetupResult } from '@shared/connections'
+import { AlertTriangle, ArrowUpRight, CheckCircle2, LoaderCircle, Plug, RefreshCw, Unplug } from 'lucide-react'
+import { META_ADS_MCP_URL, META_ADS_TOKEN_HELP_URL, type MetaAdsConnectionSnapshot, type MetaAdsPluginSetupResult, type MetaAdsTokenSnapshot } from '@shared/connections'
 import { useT, type I18nKey } from '../i18n'
 import BrandIcon from './BrandIcon'
 import type { ConnectionOverviewReport, ConnectionOverviewStatus } from './connectionOverviewStatus'
@@ -36,6 +36,10 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
   const [busy, setBusy] = useState<Operation | null>(() => lastSnapshot ? null : 'status')
   const [pluginSetup, setPluginSetup] = useState<PluginSetup | null>(null)
   const [error, setError] = useState<Operation | 'bridge' | null>(null)
+  const [tokenSnapshot, setTokenSnapshot] = useState<MetaAdsTokenSnapshot | null>(null)
+  const [tokenInput, setTokenInput] = useState('')
+  const [tokenBusy, setTokenBusy] = useState<'connect' | 'disconnect' | 'refresh' | 'select' | null>(null)
+  const [tokenError, setTokenError] = useState<string | null>(null)
   const sequence = useRef(0)
   const eventVersion = useRef(0)
   const mounted = useRef(false)
@@ -137,12 +141,53 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
     window.addEventListener('focus', check)
     return () => window.removeEventListener('focus', check)
   }, [waitingForMeta, busy, preparing])
-  const overviewStatus: ConnectionOverviewStatus = error ? 'failed' : tokenExpired ? 'expired' : status ?? 'checking'
+  useEffect(() => {
+    let active = true
+    const status = window.electronAPI.metaAdsTokenStatus
+    if (typeof status !== 'function') return
+    status()
+      .then((value) => { if (active) setTokenSnapshot(value) })
+      .catch(() => { if (active) setTokenError(t('connections.metaAdsTokenStatusFailed')) })
+    return () => { active = false }
+  }, [])
+
+  const runToken = async (action: 'connect' | 'disconnect' | 'refresh' | 'select', payload?: string) => {
+    if (tokenBusy) return
+    const api = window.electronAPI
+    if (typeof api.metaAdsTokenConnect !== 'function' || typeof api.metaAdsTokenDisconnect !== 'function'
+        || typeof api.metaAdsTokenRefresh !== 'function' || typeof api.metaAdsTokenSelect !== 'function') {
+      setTokenError(t('connections.metaAdsTokenActionFailed'))
+      return
+    }
+    setTokenBusy(action)
+    setTokenError(null)
+    try {
+      const value = action === 'connect' ? await api.metaAdsTokenConnect(payload ?? '')
+        : action === 'disconnect' ? await api.metaAdsTokenDisconnect()
+          : action === 'select' ? await api.metaAdsTokenSelect(payload ?? '')
+            : await api.metaAdsTokenRefresh()
+      setTokenSnapshot(value)
+      if (action === 'connect' && value.connected) setTokenInput('')
+      if (value.lastError) setTokenError(value.lastError)
+    } catch {
+      setTokenError(t('connections.metaAdsTokenActionFailed'))
+    } finally {
+      setTokenBusy(null)
+    }
+  }
+
+  const tokenConnected = tokenSnapshot?.connected === true
+  const tokenFailed = tokenSnapshot?.status === 'failed'
+  const overviewStatus: ConnectionOverviewStatus = tokenConnected ? 'connected'
+    : error ? 'failed'
+      : tokenExpired ? 'expired'
+        : tokenFailed && !hasConnection ? 'failed'
+          : status ?? 'checking'
   useLayoutEffect(() => { reportOverviewStatus?.('meta', overviewStatus) }, [reportOverviewStatus, overviewStatus])
   const date = (value?: number) => value && Number.isFinite(value) ? new Date(value).toLocaleString() : '—'
 
   return (
-    <section className="rounded-2xl border border-line bg-ink-850 p-5 shadow-card" aria-labelledby="meta-ads-heading" aria-busy={busy !== null || preparing}>
+    <section className="rounded-2xl border border-line bg-ink-850 p-5 shadow-card" aria-labelledby="meta-ads-heading" aria-busy={busy !== null || preparing || tokenBusy !== null}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1 basis-[260px]">
           <div className="flex min-h-10 items-center gap-3">
@@ -215,6 +260,74 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
         <button type="button" onClick={() => void run(snapshot ? 'begin' : 'status')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{t(snapshot?.setup === 'install' ? 'connections.metaAdsInstall' : snapshot?.setup === 'update' ? 'connections.metaAdsUpdate' : hasConnection && snapshot?.source === 'codex' ? 'connections.metaAdsVerify' : hasConnection || tokenExpired ? 'connections.tiktokReauthorize' : 'connections.retry')}</button>
         {(snapshot?.connected || failed) && <button type="button" onClick={() => void run('disconnect')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-red-500/20 px-3 py-1.5 text-[12px] text-red-600 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"><Unplug size={12} />{t('connections.disconnect')}</button>}
       </div>}
+
+      <div className="mt-5 border-t border-line pt-4" aria-labelledby="meta-ads-token-heading">
+        <div className="min-w-0">
+          <h3 id="meta-ads-token-heading" className="text-[13px] font-semibold text-cream">{t('connections.metaAdsTokenTitle')}</h3>
+          <p className="mt-1 max-w-[560px] text-[12px] leading-5 text-cream-dim">{t('connections.metaAdsTokenDescription')}</p>
+          <p className="mt-1 text-[11px] leading-4 text-cream-faint">
+            {t('connections.metaAdsTokenHint')}{' '}
+            <button type="button" onClick={() => void window.electronAPI.openExternalUrl(META_ADS_TOKEN_HELP_URL)}
+              className="focus-ring inline-flex items-center gap-0.5 rounded text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent">
+              {t('connections.metaAdsTokenHelp')}<ArrowUpRight size={11} aria-hidden="true" />
+            </button>
+          </p>
+        </div>
+        {tokenConnected && tokenSnapshot ? (
+          <div className="mt-3">
+            <div role="status" className="flex items-center gap-2 text-[13px] font-medium text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 size={16} className="shrink-0" />{t('connections.metaAdsTokenConnected')}
+            </div>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <div className="flex justify-between gap-3 rounded-xl bg-overlay px-3 py-2.5 text-[12px]"><span className="text-cream-faint">{t('connections.metaAdsAccountCount')}</span><span className="text-right text-cream-dim">{tokenSnapshot.accountCount}</span></div>
+              {tokenSnapshot.lastConnectedAt && <div className="flex justify-between gap-3 rounded-xl bg-overlay px-3 py-2.5 text-[12px]"><span className="text-cream-faint">{t('connections.metaAdsTokenLastConnected')}</span><span className="text-right text-cream-dim">{date(tokenSnapshot.lastConnectedAt)}</span></div>}
+            </div>
+            {tokenSnapshot.accounts.length > 1 ? (
+              <label className="mt-2 block text-[11px] text-cream-faint">{t('connections.metaAdsTokenSelectedAccount')}
+                <select value={tokenSnapshot.selectedAccountId ?? ''} disabled={tokenBusy !== null}
+                  onChange={(event) => void runToken('select', event.target.value)}
+                  className="mt-1 h-9 w-full rounded-lg border border-line bg-ink-800 px-3 text-[12px] text-cream outline-none focus:border-accent/50">
+                  {tokenSnapshot.accounts.map(account => (
+                    <option key={account.id} value={account.id}>{account.name} ({account.id}{account.currency ? ' · ' + account.currency : ''})</option>
+                  ))}
+                </select>
+              </label>
+            ) : tokenSnapshot.accounts[0] && (
+              <p className="mt-2 text-[11px] text-cream-faint">
+                {t('connections.metaAdsTokenSelectedAccount')} {tokenSnapshot.accounts[0].name} · {tokenSnapshot.accounts[0].id}
+                {tokenSnapshot.accounts[0].currency ? ' · ' + tokenSnapshot.accounts[0].currency : ''}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" onClick={() => void runToken('refresh')} disabled={tokenBusy !== null}
+                className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50">
+                <RefreshCw size={12} className={tokenBusy === 'refresh' ? 'animate-spin' : ''} />{t('connections.metaAdsTokenRefresh')}
+              </button>
+              <button type="button" onClick={() => void runToken('disconnect')} disabled={tokenBusy !== null}
+                className="focus-ring flex items-center gap-1.5 rounded-full border border-red-500/20 px-3 py-1.5 text-[12px] text-red-600 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400">
+                <Unplug size={12} />{t('connections.disconnect')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-3 space-y-2.5">
+            <input value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} type="password" autoComplete="off" spellCheck={false}
+              data-meta-ads-token-input="" placeholder={t('connections.metaAdsTokenPlaceholder')} aria-label={t('connections.metaAdsTokenPlaceholder')}
+              className="w-full rounded-lg border border-line bg-ink-800 px-3 py-2 text-[13px] text-cream outline-none placeholder:text-cream-faint focus:border-accent/60" />
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" onClick={() => void runToken('connect', tokenInput)} disabled={tokenBusy !== null || !tokenInput.trim()}
+                className="focus-ring flex items-center gap-2 rounded-full bg-accent px-4 py-2 text-[12px] font-medium text-[rgb(var(--bg-app))] shadow-card hover:bg-accent-bright disabled:cursor-wait disabled:opacity-50">
+                {tokenBusy === 'connect' ? <LoaderCircle size={14} className="animate-spin" /> : <Plug size={14} />}
+                {tokenBusy === 'connect' ? t('connections.metaAdsTokenConnecting') : t('connections.metaAdsTokenConnect')}
+              </button>
+            </div>
+            {(tokenError || tokenSnapshot?.lastError) && (
+              <p role="alert" className="break-words text-[12px] leading-5 text-red-600 dark:text-red-400">{tokenError || tokenSnapshot?.lastError}</p>
+            )}
+          </div>
+        )}
+        {tokenConnected && tokenError && <p role="alert" className="mt-2 break-words text-[12px] leading-5 text-amber-700 dark:text-amber-300">{tokenError}</p>}
+      </div>
     </section>
   )
 }
