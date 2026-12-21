@@ -253,12 +253,14 @@ export default function MetaAdsConnectionCard({ reportOverviewStatus, onStartRea
       {snapshot?.lastError && <p className="mt-2 break-words text-[12px] leading-5 text-cream-faint">{snapshot.lastError}</p>}
       {failed && !tokenExpired && !snapshot?.lastError && <p className="mt-2 text-[12px] leading-5 text-cream-faint">{t('connections.connectionVerifyFailed')}</p>}
       {error && <p role="alert" className="mt-3 text-[12px] text-red-600 dark:text-red-400">{t(errorLabels[error])}</p>}
-      {(failed || hasConnection || tokenExpired || (error && !waiting && !connecting)) && <div className="mt-3 flex flex-wrap gap-2">
-        {hasConnection && !tokenExpired && !error && onStartReading && (
+      {(failed || hasConnection || tokenConnected || tokenExpired || (error && !waiting && !connecting)) && <div className="mt-3 flex flex-wrap gap-2">
+        {(hasConnection || tokenConnected) && !tokenExpired && !error && onStartReading && (
           <button type="button" onClick={onStartReading} className="focus-ring rounded-full bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright">{t('connections.metaAdsStartReading')}</button>
         )}
-        <button type="button" onClick={() => void run(snapshot ? 'begin' : 'status')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{t(snapshot?.setup === 'install' ? 'connections.metaAdsInstall' : snapshot?.setup === 'update' ? 'connections.metaAdsUpdate' : hasConnection && snapshot?.source === 'codex' ? 'connections.metaAdsVerify' : hasConnection || tokenExpired ? 'connections.tiktokReauthorize' : 'connections.retry')}</button>
-        {(snapshot?.connected || failed) && <button type="button" onClick={() => void run('disconnect')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-red-500/20 px-3 py-1.5 text-[12px] text-red-600 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"><Unplug size={12} />{t('connections.disconnect')}</button>}
+        {(failed || hasConnection || tokenExpired || (error && !waiting && !connecting)) && <>
+          <button type="button" onClick={() => void run(snapshot ? 'begin' : 'status')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50"><RefreshCw size={12} />{t(snapshot?.setup === 'install' ? 'connections.metaAdsInstall' : snapshot?.setup === 'update' ? 'connections.metaAdsUpdate' : hasConnection && snapshot?.source === 'codex' ? 'connections.metaAdsVerify' : hasConnection || tokenExpired ? 'connections.tiktokReauthorize' : 'connections.retry')}</button>
+          {(snapshot?.connected || failed) && <button type="button" onClick={() => void run('disconnect')} disabled={busy !== null} className="focus-ring flex items-center gap-1.5 rounded-full border border-red-500/20 px-3 py-1.5 text-[12px] text-red-600 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"><Unplug size={12} />{t('connections.disconnect')}</button>}
+        </>}
       </div>}
 
       <div className="mt-5 border-t border-line pt-4" aria-labelledby="meta-ads-token-heading">

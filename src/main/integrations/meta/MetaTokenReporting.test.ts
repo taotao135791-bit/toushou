@@ -115,6 +115,19 @@ describe('Meta token read-only tools', () => {
     expect(idle).toMatchObject({ status: 'ok', accounts: [{ status: 'no_delivery', rows: [], delivery: 'none' }] })
   })
 
+  it('requests spend and impressions for activeOnly even when only other metrics are selected', async () => {
+    const query = parseMetaReportQuery({ accountIds: [ACCOUNT.id], startDate: '2026-12-21', endDate: '2026-12-21', metrics: ['clicks'], activeOnly: true })
+    expect(query).not.toBeNull()
+    let requestedFields = ''
+    const result = await readTokenMetaReport(manager([ACCOUNT], async (_pathname, params) => {
+      requestedFields = params?.fields ?? ''
+      return { data: [{ account_id: '1000000000000001', date_start: '2026-12-21', date_stop: '2026-12-21', clicks: '0', spend: '0', impressions: '0' }] }
+    }), query!, [])
+    expect(requestedFields).toContain('spend')
+    expect(requestedFields).toContain('impressions')
+    expect(result).toMatchObject({ status: 'ok', accounts: [{ status: 'no_delivery', rows: [], delivery: 'none' }] })
+  })
+
   it('returns undefined when the token connection is not connected so callers can fall back', async () => {
     const disconnected = { withReadAccess: async () => undefined } as unknown as MetaAdsTokenConnectionManager
     expect(await readTokenMetaAccounts(disconnected, {}, [])).toBeUndefined()

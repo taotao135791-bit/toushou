@@ -215,7 +215,7 @@ function derivedAction(actions: unknown, kind: 'registrations' | 'purchases'): n
 
 function selectMetrics(query: MetaReportQuery) {
   const selected: TokenMetricField[] = []
-  const unavailable: { requested: string; reason: 'unknown_metric' | 'unsupported_level' }[] = []
+  const unavailable: { requested: string; reason: 'unknown_metric' }[] = []
   if (query.metrics === 'all') {
     selected.push(...TOKEN_METRICS)
   } else {
@@ -297,14 +297,18 @@ async function fetchAccountReport(
   if (account.queryable === false) return { ...result, status: 'error', error: 'account_unavailable' }
   const accountLevel = query.level === 'ad_account'
   const graphFields = new Set<string>(['date_start', 'date_stop', 'account_currency'])
-  if (accountLevel) graphFields.add('account_id'), graphFields.add('account_name')
-  else {
+  if (accountLevel) {
     graphFields.add('account_id')
-    if (query.level === 'campaign') graphFields.add('campaign_id'), graphFields.add('campaign_name')
-    else if (query.level === 'adset') graphFields.add('adset_id'), graphFields.add('adset_name')
-    else if (query.level === 'ad') graphFields.add('ad_id'), graphFields.add('ad_name')
+    graphFields.add('account_name')
+  } else {
+    graphFields.add('account_id')
+    if (query.level === 'campaign') { graphFields.add('campaign_id'); graphFields.add('campaign_name') }
+    else if (query.level === 'adset') { graphFields.add('adset_id'); graphFields.add('adset_name') }
+    else if (query.level === 'ad') { graphFields.add('ad_id'); graphFields.add('ad_name') }
   }
   for (const field of selected) graphFields.add(field.graphField)
+  // Delivery detection and activeOnly need spend/impressions even when the caller only asked for other metrics.
+  if (query.activeOnly) { graphFields.add('spend'); graphFields.add('impressions') }
   const params = {
     fields: [...graphFields].join(','),
     level: accountLevel ? 'account' : query.level,

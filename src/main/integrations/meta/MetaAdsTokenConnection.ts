@@ -11,8 +11,8 @@ import { proxyFetchFor } from '../tiktok/proxyFetch'
  *
  * - Token 只经过 Main，并加密保存在本地凭据文件；渲染进程只拿到账户列表与状态。
  * - 只发 GET 到 graph.facebook.com；没有创建/修改/暂停接口。
- * - 不需要环境变量 / Python / 代理前置设置：Token 在应用内粘贴，网络走 Electron
- *   的系统代理（用户自己配了 HTTP(S)_PROXY 时沿用并回退直连）。
+ * - 不需要环境变量 / Python / 代理前置设置：Token 在应用内粘贴，网络沿用用户
+ *   手动管理的线路（设了 HTTP(S)_PROXY 用环境变量代理，否则用系统代理；失败不自动切换）。
  * - 账户不写死：连接时用 /me/adaccounts 发现 Token 可访问的广告账户。
  */
 
@@ -24,6 +24,7 @@ const MAX_ACCOUNT_PAGES = 10
 const MAX_ACCOUNTS = 500
 const TOKEN_MAX_LENGTH = 4096
 const CREDENTIAL_CLIENT_ID = 'meta-marketing-api-token'
+const ADS_READ_MESSAGE = 'Access Token 缺少 ads_read 权限，请在生成 Token 时勾选 ads_read。'
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
 type CredentialStore = Pick<TikTokCredentialStore, 'load' | 'save' | 'clear' | 'retry' | 'sharedStorageBlockedEpoch'>
@@ -61,7 +62,8 @@ function safeNextPage(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 8192) return null
   try {
     const url = new URL(raw)
-    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'graph.facebook.com' || !url.pathname.startsWith(`/${META_GRAPH_VERSION}/`)) return null
+    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'graph.facebook.com' || url.port !== ''
+      || url.username !== '' || url.password !== '' || !url.pathname.startsWith(`/${META_GRAPH_VERSION}/`)) return null
     url.searchParams.delete('access_token')
     return url.href
   } catch { return null }
@@ -92,7 +94,7 @@ function classifyGraphError(status: number, raw: unknown): MetaTokenError {
       : 'Access Token 无效，请检查是否复制完整。')
   }
   if (code === 10 || code === 200 || code === 294 || /ads_read|permission/i.test(message)) {
-    return new MetaTokenError('permission', 'Access Token 缺少 ads_read 权限，请在生成 Token 时勾选 ads_read。')
+    return new MetaTokenError('permission', ADS_READ_MESSAGE)
   }
   return new MetaTokenError('api', `Meta API 请求失败（HTTP ${status || 500}），请稍后重试。`)
 }
@@ -170,12 +172,14 @@ export class MetaAdsTokenConnectionManager {
     }
     let text = ''
     try { text = await response.text() } catch { /* ignore body errors */ }
-    let payload: Record<string, unknown> = {}
-    try {
-      const parsed: unknown = JSON.parse(text)
-      payload = object(parsed) ?? {}
-    } catch { /* non-JSON response */ }
+    let parsed: unknown
+    let parsedOk = false
+    try { parsed = JSON.parse(text); parsedOk = true } catch { /* non-JSON response */ }
+    const payload = object(parsed) ?? {}
     if (!response.ok || payload.error !== undefined) throw classifyGraphError(response.status, payload.error)
+    if (!parsedOk || !object(parsed)) {
+      throw new MetaTokenError('network', 'Meta API 返回了无法识别的内容，请检查网络或代理后重试。')
+    }
     return payload
   }
 
@@ -229,14 +233,20 @@ export class MetaAdsTokenConnectionManager {
 
   private async verify(token: string, preferredAccountId?: string): Promise<{ accounts: MetaAdsTokenAccount[]; selectedAccountId: string }> {
     await this.request(`${GRAPH_ROOT}/me?fields=id,name`, token)
-    const permissions = await this.request(`${GRAPH_ROOT}/me/permissions`, token)
+    // Business System User tokens (the recommended kind) may not expose /me/permissions;
+    // only reject early when the endpoint answers with a non-empty list lacking ads_read.
     const granted = new Set<string>()
-    for (const row of Array.isArray(permissions.data) ? permissions.data : []) {
-      const item = object(row)
-      if (item && item.status === 'granted' && typeof item.permission === 'string') granted.add(item.permission)
+    try {
+      const permissions = await this.request(`${GRAPH_ROOT}/me/permissions`, token)
+      for (const row of Array.isArray(permissions.data) ? permissions.data : []) {
+        const item = object(row)
+        if (item && item.status === 'granted' && typeof item.permission === 'string') granted.add(item.permission)
+      }
+    } catch (error) {
+      if (error instanceof MetaTokenError && (error.code === 'expired' || error.code === 'invalid' || error.code === 'network')) throw error
     }
-    if (!granted.has('ads_read') && !granted.has('ads_management')) {
-      throw new MetaTokenError('permission', 'Access Token 缺少 ads_read 权限，请在生成 Token 时勾选 ads_read。')
+    if (granted.size > 0 && !granted.has('ads_read') && !granted.has('ads_management')) {
+      throw new MetaTokenError('permission', ADS_READ_MESSAGE)
     }
     const accounts = await this.listAccounts(token)
     if (!accounts.length) {
@@ -253,7 +263,7 @@ export class MetaAdsTokenConnectionManager {
         return { accounts: activeFirst, selectedAccountId: account.id }
       } catch (error) {
         const failure = error instanceof MetaTokenError ? error : new MetaTokenError('api', '读取广告投放数据失败，请稍后重试。')
-        if (failure.code === 'expired' || failure.code === 'invalid' || failure.code === 'network' || failure.code === 'permission') throw failure
+        if (failure.code === 'expired' || failure.code === 'invalid' || failure.code === 'network') throw failure
         lastError = failure
       }
     }
@@ -272,13 +282,30 @@ export class MetaAdsTokenConnectionManager {
     }
   }
 
-  private async storedToken(): Promise<string | null> {
+  private async storedToken(retryOnFailure = false): Promise<string | null> {
     try {
       const credentials = await this.store.load()
       return credentials?.accessToken || null
     } catch (error) {
+      if (retryOnFailure && error instanceof TikTokCredentialStorageError) {
+        // Explicit user action (Verify again): clear the store's latched failure and retry once.
+        try { return (await this.store.retry())?.accessToken || null } catch { /* reported below */ }
+      }
       if (error instanceof TikTokCredentialStorageError) throw new MetaTokenError('storage', '安全凭据存储不可用，请重试。')
       throw error
+    }
+  }
+
+  /** Save after an explicit user connect; retries once past a transiently latched storage failure. */
+  private async saveCredentials(token: string): Promise<void> {
+    const credentials = { clientId: CREDENTIAL_CLIENT_ID, accessToken: token, scope: 'ads_read' }
+    try {
+      await this.store.save(credentials)
+    } catch (error) {
+      if (!(error instanceof TikTokCredentialStorageError)) throw error
+      const epoch = this.store.sharedStorageBlockedEpoch()
+      try { await this.store.retry(epoch) } catch { /* the save below reports the failure */ }
+      await this.store.save(credentials, { retryNewAuthorizationEpoch: epoch })
     }
   }
 
@@ -286,19 +313,20 @@ export class MetaAdsTokenConnectionManager {
     if (this.initialized) return
     if (this.initializing) return this.initializing
     const pending = (async () => {
+      const startGeneration = this.generation
       try {
         const token = await this.storedToken()
+        if (startGeneration !== this.generation) return
         if (!token) { this.snapshot = this.emptySnapshot(); this.initialized = true; return }
-        const verifyGeneration = this.generation
         this.snapshot = { ...this.emptySnapshot('connecting'), accounts: [] }
         try {
           const result = await this.verify(token, this.readSelection())
-          if (verifyGeneration === this.generation) {
+          if (startGeneration === this.generation) {
             this.selectedAccountId = result.selectedAccountId
             this.snapshot = this.connectedSnapshot(result.accounts, result.selectedAccountId)
           }
         } catch (error) {
-          if (verifyGeneration === this.generation) {
+          if (startGeneration === this.generation) {
             const message = error instanceof MetaTokenError ? error.message : 'Token 验证失败，请重新连接。'
             this.snapshot = this.emptySnapshot('failed', message)
             this.selectedAccountId = undefined
@@ -306,8 +334,10 @@ export class MetaAdsTokenConnectionManager {
         }
         this.initialized = true
       } catch (error) {
-        this.snapshot = this.emptySnapshot('failed', error instanceof MetaTokenError ? error.message : '无法读取本地凭据，请重试。')
-        this.initialized = true
+        if (startGeneration === this.generation) {
+          this.snapshot = this.emptySnapshot('failed', error instanceof MetaTokenError ? error.message : '无法读取本地凭据，请重试。')
+          this.initialized = true
+        }
       }
     })()
     this.initializing = pending
@@ -325,12 +355,13 @@ export class MetaAdsTokenConnectionManager {
     if (!token) return { ...this.snapshot, lastError: '请粘贴 Meta Access Token。' }
     if (token.length > TOKEN_MAX_LENGTH) return { ...this.snapshot, lastError: 'Access Token 过长，请确认复制的是完整 Token。' }
     const generation = ++this.generation
+    this.initialized = true
     this.snapshot = { ...this.snapshot, status: 'connecting', connected: false, lastError: undefined }
     try {
       const result = await this.verify(token, this.selectedAccountId ?? this.readSelection())
       if (generation !== this.generation) return this.snapshot
       try {
-        await this.store.save({ clientId: CREDENTIAL_CLIENT_ID, accessToken: token, scope: 'ads_read' })
+        await this.saveCredentials(token)
       } catch (error) {
         const message = error instanceof TikTokCredentialStorageError ? '安全凭据存储不可用，请重试。' : '无法保存凭据，请检查本机存储权限后重试。'
         this.snapshot = this.emptySnapshot('failed', message)
@@ -351,8 +382,9 @@ export class MetaAdsTokenConnectionManager {
 
   async refresh(): Promise<MetaAdsTokenSnapshot> {
     const generation = ++this.generation
+    this.initialized = true
     try {
-      const token = await this.storedToken()
+      const token = await this.storedToken(true)
       if (!token) { this.snapshot = this.emptySnapshot(); this.initialized = true; return this.snapshot }
       this.snapshot = { ...this.emptySnapshot('connecting'), accounts: [] }
       const result = await this.verify(token, this.selectedAccountId ?? this.readSelection())
@@ -375,7 +407,10 @@ export class MetaAdsTokenConnectionManager {
     ++this.generation
     try {
       await this.store.clear()
-    } catch { /* clearing is best-effort; the token is unusable without revalidation */ }
+    } catch {
+      // Never report disconnected while the token still sits on disk; it would reconnect on next launch.
+      return { ...this.snapshot, lastError: '无法移除本地保存的 Token，请重试。' }
+    }
     this.selectedAccountId = undefined
     this.writeSelection(undefined)
     this.snapshot = this.emptySnapshot()
