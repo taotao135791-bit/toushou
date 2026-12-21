@@ -153,11 +153,13 @@ export class MetaAdsTokenConnectionManager {
     } catch { /* selection is a convenience; never block connection on it */ }
   }
 
-  private async request(url: string, token: string): Promise<Record<string, unknown>> {
+  private async request(url: string, token: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
     const init: RequestInit = {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: combined
     }
     let response: Response
     try {
@@ -175,6 +177,39 @@ export class MetaAdsTokenConnectionManager {
     } catch { /* non-JSON response */ }
     if (!response.ok || payload.error !== undefined) throw classifyGraphError(response.status, payload.error)
     return payload
+  }
+
+  private buildUrl(pathname: string, query: Record<string, string | undefined> = {}): string {
+    const url = new URL(`${GRAPH_ROOT}${pathname}`)
+    for (const [key, value] of Object.entries(query)) if (value !== undefined) url.searchParams.set(key, value)
+    return url.href
+  }
+
+  /**
+   * Narrow read-only capability for Main-side Meta query tools. The token stays
+   * inside Main; callers can only issue GETs to graph.facebook.com/v27.0.
+   */
+  async withReadAccess<T>(read: (access: {
+    token: string
+    accounts: MetaAdsTokenAccount[]
+    selectedAccountId?: string
+    graph: (pathname: string, query?: Record<string, string | undefined>, signal?: AbortSignal) => Promise<Record<string, unknown>>
+    graphNext: (next: unknown, signal?: AbortSignal) => Promise<Record<string, unknown> | undefined>
+  }) => Promise<T>): Promise<T | undefined> {
+    await this.initialize()
+    if (!this.snapshot.connected) return undefined
+    let token: string | null
+    try { token = await this.storedToken() } catch { return undefined }
+    if (!token) return undefined
+    const accounts = this.snapshot.accounts
+    const graph = (pathname: string, query: Record<string, string | undefined> = {}, signal?: AbortSignal) =>
+      this.request(this.buildUrl(pathname, query), token!, signal)
+    const graphNext = async (next: unknown, signal?: AbortSignal) => {
+      const url = safeNextPage(next)
+      if (!url) return undefined
+      return this.request(url, token!, signal)
+    }
+    return read({ token, accounts, selectedAccountId: this.snapshot.selectedAccountId, graph, graphNext })
   }
 
   private async listAccounts(token: string): Promise<MetaAdsTokenAccount[]> {
