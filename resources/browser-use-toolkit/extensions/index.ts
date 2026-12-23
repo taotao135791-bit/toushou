@@ -120,6 +120,8 @@ interface ToolDef {
   description: string
   parameters: unknown
   approval?: 'read' | 'write' | 'exec'
+  /** OMP 默认把扩展工具挂成 bash 动态命令；HTTP 桥的调用绑定要求直接工具调用。 */
+  loadMode?: 'essential'
   execute: (params: Record<string, unknown>, signal?: AbortSignal, toolCallId?: string) => Promise<string>
 }
 
@@ -130,6 +132,7 @@ interface ToolHostApi {
     description: string
     parameters: unknown
     approval?: 'read' | 'write' | 'exec'
+    loadMode?: 'essential'
     execute: (
       toolCallId: string,
       params: Record<string, unknown>,
@@ -147,6 +150,7 @@ function tool(def: ToolDef): Parameters<ToolHostApi['registerTool']>[0] {
     description: def.description,
     parameters: def.parameters,
     approval: def.approval,
+    loadMode: def.loadMode ?? 'essential',
     execute: async (toolCallId, params, signal) => ({
       content: [{ type: 'text', text: await def.execute(params ?? {}, signal, toolCallId) }]
     })
