@@ -18,6 +18,8 @@ interface ToolHostApi {
     description: string
     parameters: unknown
     approval?: 'read' | 'write' | 'exec'
+    /** OMP 默认把扩展工具当 discoverable（只能经 eval 间接调用），桥上必须让模型直接调用才能通过调用绑定。 */
+    loadMode?: 'essential'
     execute: (toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: Array<{ type: 'text'; text: string }> }>
   }): void
 }
@@ -61,7 +63,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
     label: '浏览器桥接状态',
     description: '检查投手连上了哪些浏览器（扩展 + 原生消息），以及每个浏览器的标识。连接断开时先让用户打开浏览器或检查扩展，不要自己改用别的浏览器工具。',
     parameters: { type: 'object', properties: {} },
-    approval: 'read',
+    approval: 'read', loadMode: 'essential',
     execute: async (toolCallId, _params, signal) => text(await call(toolCallId, 'status', {}, signal))
   })
 
@@ -70,7 +72,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
     label: '已连接的浏览器',
     description: '列出当前已连接的浏览器（chrome / edge / opera / brave / vivaldi / firefox）。连接了多个浏览器时，后续工具需要用 browser 参数指定目标。',
     parameters: { type: 'object', properties: {} },
-    approval: 'read',
+    approval: 'read', loadMode: 'essential',
     execute: async (toolCallId, _params, signal) => text(await call(toolCallId, 'browsers', {}, signal))
   })
 
@@ -79,7 +81,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
     label: '浏览器标签页',
     description: '列出指定浏览器里当前打开的标签页（id、标题、URL）。需要操作已登录网站时，先列标签页找到目标；不要凭空猜 URL 或标签 id。',
     parameters: { type: 'object', properties: { browser: browserSchema } },
-    approval: 'read',
+    approval: 'read', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'tabs', withBrowser(params), signal))
   })
 
@@ -95,7 +97,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
       },
       required: ['url']
     },
-    approval: 'write',
+    approval: 'write', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'new_tab', withBrowser(params, { url: params.url }), signal))
   })
 
@@ -107,7 +109,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
       '返回内容含标题、URL 和「编号 角色 名称」列表；点击时用编号或可见文本。' +
       '每次点击/输入/滚动之后重新读取，不要复用旧的编号。需要视觉确认时再用截图。',
     parameters: { type: 'object', properties: { tabId: tabIdSchema, browser: browserSchema }, required: ['tabId'] },
-    approval: 'read',
+    approval: 'read', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'read', withBrowser(params, { tabId: params.tabId }), signal))
   })
 
@@ -129,7 +131,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
       },
       required: ['tabId']
     },
-    approval: 'write',
+    approval: 'write', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'click', withBrowser(params, { tabId: params.tabId, nodeId: params.nodeId, text: params.text }), signal))
   })
 
@@ -151,7 +153,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
       },
       required: ['tabId', 'value']
     },
-    approval: 'write',
+    approval: 'write', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'type', withBrowser(params, { tabId: params.tabId, selector: params.selector, placeholder: params.placeholder, value: params.value }), signal))
   })
 
@@ -168,7 +170,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
       },
       required: ['tabId', 'url']
     },
-    approval: 'write',
+    approval: 'write', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'navigate', withBrowser(params, { tabId: params.tabId, url: params.url }), signal))
   })
 
@@ -177,7 +179,7 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
     label: '网页截图',
     description: '截取指定标签页的可见区域，保存为本地 PNG 并返回文件路径。只在需要视觉确认时使用。截图包含原始画面，每次需要用户确认。',
     parameters: { type: 'object', properties: { tabId: tabIdSchema, browser: browserSchema }, required: ['tabId'] },
-    approval: 'read',
+    approval: 'read', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'screenshot', withBrowser(params, { tabId: params.tabId }), signal))
   })
 }
