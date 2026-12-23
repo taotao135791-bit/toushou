@@ -117,6 +117,8 @@ async function dispatch(method, params) {
     case 'tab.ax': return snapshot(params)
     case 'tab.prepare': return prepare(params)
     case 'tab.commit': return commit(params)
+    case 'tab.key': return keyAction(params)
+    case 'tab.paste': return pasteAction(params)
     case 'tab.info': return tabInfo(params)
     case 'tab.screenshot': return screenshot(params)
     default: throw new Error('Unknown method: ' + method)
@@ -304,7 +306,91 @@ async function commit(params) {
   if (isAdPlatformUrl(params.url) && params.approved !== true) {
     throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
   }
-  return { tabId: params.tabId, ...await runPage(params.tabId, 'commit', params) }
+  const outcome = await runPage(params.tabId, 'commit', params)
+  const click = outcome && outcome.clicked
+  if (params.action === 'click' && click && click.mode === 'mouse') {
+    const x = Number(click.x), y = Number(click.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('无法确定点击位置')
+    await runPage(params.tabId, 'verify', params)
+    await cdp(params.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await cdp(params.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+    await cdp(params.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 })
+  }
+  return { tabId: params.tabId, ...outcome }
+}
+
+const MODIFIER_BITS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, command: 4, shift: 8 }
+const NAMED_KEYS = {
+  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  tab: { key: 'Tab', code: 'Tab', vk: 9 },
+  escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  esc: { key: 'Escape', code: 'Escape', vk: 27 },
+  backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+  delete: { key: 'Delete', code: 'Delete', vk: 46 },
+  arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+  home: { key: 'Home', code: 'Home', vk: 36 },
+  end: { key: 'End', code: 'End', vk: 35 },
+  pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
+  pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
+  space: { key: ' ', code: 'Space', vk: 32, text: ' ' }
+}
+
+function keyDefinition(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (/^[a-zA-Z]$/.test(trimmed)) {
+    const upper = trimmed.toUpperCase()
+    return { key: trimmed.toLowerCase(), code: 'Key' + upper, vk: upper.charCodeAt(0), text: trimmed.toLowerCase() }
+  }
+  if (/^[0-9]$/.test(trimmed)) return { key: trimmed, code: 'Digit' + trimmed, vk: trimmed.charCodeAt(0), text: trimmed }
+  return NAMED_KEYS[trimmed.toLowerCase()] || null
+}
+
+function modifierMask(raw) {
+  if (raw === undefined || raw === null) return 0
+  if (!Array.isArray(raw) || raw.length > 4) throw new Error('不支持的修饰键')
+  let mask = 0
+  for (const item of raw) {
+    if (typeof item !== 'string' || !(item.toLowerCase() in MODIFIER_BITS)) throw new Error('不支持的修饰键')
+    mask |= MODIFIER_BITS[item.toLowerCase()]
+  }
+  return mask
+}
+
+async function sendKey(tabId, def, modifiers) {
+  const hasCommandModifier = (modifiers & (1 | 2 | 4)) !== 0
+  const text = hasCommandModifier ? undefined : def.text
+  const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.vk, nativeVirtualKeyCode: def.vk, modifiers }
+  if (text) await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text, unmodifiedText: text })
+  else await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+}
+
+async function keyAction(params) {
+  if (isAdPlatformUrl(params.url) && params.approved !== true) {
+    throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
+  }
+  const def = keyDefinition(params.key)
+  if (!def) throw new Error('不支持的按键')
+  const modifiers = modifierMask(params.modifiers)
+  const count = params.count === undefined ? 1 : params.count
+  if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('按键次数需要在 1 到 50 之间')
+  await runPage(params.tabId, 'verify', params)
+  for (let i = 0; i < count; i++) await sendKey(params.tabId, def, modifiers)
+  return { tabId: params.tabId, pressed: { key: def.key, modifiers: params.modifiers || [], count } }
+}
+
+async function pasteAction(params) {
+  if (isAdPlatformUrl(params.url) && params.approved !== true) {
+    throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
+  }
+  await runPage(params.tabId, 'verify', params)
+  // Ctrl+V：由主进程先把文本写入系统剪贴板。
+  await sendKey(params.tabId, { key: 'v', code: 'KeyV', vk: 86 }, 2)
+  return { tabId: params.tabId, pasted: true }
 }
 
 // Runs in the extension's isolated world. Keep the document check and DOM
@@ -382,6 +468,22 @@ function pageAccess(command, params) {
       return { error: '待确认的控件已变化，请重新查看页面' }
     }
     if (params.action === 'click') {
+      // Canvas 应用（Google Sheets 等）不响应合成 DOM 点击；返回目标中心坐标，
+      // 由后台用 CDP 发送可信鼠标事件（Input.dispatchMouseEvent）。
+      let rect = element.getBoundingClientRect()
+      const viewportWidth = typeof innerWidth === 'number' ? innerWidth : 0
+      const viewportHeight = typeof innerHeight === 'number' ? innerHeight : 0
+      const offscreen = () => viewportWidth > 0 && viewportHeight > 0 && rect.width > 0 && rect.height > 0 &&
+        (rect.bottom <= 0 || rect.right <= 0 || rect.top >= viewportHeight || rect.left >= viewportWidth)
+      if (typeof element.scrollIntoView === 'function' && (rect.width <= 0 || rect.height <= 0 || offscreen())) {
+        try { element.scrollIntoView({ block: 'center', inline: 'center' }) } catch { /* keep original rect */ }
+        rect = element.getBoundingClientRect()
+      }
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      if (rect.width > 0 && rect.height > 0 && Number.isFinite(x) && Number.isFinite(y)) {
+        return { clicked: { mode: 'mouse', x, y } }
+      }
       element.click()
       return { clicked: { mode: 'dom' } }
     }

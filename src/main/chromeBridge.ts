@@ -604,10 +604,12 @@ const BRIDGE_TOOLS = new Map([
   ['read', 'toushou_bridge_read'],
   ['click', 'toushou_bridge_click'],
   ['type', 'toushou_bridge_type'],
+  ['key', 'toushou_bridge_key'],
+  ['paste', 'toushou_bridge_paste'],
   ['navigate', 'toushou_bridge_navigate'],
   ['screenshot', 'toushou_bridge_screenshot']
 ])
-const WRITE_ACTIONS = new Set(['new_tab', 'click', 'type', 'navigate'])
+const WRITE_ACTIONS = new Set(['new_tab', 'click', 'type', 'key', 'paste', 'navigate'])
 const usedCalls = new WeakSet<AgentToolCall>()
 
 type RecheckAction = () => void
@@ -835,6 +837,47 @@ async function runChromeActionInner(
     return restrictResultSite(result)
   }
 
+  if (action === 'key') {
+    const params = keyParams(body)
+    const adPlatform = isAdPlatformUrl(document.url)
+    if (adPlatform || authority?.confirmWrite) {
+      const label = (params.modifiers.length ? params.modifiers.join('+') + '+' : '') + params.key
+      await confirmBrowserOperation({
+        browser, title: displayLabel(document.title), url: audit.url,
+        action: '按键「' + displayLabel(label) + '」' + (params.count > 1 ? ' × ' + params.count : '')
+      }, adPlatform, check)
+    }
+    check()
+    assertChromeBridgeHost(document.url)
+    audit.detail = { key: params.key, modifiers: params.modifiers, count: params.count }
+    return await transport('tab.key', { ...documentParams, ...params, approved: adPlatform })
+  }
+
+  if (action === 'paste') {
+    const { text } = pasteParams(body)
+    const adPlatform = isAdPlatformUrl(document.url)
+    if (adPlatform || authority?.confirmWrite) {
+      await confirmBrowserOperation({
+        browser, title: displayLabel(document.title), url: audit.url,
+        action: '粘贴 ' + text.length + ' 个字符：' + displayLabel(text.slice(0, 80))
+      }, adPlatform, check)
+    }
+    check()
+    assertChromeBridgeHost(document.url)
+    const { clipboard } = await import('electron')
+    if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('系统剪贴板不可用')
+    let previous: string | undefined
+    try { previous = clipboard.readText() } catch { /* restore is best-effort */ }
+    clipboard.writeText(text)
+    try {
+      audit.detail = { textLength: text.length }
+      return await transport('tab.paste', { ...documentParams, approved: adPlatform })
+    } finally {
+      // Give the page a moment to consume the paste before restoring the user's clipboard.
+      setTimeout(() => { try { if (previous !== undefined) clipboard.writeText(previous) } catch { /* ignore */ } }, 1000).unref?.()
+    }
+  }
+
   const params = action === 'click' ? clickParams(body) : typeParams(body)
   const target = await transport('tab.prepare', { ...documentParams, action, ...params }) as { targetId?: unknown; label?: unknown }
   check()
@@ -884,6 +927,39 @@ function typeParams(body: Record<string, unknown>): Record<string, unknown> {
   const placeholder = typeof body.placeholder === 'string' && body.placeholder ? body.placeholder.slice(0, 120) : undefined
   if (!selector && !placeholder) throw new Error('需要 selector 或 placeholder')
   return { selector, placeholder }
+}
+
+const NAMED_BRIDGE_KEYS = new Set([
+  'enter', 'tab', 'escape', 'esc', 'backspace', 'delete', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright',
+  'home', 'end', 'pageup', 'pagedown', 'space'
+])
+
+function keyParams(body: Record<string, unknown>): { key: string; modifiers: string[]; count: number } {
+  const rawKey = typeof body.key === 'string' ? body.key.trim() : ''
+  const key = /^[a-zA-Z0-9]$/.test(rawKey) || NAMED_BRIDGE_KEYS.has(rawKey.toLowerCase()) ? rawKey : ''
+  if (!key) throw new Error('不支持的按键')
+  const modifiers: string[] = []
+  if (body.modifiers !== undefined) {
+    if (!Array.isArray(body.modifiers) || body.modifiers.length > 4) throw new Error('不支持的修饰键')
+    for (const item of body.modifiers) {
+      if (typeof item !== 'string') throw new Error('不支持的修饰键')
+      const lower = item.toLowerCase()
+      const canonical = lower === 'ctrl' || lower === 'control' ? 'Ctrl' : lower === 'shift' ? 'Shift'
+        : lower === 'alt' ? 'Alt' : lower === 'meta' || lower === 'cmd' || lower === 'command' ? 'Meta' : ''
+      if (!canonical) throw new Error('不支持的修饰键')
+      if (!modifiers.includes(canonical)) modifiers.push(canonical)
+    }
+  }
+  const count = body.count === undefined ? 1 : body.count
+  if (!Number.isInteger(count) || (count as number) < 1 || (count as number) > 50) throw new Error('按键次数需要在 1 到 50 之间')
+  return { key, modifiers, count: count as number }
+}
+
+function pasteParams(body: Record<string, unknown>): { text: string } {
+  const text = typeof body.text === 'string' ? body.text : ''
+  if (!text) throw new Error('需要粘贴文本')
+  if (text.length > 200_000 || Buffer.byteLength(text, 'utf8') > 512 * 1024) throw new Error('粘贴文本过大')
+  return { text }
 }
 
 function requireTab(value: unknown): number {

@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({
   app: { getPath: () => process.env.TOUSSHOU_CHROME_TEST_DIR || process.env.TEMP || process.env.TMP || 'C:\\\\Windows\\\\Temp' },
   BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })) }
+  dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })) },
+  clipboard: { writeText: vi.fn(), readText: vi.fn(() => 'previous-clipboard') }
 }))
 vi.mock('../bundledPackages', () => ({
   bundledResourcePath: (dir: string) => `${process.env.TOUSSHOU_CHROME_TEST_DIR}/resources/${dir}`
@@ -33,7 +34,7 @@ vi.mock('../omp', () => ({
 }))
 
 import { noteAgentToolCall } from '../agentToolCalls'
-import { dialog } from 'electron'
+import { clipboard, dialog } from 'electron'
 import { AD_PLATFORM_HOSTS, chromeBridgeBrowsers, chromeBridgeEnv, chromeBridgePipeName, initChromeBridge, isAdPlatformUrl, runChromeAction, setChromeBridgeEnabled, setChromeBridgeHostPolicy, setChromeBridgeTransportForTest } from '../chromeBridge'
 
 const PIPE = `\\\\.\\pipe\\toushou-chrome-bridge-test-${process.pid}`
@@ -63,7 +64,8 @@ function frameReader(socket: net.Socket, onMessage: (message: Record<string, unk
 const toolNames: Record<string, string> = {
   status: 'toushou_bridge_status', browsers: 'toushou_bridge_browsers', tabs: 'toushou_bridge_tabs',
   new_tab: 'toushou_bridge_open', read: 'toushou_bridge_read', click: 'toushou_bridge_click',
-  type: 'toushou_bridge_type', navigate: 'toushou_bridge_navigate', screenshot: 'toushou_bridge_screenshot'
+  type: 'toushou_bridge_type', key: 'toushou_bridge_key', paste: 'toushou_bridge_paste',
+  navigate: 'toushou_bridge_navigate', screenshot: 'toushou_bridge_screenshot'
 }
 let callCount = 0
 async function callBridge(
@@ -149,6 +151,8 @@ describe('chrome bridge', () => {
         case 'tab.info': reply(EXAMPLE_DOCUMENT); break
         case 'tab.prepare': reply(SYNTHETIC_TARGET); break
         case 'tab.commit': reply({ clicked: true }); break
+        case 'tab.key': reply({ pressed: true }); break
+        case 'tab.paste': reply({ pasted: true }); break
         default: writeFrame(host, { id: message.id, error: 'Unknown method: ' + String(message.method) })
       }
     })
@@ -217,6 +221,60 @@ describe('chrome bridge', () => {
     expect(result).toMatchObject({ ok: true, result: { tabId: 7, url: 'https://example.com/other' } })
     expect(methods).toContain('tab.navigateDocument')
     expect(methods).not.toContain('tab.navigate')
+  })
+
+  it('sends trusted keyboard keys and paste through the bridge with clipboard restore', async () => {
+    vi.mocked(clipboard.writeText).mockClear()
+    vi.mocked(clipboard.readText).mockReturnValue('user-clipboard')
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    setChromeBridgeTransportForTest(async (method, params) => {
+      calls.push({ method, params })
+      if (method === 'tab.info') return EXAMPLE_DOCUMENT
+      if (method === 'tab.key') return { pressed: true }
+      if (method === 'tab.paste') return { pasted: true }
+      return {}
+    })
+    try {
+      await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Tab', modifiers: ['Shift'], count: 2 })).resolves.toMatchObject({ pressed: true })
+      expect(calls.find(call => call.method === 'tab.key')?.params).toMatchObject({
+        tabId: 7, documentId: EXAMPLE_DOCUMENT.documentId, url: EXAMPLE_DOCUMENT.url,
+        key: 'Tab', modifiers: ['Shift'], count: 2, approved: false
+      })
+      await expect(runChromeAction({ action: 'paste', tabId: 7, text: 'a\tb\nc\td' })).resolves.toMatchObject({ pasted: true })
+      expect(clipboard.writeText).toHaveBeenCalledWith('a\tb\nc\td')
+      expect(calls.find(call => call.method === 'tab.paste')?.params).toMatchObject({
+        tabId: 7, documentId: EXAMPLE_DOCUMENT.documentId, url: EXAMPLE_DOCUMENT.url, approved: false
+      })
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      expect(clipboard.writeText).toHaveBeenLastCalledWith('user-clipboard')
+    } finally { setChromeBridgeTransportForTest(null) }
+  })
+
+  it('validates key/paste input and keeps the three-confirmation ad gate', async () => {
+    await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Script' })).rejects.toThrow('不支持')
+    await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Enter', modifiers: ['Hyper'] })).rejects.toThrow('不支持的修饰键')
+    await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Enter', count: 51 })).rejects.toThrow('1 到 50')
+    await expect(runChromeAction({ action: 'paste', tabId: 7, text: '' })).rejects.toThrow('需要粘贴文本')
+    await expect(runChromeAction({ action: 'paste', tabId: 7, text: 'x'.repeat(200_001) })).rejects.toThrow('过大')
+
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    setChromeBridgeTransportForTest(async (method, params) => {
+      calls.push({ method, params })
+      if (method === 'tab.info') return { ...EXAMPLE_DOCUMENT, url: 'https://ads.google.com/aw/campaigns', title: 'Google Ads' }
+      if (method === 'tab.key') return { pressed: true }
+      return {}
+    })
+    try {
+      vi.mocked(dialog.showMessageBox).mockClear()
+      vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 1 } as never)
+      await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Enter' })).rejects.toThrow('取消')
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+      expect(calls.map(call => call.method)).not.toContain('tab.key')
+      vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0 } as never)
+      await runChromeAction({ action: 'key', tabId: 7, key: 'Enter' })
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(4)
+      expect(calls.find(call => call.method === 'tab.key')?.params).toMatchObject({ approved: true })
+    } finally { setChromeBridgeTransportForTest(null) }
   })
 
   it('refuses unknown tokens and methods', async () => {
@@ -521,6 +579,45 @@ const fixturePageTest = `
   }
 })()
 `
+
+it('drives canvas pages with trusted mouse, key and paste events', async () => {
+  const source = await readFile(path.join(process.cwd(), 'resources', 'chrome-bridge-extension', 'background.js'), 'utf8')
+  const inertEvent = { addListener: () => undefined }
+  const extension = {
+    debugger: { onDetach: inertEvent },
+    tabs: { onRemoved: inertEvent },
+    runtime: { onInstalled: inertEvent, onStartup: inertEvent },
+    alarms: { create: () => undefined, onAlarm: inertEvent }
+  }
+  const context = vm.createContext({ chrome: extension, browser: extension, crypto: webcrypto, URL, setInterval: () => undefined, addEventListener: () => undefined })
+  const result = await vm.runInContext(source + `\n;(async () => {
+    const cdpCalls = []
+    runPage = async (tabId, command) => command === 'commit' ? { clicked: { mode: 'mouse', x: 120, y: 80 } } : { ok: true }
+    cdp = async (tabId, method, params) => { cdpCalls.push({ method, params }); return {} }
+    const doc = { tabId: 7, url: 'https://docs.google.com/spreadsheets/d/synthetic/edit', documentId: 'doc' }
+    const clicked = await commit({ ...doc, action: 'click', targetId: 't', approved: false })
+    await keyAction({ ...doc, key: 'Enter' })
+    await keyAction({ ...doc, key: 'ArrowDown', count: 2 })
+    await pasteAction({ ...doc })
+    let refused = false
+    try { await keyAction({ ...doc, url: 'https://ads.google.com/aw/campaigns', key: 'Enter' }) } catch { refused = true }
+    const keys = cdpCalls.filter(call => call.method === 'Input.dispatchKeyEvent')
+    return {
+      clicked: clicked.clicked,
+      mouse: cdpCalls.filter(call => call.method === 'Input.dispatchMouseEvent').map(call => call.params.type),
+      enter: keys[0].params,
+      arrows: keys.filter(call => call.params.key === 'ArrowDown').map(call => call.params.type),
+      pasteKey: keys.find(call => call.params.modifiers === 2 && call.params.key === 'v').params,
+      refused
+    }
+  })()`, context)
+  expect(result.clicked).toEqual({ mode: 'mouse', x: 120, y: 80 })
+  expect(result.mouse).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
+  expect(result.enter).toMatchObject({ type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r' })
+  expect(result.arrows).toEqual(['rawKeyDown', 'keyUp', 'rawKeyDown', 'keyUp'])
+  expect(result.pasteKey).toMatchObject({ type: 'rawKeyDown', key: 'v', code: 'KeyV', modifiers: 2 })
+  expect(result.refused).toBe(true)
+})
 
 it('drops stale Chromium AX references on debugger detach and restores a fresh map on reattach', async () => {
   const source = await readFile(path.join(process.cwd(), 'resources', 'chrome-bridge-extension', 'background.js'), 'utf8')

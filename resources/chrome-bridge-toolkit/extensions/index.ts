@@ -118,7 +118,8 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
     label: '点击网页元素',
     description:
       '在指定标签页里点击一个元素：优先按读取结果里的元素编号（nodeId），也可以按可见文本匹配按钮/链接。' +
-      '点击后重新读取页面确认结果。提交表单、发送消息、支付、删除等外部副作用较大的动作，先向用户确认。' +
+      '点击会向元素中心发送真实鼠标事件（Input.dispatchMouseEvent），可用于 Google Sheets 这类画布页面；点击后重新读取页面确认结果。' +
+      '提交表单、发送消息、支付、删除等外部副作用较大的动作，先向用户确认。' +
       '广告平台页面（Facebook/Google/TikTok Ads）上的点击属于广告账户操作，桥接层会强制要求用户连续确认三次；' +
       '不要尝试绕过或用其它工具完成同类操作。',
     parameters: {
@@ -155,6 +156,53 @@ export default function chromeBridgeTools(api: ToolHostApi): void {
     },
     approval: 'write', loadMode: 'essential',
     execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'type', withBrowser(params, { tabId: params.tabId, selector: params.selector, placeholder: params.placeholder, value: params.value }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_key',
+    label: '按下键盘按键',
+    description:
+      '向指定标签页当前获得焦点的元素发送真实键盘事件（CDP），适合普通输入框和 Google Sheets 这类画布界面：' +
+      '先 click 让目标获得焦点，再按键。支持 Enter、Tab、Escape、Backspace、Delete、方向键（ArrowUp/ArrowDown/ArrowLeft/ArrowRight）、' +
+      'Home/End/PageUp/PageDown、Space，以及单个字母或数字；组合键用 modifiers（如 Ctrl+V、Ctrl+A、Shift+Tab），count 可重复（如方向键 ×N）。' +
+      '广告平台页面上的按键属于广告账户操作，桥接层会强制要求连续确认三次。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tabId: tabIdSchema,
+        key: { type: 'string', maxLength: 20, description: 'Enter/Tab/Escape/Backspace/Delete/ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Home/End/PageUp/PageDown/Space，或单个字母/数字' },
+        modifiers: { type: 'array', maxItems: 4, items: { type: 'string', enum: ['Ctrl', 'Shift', 'Alt', 'Meta'] }, description: '组合键修饰符' },
+        count: { type: 'integer', minimum: 1, maximum: 50, description: '重复次数，默认 1' },
+        browser: browserSchema
+      },
+      required: ['tabId', 'key']
+    },
+    approval: 'write', loadMode: 'essential',
+    execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'key', withBrowser(params, {
+      tabId: params.tabId, key: params.key, modifiers: params.modifiers, count: params.count
+    }), signal))
+  })
+
+  api.registerTool({
+    name: 'toushou_bridge_paste',
+    label: '粘贴文本',
+    description:
+      '把一段文本写入系统剪贴板，并在指定标签页当前获得焦点处发送真实 Ctrl+V 粘贴（1 秒后恢复原剪贴板内容）。' +
+      '适合普通输入框和 Google Sheets 这类画布表格：先 click 目标单元格或名称框让它获得焦点，再 paste；' +
+      'TSV（制表符分隔多列、换行分隔多行）可一次写入整块单元格。广告平台页面上的粘贴属于广告账户操作，桥接层会强制要求连续确认三次。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tabId: tabIdSchema,
+        text: { type: 'string', maxLength: 200000, description: '要粘贴的文本（可包含制表符和换行）' },
+        browser: browserSchema
+      },
+      required: ['tabId', 'text']
+    },
+    approval: 'write', loadMode: 'essential',
+    execute: async (toolCallId, params, signal) => text(await call(toolCallId, 'paste', withBrowser(params, {
+      tabId: params.tabId, text: params.text
+    }), signal))
   })
 
   api.registerTool({

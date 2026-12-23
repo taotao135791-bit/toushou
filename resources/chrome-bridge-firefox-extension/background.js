@@ -80,6 +80,9 @@ async function dispatch(method, params) {
     case 'tab.ax': return snapshot(params)
     case 'tab.prepare': return prepare(params)
     case 'tab.commit': return commit(params)
+    case 'tab.key':
+    case 'tab.paste':
+      throw new Error('Firefox 暂不支持真实键盘/粘贴操作，请改用 Chrome、Edge、Opera 或 Brave 浏览器')
     case 'tab.info': return tabInfo(params)
     case 'tab.screenshot': return screenshot(params)
     default: throw new Error('Unknown method: ' + method)
