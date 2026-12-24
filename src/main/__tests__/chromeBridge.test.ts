@@ -250,6 +250,24 @@ describe('chrome bridge', () => {
     } finally { setChromeBridgeTransportForTest(null) }
   })
 
+  it('keeps DOM clicks as the background-safe default and forwards trusted only for canvas pages', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    setChromeBridgeTransportForTest(async (method, params) => {
+      calls.push({ method, params })
+      if (method === 'tab.info') return EXAMPLE_DOCUMENT
+      if (method === 'tab.prepare') return SYNTHETIC_TARGET
+      return { clicked: true }
+    })
+    try {
+      await runChromeAction({ action: 'click', tabId: 7, text: 'Submit' })
+      expect(calls.find(call => call.method === 'tab.prepare')?.params.trusted).toBeUndefined()
+      calls.length = 0
+      await runChromeAction({ action: 'click', tabId: 7, text: 'Name box', trusted: true })
+      expect(calls.find(call => call.method === 'tab.prepare')?.params).toMatchObject({ trusted: true })
+      await expect(runChromeAction({ action: 'click', tabId: 7, text: 'Submit', trusted: 'yes' })).rejects.toThrow('布尔值')
+    } finally { setChromeBridgeTransportForTest(null) }
+  })
+
   it('validates key/paste input and keeps the three-confirmation ad gate', async () => {
     await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Script' })).rejects.toThrow('不支持')
     await expect(runChromeAction({ action: 'key', tabId: 7, key: 'Enter', modifiers: ['Hyper'] })).rejects.toThrow('不支持的修饰键')
@@ -585,7 +603,12 @@ it('drives canvas pages with trusted mouse, key and paste events', async () => {
   const inertEvent = { addListener: () => undefined }
   const extension = {
     debugger: { onDetach: inertEvent },
-    tabs: { onRemoved: inertEvent },
+    tabs: {
+      onRemoved: inertEvent,
+      get: async (tabId: number) => ({ id: tabId, active: true, windowId: 1 }),
+      update: async () => ({})
+    },
+    windows: { update: async () => ({}) },
     runtime: { onInstalled: inertEvent, onStartup: inertEvent },
     alarms: { create: () => undefined, onAlarm: inertEvent }
   }
@@ -623,10 +646,15 @@ it('drops stale Chromium AX references on debugger detach and restores a fresh m
   const source = await readFile(path.join(process.cwd(), 'resources', 'chrome-bridge-extension', 'background.js'), 'utf8')
   let onDetach = (_event: { tabId: number }) => undefined
   const event = { addListener: () => undefined }
+  const commands: string[] = []
   const extension = {
     debugger: {
       onDetach: { addListener: (listener: typeof onDetach) => { onDetach = listener } },
-      attach: (_target: unknown, _version: string, callback: () => void) => callback()
+      attach: (_target: unknown, _version: string, callback: () => void) => callback(),
+      sendCommand: (_target: unknown, method: string, _params: unknown, callback: (result: unknown) => void) => {
+        commands.push(method)
+        callback({})
+      }
     },
     tabs: { onRemoved: event },
     runtime: { onInstalled: event, onStartup: event },
@@ -639,4 +667,5 @@ it('drops stale Chromium AX references on debugger detach and restores a fresh m
   expect(vm.runInContext('tabState.has(7)', context)).toBe(false)
   expect(await vm.runInContext("ensureAttached(7).then(state => ({ attached: state.attached, emptyNodes: state.nodes instanceof Map && state.nodes.size === 0 }))", context))
     .toEqual({ attached: true, emptyNodes: true })
+  expect(commands).toContain('Emulation.setFocusEmulationEnabled')
 })

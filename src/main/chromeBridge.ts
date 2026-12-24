@@ -919,7 +919,8 @@ function clickParams(body: Record<string, unknown>): Record<string, unknown> {
   const text = typeof body.text === 'string' && body.text ? body.text.slice(0, 200) : undefined
   const nodeId = Number.isInteger(body.nodeId) ? body.nodeId as number : undefined
   if (text === undefined && nodeId === undefined) throw new Error('需要 text 或 nodeId')
-  return { text, nodeId }
+  if (body.trusted !== undefined && typeof body.trusted !== 'boolean') throw new Error('trusted 需要布尔值')
+  return { text, nodeId, ...(body.trusted === true ? { trusted: true } : {}) }
 }
 
 function typeParams(body: Record<string, unknown>): Record<string, unknown> {

@@ -19,17 +19,17 @@ description: "Use the user's real browsers (Chrome/Edge/Opera/Brave/Vivaldi/Fire
 1. `toushou_bridge_status`：确认桥已连接；断开时请用户打开 Chrome / 检查扩展，不要改用别的浏览器顶替
 2. `toushou_bridge_tabs`：列出标签页，选中目标（有登录态的页面优先复用，不要凭空猜 URL）
 3. `toushou_bridge_read`：读取可访问性树（带元素编号）——这是理解页面的主要方式
-4. 动作：`toushou_bridge_click`（按编号或可见文本，真实鼠标事件点击元素中心）、`toushou_bridge_type`（选择器/占位符 + 值）、`toushou_bridge_key`（真实键盘按键/组合键）、`toushou_bridge_paste`（粘贴文本，支持 TSV 整块写入）、`toushou_bridge_navigate`、`toushou_bridge_open`（后台新开标签）
+4. 动作：`toushou_bridge_click`（按编号或可见文本；普通页面走 DOM 点击，画布页面传 trusted: true 发真实鼠标事件）、`toushou_bridge_type`（选择器/占位符 + 值）、`toushou_bridge_key`（真实键盘按键/组合键）、`toushou_bridge_paste`（粘贴文本，支持 TSV 整块写入）、`toushou_bridge_navigate`、`toushou_bridge_open`（后台新开标签）
 5. 每次动作后重新 `read`，不要复用旧编号；需要视觉确认时用 `toushou_bridge_screenshot`
 
 ## 画布类页面（Google Sheets 等）
 
 普通 DOM 的 `element.click()` 对 Google Sheets 的网格/菜单/下拉无效。改用真实输入：
 
-1. 先用 `toushou_bridge_read` 找到名称框/地址框等可访问的输入控件，`toushou_bridge_click` 让它获得焦点（会发真实鼠标事件）
+1. 先用 `toushou_bridge_read` 找到名称框/地址框等可访问的输入控件，`toushou_bridge_click` 时传 `trusted: true` 让它获得焦点（真实鼠标事件；普通网页按钮不要传，留空可在后台标签页工作）
 2. `toushou_bridge_paste` + `toushou_bridge_key(Enter)` 定位/选择目标单元格或区域（名称框里可以填 `A3386` 或 `A3386:L3390`）
 3. 选中网格后，用 `toushou_bridge_paste` 粘贴 TSV（制表符分列、换行分行）一次写入多格；单个按键用 `toushou_bridge_key`（Tab、Enter、方向键等，`count` 可重复）
-4. 键盘/粘贴作用于当前焦点，操作前确保目标单元格/输入框已通过 click 获得焦点；后台标签页可能不处理输入，必要时先用 navigate/打开使其激活
+4. 全部操作都在后台标签页完成：桥接通过 CDP 焦点仿真让后台页保持可见/聚焦（与 ChatGPT/Codex 浏览器桥一致），不会切换标签页或抢窗口焦点；`toushou_bridge_key`、`toushou_bridge_paste`、`trusted` 点击都直接对目标标签生效
 
 ## 广告账户红线（强制）
 

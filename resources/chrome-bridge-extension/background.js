@@ -205,6 +205,10 @@ async function ensureAttached(tabId) {
     })
   })
   state.attached = true
+  // 与 ChatGPT/Codex 浏览器桥相同的做法：后台标签页默认是 hidden/不可输入，
+  // 开启焦点仿真后页面保持可见、聚焦（不切换标签页、不抢窗口焦点），
+  // CDP 的真实鼠标、键盘与剪贴板粘贴事件才能送达。
+  await cdp(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
   return state
 }
 
@@ -456,7 +460,7 @@ function pageAccess(command, params) {
     }
     const targetId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
     if (state.targets.size >= 32) state.targets.delete(state.targets.keys().next().value)
-    state.targets.set(targetId, { element, action: params.action, fingerprint: fingerprint(element), expiresAt: Date.now() + 120000 })
+    state.targets.set(targetId, { element, action: params.action, trusted: params.trusted === true, fingerprint: fingerprint(element), expiresAt: Date.now() + 120000 })
     return { targetId, label: label(element) }
   }
   if (command === 'commit') {
@@ -468,21 +472,23 @@ function pageAccess(command, params) {
       return { error: '待确认的控件已变化，请重新查看页面' }
     }
     if (params.action === 'click') {
-      // Canvas 应用（Google Sheets 等）不响应合成 DOM 点击；返回目标中心坐标，
-      // 由后台用 CDP 发送可信鼠标事件（Input.dispatchMouseEvent）。
-      let rect = element.getBoundingClientRect()
-      const viewportWidth = typeof innerWidth === 'number' ? innerWidth : 0
-      const viewportHeight = typeof innerHeight === 'number' ? innerHeight : 0
-      const offscreen = () => viewportWidth > 0 && viewportHeight > 0 && rect.width > 0 && rect.height > 0 &&
-        (rect.bottom <= 0 || rect.right <= 0 || rect.top >= viewportHeight || rect.left >= viewportWidth)
-      if (typeof element.scrollIntoView === 'function' && (rect.width <= 0 || rect.height <= 0 || offscreen())) {
-        try { element.scrollIntoView({ block: 'center', inline: 'center' }) } catch { /* keep original rect */ }
-        rect = element.getBoundingClientRect()
-      }
-      const x = rect.left + rect.width / 2
-      const y = rect.top + rect.height / 2
-      if (rect.width > 0 && rect.height > 0 && Number.isFinite(x) && Number.isFinite(y)) {
-        return { clicked: { mode: 'mouse', x, y } }
+      // 默认走合成 DOM 点击，后台标签页也能工作；只有画布/表格页面显式传
+      // trusted=true 时才返回中心坐标，由后台切到前台后发真实鼠标事件。
+      if (target.trusted === true) {
+        let rect = element.getBoundingClientRect()
+        const viewportWidth = typeof innerWidth === 'number' ? innerWidth : 0
+        const viewportHeight = typeof innerHeight === 'number' ? innerHeight : 0
+        const offscreen = () => viewportWidth > 0 && viewportHeight > 0 && rect.width > 0 && rect.height > 0 &&
+          (rect.bottom <= 0 || rect.right <= 0 || rect.top >= viewportHeight || rect.left >= viewportWidth)
+        if (typeof element.scrollIntoView === 'function' && (rect.width <= 0 || rect.height <= 0 || offscreen())) {
+          try { element.scrollIntoView({ block: 'center', inline: 'center' }) } catch { /* keep original rect */ }
+          rect = element.getBoundingClientRect()
+        }
+        const x = rect.left + rect.width / 2
+        const y = rect.top + rect.height / 2
+        if (rect.width > 0 && rect.height > 0 && Number.isFinite(x) && Number.isFinite(y)) {
+          return { clicked: { mode: 'mouse', x, y } }
+        }
       }
       element.click()
       return { clicked: { mode: 'dom' } }
