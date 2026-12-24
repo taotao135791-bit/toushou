@@ -4,7 +4,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, shell } from 'electron'
+import { app, BrowserWindow, dialog, shell, type Clipboard } from 'electron'
 import { waitAgentToolCall, type AgentToolCall } from './agentToolCalls'
 import { bundledResourcePath } from './bundledPackages'
 import { currentRunEpoch, isActiveRun, peekState } from './computerUse/live'
@@ -727,6 +727,50 @@ function displayLabel(raw: string): string {
   return raw.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 160)
 }
 
+type ClipboardSnapshot = { rich?: Record<string, unknown>; text?: string }
+let clipboardPasteQueue: Promise<unknown> = Promise.resolve()
+
+function captureClipboard(clipboard: Clipboard): ClipboardSnapshot {
+  try {
+    const formats = typeof clipboard.availableFormats === 'function' ? clipboard.availableFormats() : []
+    const rich: Record<string, unknown> = {}
+    const text = typeof clipboard.readText === 'function' ? clipboard.readText() : ''
+    if (text) rich.text = text
+    if (formats.includes('text/html') && typeof clipboard.readHTML === 'function') {
+      const html = clipboard.readHTML()
+      if (html) rich.html = html
+    }
+    if (formats.includes('text/rtf') && typeof clipboard.readRTF === 'function') {
+      const rtf = clipboard.readRTF()
+      if (rtf) rich.rtf = rtf
+    }
+    if (formats.some(format => format.startsWith('image/')) && typeof clipboard.readImage === 'function') {
+      const image = clipboard.readImage()
+      if (image && !(typeof image.isEmpty === 'function' && image.isEmpty())) rich.image = image
+    }
+    if (Object.keys(rich).length && typeof clipboard.write === 'function') return { rich }
+    return text !== undefined ? { text } : {}
+  } catch { return {} }
+}
+
+function restoreClipboard(clipboard: Clipboard, snapshot: ClipboardSnapshot): void {
+  try {
+    if (snapshot.rich && typeof clipboard.write === 'function') clipboard.write(snapshot.rich as Electron.Data)
+    else if (snapshot.text !== undefined && typeof clipboard.writeText === 'function') clipboard.writeText(snapshot.text)
+  } catch { /* restore is best-effort */ }
+}
+
+/** Serialize paste operations so concurrent calls cannot overwrite each other's clipboard snapshot. */
+async function withClipboardPaste<T>(task: (clipboard: Clipboard) => Promise<T>): Promise<T> {
+  const run = clipboardPasteQueue.then(async () => {
+    const { clipboard } = await import('electron')
+    if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('系统剪贴板不可用')
+    return task(clipboard)
+  })
+  clipboardPasteQueue = run.catch(() => undefined)
+  return run
+}
+
 /** 校验并执行一个浏览器动作；也是工具层能触达的全部能力面。 */
 export async function runChromeAction(body: Record<string, unknown>, authority?: ChromeActionAuthority): Promise<unknown> {
   const audit: ChromeBridgeAuditEntry = {
@@ -864,18 +908,17 @@ async function runChromeActionInner(
     }
     check()
     assertChromeBridgeHost(document.url)
-    const { clipboard } = await import('electron')
-    if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('系统剪贴板不可用')
-    let previous: string | undefined
-    try { previous = clipboard.readText() } catch { /* restore is best-effort */ }
-    clipboard.writeText(text)
-    try {
-      audit.detail = { textLength: text.length }
-      return await transport('tab.paste', { ...documentParams, approved: adPlatform })
-    } finally {
-      // Give the page a moment to consume the paste before restoring the user's clipboard.
-      setTimeout(() => { try { if (previous !== undefined) clipboard.writeText(previous) } catch { /* ignore */ } }, 1000).unref?.()
-    }
+    return await withClipboardPaste(async clipboard => {
+      const snapshot = captureClipboard(clipboard)
+      clipboard.writeText(text)
+      try {
+        audit.detail = { textLength: text.length }
+        return await transport('tab.paste', { ...documentParams, approved: adPlatform })
+      } finally {
+        // Extension resolves after Ctrl+V dispatch; restore immediately to avoid racing user copies.
+        restoreClipboard(clipboard, snapshot)
+      }
+    })
   }
 
   const params = action === 'click' ? clickParams(body) : typeParams(body)

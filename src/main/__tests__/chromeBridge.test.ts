@@ -245,7 +245,6 @@ describe('chrome bridge', () => {
       expect(calls.find(call => call.method === 'tab.paste')?.params).toMatchObject({
         tabId: 7, documentId: EXAMPLE_DOCUMENT.documentId, url: EXAMPLE_DOCUMENT.url, approved: false
       })
-      await new Promise(resolve => setTimeout(resolve, 1100))
       expect(clipboard.writeText).toHaveBeenLastCalledWith('user-clipboard')
     } finally { setChromeBridgeTransportForTest(null) }
   })

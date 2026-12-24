@@ -347,7 +347,8 @@ function keyDefinition(raw) {
   const trimmed = raw.trim()
   if (/^[a-zA-Z]$/.test(trimmed)) {
     const upper = trimmed.toUpperCase()
-    return { key: trimmed.toLowerCase(), code: 'Key' + upper, vk: upper.charCodeAt(0), text: trimmed.toLowerCase() }
+    const lower = trimmed.toLowerCase()
+    return { key: lower, upperKey: upper, code: 'Key' + upper, vk: upper.charCodeAt(0), text: lower, upperText: upper }
   }
   if (/^[0-9]$/.test(trimmed)) return { key: trimmed, code: 'Digit' + trimmed, vk: trimmed.charCodeAt(0), text: trimmed }
   return NAMED_KEYS[trimmed.toLowerCase()] || null
@@ -366,8 +367,12 @@ function modifierMask(raw) {
 
 async function sendKey(tabId, def, modifiers) {
   const hasCommandModifier = (modifiers & (1 | 2 | 4)) !== 0
-  const text = hasCommandModifier ? undefined : def.text
-  const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.vk, nativeVirtualKeyCode: def.vk, modifiers }
+  const shift = (modifiers & 8) !== 0
+  const text = hasCommandModifier ? undefined : (shift && def.upperText ? def.upperText : def.text)
+  const base = {
+    key: shift && def.upperKey ? def.upperKey : def.key,
+    code: def.code, windowsVirtualKeyCode: def.vk, nativeVirtualKeyCode: def.vk, modifiers
+  }
   if (text) await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text, unmodifiedText: text })
   else await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
   await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
@@ -383,7 +388,12 @@ async function keyAction(params) {
   const count = params.count === undefined ? 1 : params.count
   if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('按键次数需要在 1 到 50 之间')
   await runPage(params.tabId, 'verify', params)
-  for (let i = 0; i < count; i++) await sendKey(params.tabId, def, modifiers)
+  for (let i = 0; i < count; i++) {
+    // Re-check document + approval + sensitive focus before every key (navigation mid-loop).
+    if (isAdPlatformUrl(params.url) && params.approved !== true) throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
+    await runPage(params.tabId, 'input-guard', params)
+    await sendKey(params.tabId, def, modifiers)
+  }
   return { tabId: params.tabId, pressed: { key: def.key, modifiers: params.modifiers || [], count } }
 }
 
@@ -392,6 +402,7 @@ async function pasteAction(params) {
     throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
   }
   await runPage(params.tabId, 'verify', params)
+  await runPage(params.tabId, 'input-guard', params)
   // Ctrl+V：由主进程先把文本写入系统剪贴板。
   await sendKey(params.tabId, { key: 'v', code: 'KeyV', vk: 86 }, 2)
   return { tabId: params.tabId, pasted: true }
@@ -437,6 +448,14 @@ function pageAccess(command, params) {
     el.getAttribute('href'), el.getAttribute('formaction'), el.form?.action,
     el.form?.method, el.getAttribute('name')
   ])
+  if (command === 'input-guard') {
+    let active = document.activeElement
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement
+    if (active && isSensitive(active)) {
+      return { error: '当前焦点位于密码/验证码/支付卡等敏感输入框，已拒绝键盘或粘贴操作' }
+    }
+    return { ok: true }
+  }
   if (command === 'prepare') {
     let element
     if (params.action === 'click') {
@@ -484,9 +503,13 @@ function pageAccess(command, params) {
           try { element.scrollIntoView({ block: 'center', inline: 'center' }) } catch { /* keep original rect */ }
           rect = element.getBoundingClientRect()
         }
-        const x = rect.left + rect.width / 2
-        const y = rect.top + rect.height / 2
-        if (rect.width > 0 && rect.height > 0 && Number.isFinite(x) && Number.isFinite(y)) {
+        const rightEdge = viewportWidth > 0 ? Math.min(rect.right, viewportWidth) : rect.right
+        const bottomEdge = viewportHeight > 0 ? Math.min(rect.bottom, viewportHeight) : rect.bottom
+        const leftEdge = Math.max(rect.left, 0)
+        const topEdge = Math.max(rect.top, 0)
+        const x = (leftEdge + rightEdge) / 2
+        const y = (topEdge + bottomEdge) / 2
+        if (rightEdge > leftEdge && bottomEdge > topEdge && Number.isFinite(x) && Number.isFinite(y)) {
           return { clicked: { mode: 'mouse', x, y } }
         }
       }

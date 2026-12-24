@@ -255,6 +255,9 @@ function pageAccess(command, params) {
     return { text: lines.join('\n'), nodes: lines.length }
   }
   if (command === 'prepare') {
+    if (params.action === 'click' && params.trusted === true) {
+      return { error: 'Firefox 暂不支持真实鼠标点击（trusted），请改用 Chrome、Edge、Opera 或 Brave' }
+    }
     let element
     if (params.action === 'click') {
       if (Number.isInteger(params.nodeId)) {
