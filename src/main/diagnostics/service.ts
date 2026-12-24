@@ -320,6 +320,12 @@ export function getDiagnosticsMarkdown(reportId: unknown): string | null {
   return buildDiagnosticsMarkdown(publicReport(state), state.facts)
 }
 
+/** Drop one in-memory report (closing the report view or leaving the page). */
+export function resetDiagnostics(reportId: unknown): boolean {
+  if (typeof reportId !== 'string' || !reportId) return false
+  return states.delete(reportId)
+}
+
 export async function saveDiagnosticsReport(reportId: unknown): Promise<DiagnosticsSaveResult> {
   if (typeof reportId !== 'string' || !states.has(reportId)) return { ok: false, error: '报告已过期，请重新体检。' }
   const markdown = getDiagnosticsMarkdown(reportId)

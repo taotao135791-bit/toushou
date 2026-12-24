@@ -731,6 +731,7 @@ export interface ElectronAPI {
   diagnosticsChat: (reportId: string, message: string) => Promise<DiagnosticsChatResult>
   diagnosticsMarkdown: (reportId: string) => Promise<string>
   diagnosticsSaveReport: (reportId: string) => Promise<DiagnosticsSaveResult>
+  diagnosticsReset: (reportId: string) => Promise<boolean>
   listTasks: () => Promise<ScheduledTask[]>
   listTaskFeishuTargets: () => Promise<TaskFeishuTarget[]>
   retryTaskDelivery: (taskId: string, runId: string) => Promise<boolean>
@@ -1430,6 +1431,8 @@ const api: ElectronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_MARKDOWN, typeof reportId === 'string' ? reportId : '') as Promise<string>,
   diagnosticsSaveReport: (reportId) =>
     ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_SAVE_REPORT, typeof reportId === 'string' ? reportId : '') as Promise<DiagnosticsSaveResult>,
+  diagnosticsReset: (reportId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RESET, typeof reportId === 'string' ? reportId : '') as Promise<boolean>,
   listTasks: () => ipcRenderer.invoke(IPC_CHANNELS.TASKS_LIST) as Promise<ScheduledTask[]>,
   listTaskFeishuTargets: () => ipcRenderer.invoke(IPC_CHANNELS.TASKS_FEISHU_TARGETS) as Promise<TaskFeishuTarget[]>,
   retryTaskDelivery: (taskId, runId) => ipcRenderer.invoke(IPC_CHANNELS.TASKS_RETRY_DELIVERY, taskId, runId) as Promise<boolean>,

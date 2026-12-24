@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle, CheckCircle2, Copy, Download, Info, LoaderCircle, MessageSquare, Play, Send, XCircle
 } from 'lucide-react'
@@ -49,11 +49,34 @@ export default function DiagnosticsSection() {
   const [saving, setSaving] = useState(false)
   const [savedPath, setSavedPath] = useState('')
   const [copied, setCopied] = useState<'idle' | 'ok' | 'failed'>('idle')
+  const reportRef = useRef<DiagnosticsReport | null>(null)
+  useEffect(() => { reportRef.current = report }, [report])
+  // Closing the page (or the app) discards the report; a new visit requires a fresh check.
+  useEffect(() => () => {
+    const id = reportRef.current?.reportId
+    const api = window.electronAPI
+    if (id && typeof api.diagnosticsReset === 'function') void api.diagnosticsReset(id)
+  }, [])
+
+  const clear = () => {
+    const id = report?.reportId
+    const api = window.electronAPI
+    if (id && typeof api.diagnosticsReset === 'function') void api.diagnosticsReset(id)
+    setReport(null)
+    setInput('')
+    setError(null)
+    setChatError(null)
+    setSavedPath('')
+    setCopied('idle')
+  }
 
   const run = async () => {
     if (running) return
     const api = window.electronAPI
     if (typeof api.diagnosticsRun !== 'function') { setError(t('settings.diagRunFailed')); return }
+    const previousId = report?.reportId
+    if (previousId && typeof api.diagnosticsReset === 'function') void api.diagnosticsReset(previousId)
+    setReport(null)
     setRunning(true)
     setError(null)
     setSavedPath('')
@@ -132,7 +155,7 @@ export default function DiagnosticsSection() {
         <button type="button" onClick={() => void run()} disabled={running}
           className="focus-ring flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] shadow-card hover:bg-accent-bright disabled:cursor-wait disabled:opacity-50">
           {running ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
-          {running ? t('settings.diagRunning') : report ? t('settings.diagRun') : t('settings.diagRun')}
+          {running ? t('settings.diagRunning') : report ? t('settings.diagRerun') : t('settings.diagRun')}
         </button>
       </div>
 
@@ -249,6 +272,10 @@ export default function DiagnosticsSection() {
               className="focus-ring flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] hover:bg-accent-bright disabled:opacity-50">
               {saving ? <LoaderCircle size={12} className="animate-spin" /> : <Download size={12} />}
               {saving ? t('settings.diagSaving') : t('settings.diagSave')}
+            </button>
+            <button type="button" onClick={clear} disabled={running}
+              className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50">
+              <XCircle size={12} />{t('settings.diagClear')}
             </button>
             {savedPath && <span className="max-w-full break-all font-mono text-[11px] text-emerald-600 dark:text-emerald-400">{t('settings.diagSaved', { path: savedPath })}</span>}
           </div>

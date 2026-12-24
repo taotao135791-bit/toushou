@@ -137,7 +137,7 @@ import { computerUseBridgeReady, continueComputerUse, endComputerUseTurn, initCo
 import { setPreviewVisible, peekState as peekComputerUseState } from './computerUse/live'
 import { verifyComputerUseStatus } from './computerUse/driver'
 import { logRendererError, readLogTail } from './lib/logger'
-import { chatDiagnostics, getDiagnosticsMarkdown, runDiagnostics, saveDiagnosticsReport } from './diagnostics/service'
+import { chatDiagnostics, getDiagnosticsMarkdown, resetDiagnostics, runDiagnostics, saveDiagnosticsReport } from './diagnostics/service'
 import {
   listTasks,
   saveTask,
@@ -3336,6 +3336,7 @@ export function registerIpc() {
   ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_CHAT, (_event, reportId: unknown, message: unknown) => chatDiagnostics(reportId, message))
   ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_MARKDOWN, (_event, reportId: unknown) => getDiagnosticsMarkdown(reportId) ?? '')
   ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_SAVE_REPORT, (_event, reportId: unknown) => saveDiagnosticsReport(reportId))
+  ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_RESET, (_event, reportId: unknown) => resetDiagnostics(reportId))
 
   // --- Scheduled tasks ---------------------------------------------------
 

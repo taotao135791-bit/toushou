@@ -366,6 +366,7 @@ export const IPC_CHANNELS = {
   DIAGNOSTICS_CHAT: 'diagnostics:chat',
   DIAGNOSTICS_MARKDOWN: 'diagnostics:markdown',
   DIAGNOSTICS_SAVE_REPORT: 'diagnostics:save-report',
+  DIAGNOSTICS_RESET: 'diagnostics:reset',
   /** Main → renderer push of the browser panel's navigation state. */
   BROWSER_STATE: 'browser:state',
   /** Main → renderer push when a runtime extension asks to open a panel. */

@@ -20,7 +20,7 @@ import { getDeviceId, makeReportId } from './ids'
 import { buildChecks, evaluateRules } from './rules'
 import { buildDiagnosticsMarkdown } from './markdown'
 import { parseAnalysisOutput, parseChatOutput } from './model'
-import { chatDiagnostics, getDiagnosticsMarkdown, runDiagnostics } from './service'
+import { chatDiagnostics, getDiagnosticsMarkdown, resetDiagnostics, runDiagnostics } from './service'
 
 function facts(overrides: Partial<DiagnosticsFacts> = {}): DiagnosticsFacts {
   const base: DiagnosticsFacts = {
@@ -187,6 +187,9 @@ describe('diagnostics service', () => {
     expect(report.causes.some(cause => cause.source === 'model' && cause.title === '扩展副本不是最新版')).toBe(true)
     expect(report.questions).toEqual(['你用的是 Chrome 还是 Opera？'])
     expect(getDiagnosticsMarkdown(report.reportId)).toContain('你用的是 Chrome 还是 Opera？')
+    expect(resetDiagnostics(report.reportId)).toBe(true)
+    expect(getDiagnosticsMarkdown(report.reportId)).toBeNull()
+    expect(resetDiagnostics(report.reportId)).toBe(false)
   })
 
   it('falls back to local rules when the model is unavailable and supports follow-up chat', async () => {
