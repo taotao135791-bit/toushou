@@ -154,6 +154,7 @@ export interface ModelAnalysis {
 
 export interface ModelChatReply {
   reply: string
+  verdict?: 'advice' | 'report'
   summary?: string
   causes?: ModelAnalysisCause[]
   questions?: string[]
@@ -210,7 +211,7 @@ export function parseAnalysisOutput(text: string): ModelAnalysis | null {
   return {
     ...(boundedString(parsed.summary, 400) ? { summary: boundedString(parsed.summary, 400)! } : {}),
     causes: parseCauses(parsed.causes),
-    questions: boundedList(parsed.questions, 5, 240)
+    questions: boundedList(parsed.questions, 2, 240)
   }
 }
 
@@ -220,11 +221,13 @@ export function parseChatOutput(text: string): ModelChatReply | null {
   const reply = boundedString(parsed.reply, 2_000)
   if (!reply) return null
   const causes = Array.isArray(parsed.causes) ? parseCauses(parsed.causes) : undefined
+  const verdict = parsed.verdict === 'advice' || parsed.verdict === 'report' ? parsed.verdict : undefined
   return {
     reply,
+    ...(verdict ? { verdict } : {}),
     ...(boundedString(parsed.summary, 400) ? { summary: boundedString(parsed.summary, 400)! } : {}),
     ...(causes && causes.length ? { causes } : {}),
-    ...(Array.isArray(parsed.questions) ? { questions: boundedList(parsed.questions, 5, 240) } : {})
+    ...(Array.isArray(parsed.questions) ? { questions: boundedList(parsed.questions, 1, 240) } : {})
   }
 }
 

@@ -56,6 +56,9 @@ export function buildDiagnosticsMarkdown(report: DiagnosticsReport, facts: Diagn
   lines.push(`- 生成时间：${report.generatedAt}`)
   lines.push(`- 应用版本：投手 ${report.appVersion}（${report.platform}）`)
   lines.push(`- 对话模型分析：${report.model.used ? `已使用 ${report.model.model ?? '对话模型'}` : `不可用（${report.model.reason ?? '未知原因'}），以下为本地规则结果`}`)
+  if (report.verdict) {
+    lines.push(`- 处理结论：${report.verdict === 'report' ? '需要开发团队进一步排查，请保存本报告发给团队' : '已有可先尝试的操作建议'}`)
+  }
   lines.push('')
 
   if (report.summary) {
@@ -71,7 +74,7 @@ export function buildDiagnosticsMarkdown(report: DiagnosticsReport, facts: Diagn
 
   if (report.questions.length) {
     lines.push('## 还想请你确认', '')
-    report.questions.slice(0, 5).forEach(question => lines.push(`- ${scrubDiagnosticsText(question, 240)}`))
+    report.questions.slice(0, 2).forEach(question => lines.push(`- ${scrubDiagnosticsText(question, 240)}`))
     lines.push('')
   }
 

@@ -140,15 +140,16 @@ describe('diagnostics model output parsing', () => {
 
 describe('diagnostics service', () => {
   const successRunner = async (prompt: string): Promise<ModelCallResult> => {
-    if (prompt.includes('用户最新消息')) {
+    if (prompt.includes('用户最新补充')) {
       return {
         ok: true,
         model: 'deepseek/deepseek-v4-pro',
         text: JSON.stringify({
+          verdict: 'advice',
           reply: '根据你的描述，先刷新浏览器桥接扩展再重试。',
           summary: '桥接扩展版本过旧',
           causes: [{ title: '浏览器扩展版本过旧', confidence: 'high', evidence: ['Chrome 0.1.4'], workarounds: ['刷新扩展'] }],
-          questions: ['刷新后是否恢复正常？']
+          questions: []
         })
       }
     }
@@ -185,52 +186,104 @@ describe('diagnostics service', () => {
     expect(report.causes.some(cause => cause.source === 'rule' && cause.id === 'TB-03')).toBe(true)
     expect(report.causes.some(cause => cause.source === 'model' && cause.title === '扩展副本不是最新版')).toBe(true)
     expect(report.questions).toEqual(['你用的是 Chrome 还是 Opera？'])
+    expect(getDiagnosticsMarkdown(report.reportId)).toContain('你用的是 Chrome 还是 Opera？')
   })
 
   it('falls back to local rules when the model is unavailable and supports follow-up chat', async () => {
     const failingRunner = async (): Promise<ModelCallResult> => ({ ok: false, reason: '模型分析超时（25 秒）' })
+    const collect = async () => facts({ logs: { tailBytes: 100, errorLines: ['[x] [ERROR] fetch failed ECONNREFUSED'] } })
     const report = await runDiagnostics({
       deviceId: 'ABCDEFGHJK', random: () => 'AAAA',
-      collect: async () => facts({ logs: { tailBytes: 100, errorLines: ['[x] [ERROR] fetch failed ECONNREFUSED'] } }),
+      collect,
       modelRunner: failingRunner
     })
     expect(report.model).toEqual({ used: false, reason: '超时' })
     expect(report.causes.some(cause => cause.id === 'TB-17')).toBe(true)
     expect(report.causes.some(cause => cause.id === 'TB-11')).toBe(true)
 
-    const chat = await chatDiagnostics(report.reportId, '我点发送的时候提示连接失败，换网络也一样', { modelRunner: failingRunner })
+    const chat = await chatDiagnostics(report.reportId, '我点发送的时候提示连接失败，换网络也一样', { modelRunner: failingRunner, collect })
     expect(chat.ok).toBe(true)
     if (!chat.ok) return
-    expect(chat.reply).toContain('对话模型当前不可用')
+    expect(chat.reply).toContain('本地规则')
+    expect(chat.report.verdict).toBe('advice')
     expect(chat.report.transcript).toHaveLength(2)
     expect(chat.report.transcript[1].source).toBe('fallback')
+    const second = await chatDiagnostics(report.reportId, '还是不行', { modelRunner: failingRunner, collect })
+    expect(second.ok).toBe(true)
+    const third = await chatDiagnostics(report.reportId, '第三次补充', { modelRunner: failingRunner, collect })
+    expect(third).toMatchObject({ ok: false, error: expect.stringContaining('2 次') })
+  })
+
+  it('recommends sending the report when no rule or model can give a fix', async () => {
+    const failingRunner = async (): Promise<ModelCallResult> => ({ ok: false, reason: '模型分析超时（25 秒）' })
+    const collect = async () => facts()
+    const report = await runDiagnostics({
+      deviceId: 'ABCDEFGHJK', random: () => 'CCCC',
+      collect,
+      modelRunner: failingRunner
+    })
+    const chat = await chatDiagnostics(report.reportId, '连接页偶尔失败', { modelRunner: failingRunner, collect })
+    expect(chat.ok).toBe(true)
+    if (!chat.ok) return
+    expect(chat.report.verdict).toBe('report')
+    expect(chat.reply).toContain('保存')
+    expect(chat.report.questions).toEqual([])
+    const markdown = getDiagnosticsMarkdown(report.reportId)
+    expect(markdown).toContain('需要开发团队进一步排查')
+    expect(markdown).toContain('连接页偶尔失败')
+  })
+
+  it('clears follow-up questions when the model decides the issue needs the dev team', async () => {
+    const reportRunner = async (prompt: string): Promise<ModelCallResult> => ({
+      ok: true,
+      model: 'deepseek/deepseek-v4-pro',
+      text: JSON.stringify(prompt.includes('用户最新补充')
+        ? { verdict: 'report', reply: '需要开发团队进一步排查，请保存或复制报告发给团队。', questions: ['不用再问的问题'] }
+        : { summary: '待确认', causes: [], questions: [] })
+    })
+    const collect = async () => facts()
+    const report = await runDiagnostics({
+      deviceId: 'ABCDEFGHJK', random: () => 'DDDD',
+      collect,
+      modelRunner: reportRunner
+    })
+    const chat = await chatDiagnostics(report.reportId, '点刷新后还是失败', { modelRunner: reportRunner, collect })
+    expect(chat.ok).toBe(true)
+    if (!chat.ok) return
+    expect(chat.report.verdict).toBe('report')
+    expect(chat.report.questions).toEqual([])
+    expect(getDiagnosticsMarkdown(report.reportId)).toContain('需要开发团队进一步排查')
   })
 
   it('updates causes and replies during model-assisted follow-up, and scrubs secrets in the report', async () => {
+    const collect = async () => facts({
+      env: { httpProxy: true, httpsProxy: false, allProxy: false, noProxy: false, noProxyLocalhost: false },
+      logs: {
+        tailBytes: 100,
+        errorLines: [
+          '[2026-12-24T08:00:00.000Z] [ERROR] Authorization: Bearer secret-token-value-123456789',
+          '[2026-12-24T08:01:00.000Z] [ERROR] failed at C:\\Users\\Alice\\AppData\\Roaming\\toushou\\logs\\main.log'
+        ]
+      }
+    })
     const report = await runDiagnostics({
       deviceId: 'ABCDEFGHJK', random: () => 'BBBB',
-      collect: async () => facts({
-        env: { httpProxy: true, httpsProxy: false, allProxy: false, noProxy: false, noProxyLocalhost: false },
-        logs: {
-          tailBytes: 100,
-          errorLines: [
-            '[2026-12-24T08:00:00.000Z] [ERROR] Authorization: Bearer secret-token-value-123456789',
-            '[2026-12-24T08:01:00.000Z] [ERROR] failed at C:\\Users\\Alice\\AppData\\Roaming\\toushou\\logs\\main.log'
-          ]
-        }
-      }),
+      collect,
       modelRunner: successRunner
     })
-    const chat = await chatDiagnostics(report.reportId, '刚才把 Token 贴错了 Bearer another-secret-token-987654321', { modelRunner: successRunner })
+    const chat = await chatDiagnostics(report.reportId, '刚才把 Token 贴错了 Bearer another-secret-token-987654321', { modelRunner: successRunner, collect })
     expect(chat.ok).toBe(true)
     if (!chat.ok) return
     expect(chat.reply).toContain('刷新浏览器桥接扩展')
+    expect(chat.report.verdict).toBe('advice')
     expect(chat.report.causes.some(cause => cause.source === 'model' && cause.title === '浏览器扩展版本过旧')).toBe(true)
     const markdown = getDiagnosticsMarkdown(report.reportId)
     expect(markdown).toBeTruthy()
     expect(markdown).toContain(`# 投手故障诊断报告`)
     expect(markdown).toContain(report.reportId)
     expect(markdown).toContain('对话补充')
+    expect(markdown).toContain('刚才把 Token 贴错了')
+    expect(markdown).toContain('根据你的描述，先刷新浏览器桥接扩展再重试')
     expect(markdown).not.toContain('secret-token-value-123456789')
     expect(markdown).not.toContain('another-secret-token-987654321')
     expect(markdown).not.toContain('Alice')

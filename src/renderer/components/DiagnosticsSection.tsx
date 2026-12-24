@@ -122,6 +122,9 @@ export default function DiagnosticsSection() {
     }
   }
 
+  const userTurns = report ? report.transcript.filter((message) => message.role === 'user').length : 0
+  const chatLimitReached = userTurns >= 2
+
   return (
     <div className="space-y-3 py-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -212,16 +215,27 @@ export default function DiagnosticsSection() {
                 ))}
               </div>
             )}
+            {report.verdict === 'report' && (
+              <div role="status" className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-4 text-amber-700 dark:text-amber-300">
+                {t('settings.diagVerdictReport')}
+              </div>
+            )}
+            {report.verdict === 'advice' && (
+              <div role="status" className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-[11px] leading-4 text-emerald-700 dark:text-emerald-400">
+                {t('settings.diagVerdictAdvice')}
+              </div>
+            )}
             <div className="mt-2 flex items-end gap-2">
               <textarea value={input} onChange={(event) => setInput(event.target.value)}
-                rows={2} maxLength={4000} placeholder={t('settings.diagChatPlaceholder')}
-                aria-label={t('settings.diagChatTitle')} className={`${inputCls} resize-y`} />
-              <button type="button" onClick={() => void send()} disabled={chatBusy || !input.trim()}
+                rows={2} maxLength={4000} disabled={chatLimitReached} placeholder={t('settings.diagChatPlaceholder')}
+                aria-label={t('settings.diagChatTitle')} className={`${inputCls} resize-y disabled:opacity-50`} />
+              <button type="button" onClick={() => void send()} disabled={chatBusy || chatLimitReached || !input.trim()}
                 className="focus-ring flex shrink-0 items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream hover:bg-overlay disabled:opacity-50">
                 {chatBusy ? <LoaderCircle size={12} className="animate-spin" /> : <Send size={12} />}
                 {chatBusy ? t('settings.diagChatSending') : t('settings.diagChatSend')}
               </button>
             </div>
+            {chatLimitReached && <p className="mt-1.5 text-[11px] leading-4 text-cream-faint">{t('settings.diagChatLimitReached')}</p>}
             {chatError && <p role="alert" className="mt-1.5 text-[11px] text-red-500">{chatError}</p>}
           </div>
 

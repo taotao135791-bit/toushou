@@ -43,6 +43,8 @@ export interface DiagnosticsReport {
   model: DiagnosticsModelInfo
   summary?: string
   questions: string[]
+  /** Last follow-up conclusion: actionable advice, or recommend sending the report to the dev team. */
+  verdict?: 'advice' | 'report'
   transcript: DiagnosticsMessage[]
 }
 
