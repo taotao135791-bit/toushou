@@ -52,6 +52,20 @@ export type DiagnosticsChatResult =
   | { ok: true; reply: string; report: DiagnosticsReport }
   | { ok: false; error: string }
 
+/** Optional bridge facts gathered by the renderer from existing preload APIs, if that module exists. */
+export interface DiagnosticsBridgeSnapshot {
+  info?: {
+    extensionPath?: string
+    firefoxExtensionPath?: string
+    hostPath?: string
+    registered?: boolean
+    connected?: boolean
+    browsers?: Array<{ browser?: string; version?: string }>
+  }
+  setup?: Array<{ browser?: string; stagedVersion?: string; installed?: boolean; staged?: boolean }>
+  environment?: { platform?: string; label?: string; supported?: boolean; planned?: boolean }
+}
+
 export type DiagnosticsSaveResult =
   | { ok: true; path: string }
   | { ok: false; error: string }

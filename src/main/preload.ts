@@ -1,5 +1,5 @@
 import type { MoveConversationResult, ReplyForkTarget } from '../shared/types'
-import type { DiagnosticsChatResult, DiagnosticsReport, DiagnosticsSaveResult } from '../shared/diagnostics'
+import type { DiagnosticsBridgeSnapshot, DiagnosticsChatResult, DiagnosticsReport, DiagnosticsSaveResult } from '../shared/diagnostics'
 import type { MetaReadingResult, MetaReadingSummary, MetaReadingAccount, MetaReadingRange } from '../shared/metaReading'
 import type { AppsFlyerDatasetRefreshRequest, AppsFlyerDatasetRefreshResult } from '../shared/appsflyerDataset'
 import type { BoardRefreshRequest, BoardRefreshResult } from '../shared/boardRefresh'
@@ -727,7 +727,7 @@ export interface ElectronAPI {
   /** User-initiated diagnostics bundle (versions + log tail) via save dialog. */
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>
   /** Built-in self diagnosis: checks + model analysis + follow-up chat + markdown report. */
-  diagnosticsRun: () => Promise<DiagnosticsReport>
+  diagnosticsRun: (bridge?: DiagnosticsBridgeSnapshot) => Promise<DiagnosticsReport>
   diagnosticsChat: (reportId: string, message: string) => Promise<DiagnosticsChatResult>
   diagnosticsMarkdown: (reportId: string) => Promise<string>
   diagnosticsSaveReport: (reportId: string) => Promise<DiagnosticsSaveResult>
@@ -1424,7 +1424,7 @@ const api: ElectronAPI = {
       path?: string
       error?: string
     }>,
-  diagnosticsRun: () => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN) as Promise<DiagnosticsReport>,
+  diagnosticsRun: (bridge) => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN, bridge ?? null) as Promise<DiagnosticsReport>,
   diagnosticsChat: (reportId, message) =>
     ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_CHAT, reportId, typeof message === 'string' ? message.slice(0, 4000) : '') as Promise<DiagnosticsChatResult>,
   diagnosticsMarkdown: (reportId) =>

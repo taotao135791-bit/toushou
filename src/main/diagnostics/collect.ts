@@ -2,10 +2,7 @@ import { app } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import {
-  chromeBridgeBrowsers, chromeBridgeEnvironment, chromeBridgePolicy, chromeBridgeResourcePaths, chromeBridgeSetupTargets,
-  type ChromeBridgeSetupTarget
-} from '../chromeBridge'
+import type { DiagnosticsBridgeSnapshot } from '../../shared/diagnostics'
 import { listMcpConnections } from '../integrations/mcp/McpConnectionStore'
 import { readLogTail } from '../lib/logger'
 import { detectCli, getCapabilities } from '../omp/OmpCapabilities'
@@ -49,6 +46,7 @@ export interface DiagnosticsFacts {
     planned: boolean
     platformLabel: string
     connected: boolean
+    browsersKnown: boolean
     browsers: Array<{ browser: string; version: string | null }>
     bundledExtensionVersion: string | null
     bundledFirefoxVersion: string | null
@@ -66,7 +64,7 @@ export interface DiagnosticsFacts {
     tracked: number
     userRemoved: string[]
   }
-    logs: {
+  logs: {
     tailBytes: number
     errorLines: string[]
   }
@@ -86,53 +84,108 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | unde
   }
 }
 
-function manifestVersion(dir: string): string | null {
+function manifestVersion(dir: string | null | undefined): string | null {
+  if (typeof dir !== 'string' || !dir) return null
   try {
     const parsed = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as { version?: unknown }
-    return typeof parsed.version === 'string' && parsed.version ? parsed.version : null
+    return typeof parsed.version === 'string' && parsed.version ? parsed.version.slice(0, 40) : null
   } catch { return null }
 }
 
-function chromeBridgeFacts() {
-  const policy = chromeBridgePolicy()
-  const environment = chromeBridgeEnvironment()
-  const paths = chromeBridgeResourcePaths()
-  return { policy, environment, paths, targetsPromise: withTimeout(chromeBridgeSetupTargets(), 2500).then(value => value ?? []) }
+function cleanText(value: unknown, max = 1000): string | undefined {
+  return typeof value === 'string' && value ? value.slice(0, max) : undefined
 }
 
-export async function collectDiagnosticsFacts(deviceId: string): Promise<DiagnosticsFacts> {
+function normalizeBridgeSnapshot(raw: unknown): DiagnosticsBridgeSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  const infoRaw = value.info && typeof value.info === 'object' && !Array.isArray(value.info) ? value.info as Record<string, unknown> : undefined
+  const envRaw = value.environment && typeof value.environment === 'object' && !Array.isArray(value.environment) ? value.environment as Record<string, unknown> : undefined
+  const info = infoRaw ? {
+    ...(cleanText(infoRaw.extensionPath) ? { extensionPath: cleanText(infoRaw.extensionPath) } : {}),
+    ...(cleanText(infoRaw.firefoxExtensionPath) ? { firefoxExtensionPath: cleanText(infoRaw.firefoxExtensionPath) } : {}),
+    ...(cleanText(infoRaw.hostPath) ? { hostPath: cleanText(infoRaw.hostPath) } : {}),
+    ...(typeof infoRaw.registered === 'boolean' ? { registered: infoRaw.registered } : {}),
+    ...(typeof infoRaw.connected === 'boolean' ? { connected: infoRaw.connected } : {}),
+    ...(Array.isArray(infoRaw.browsers) ? {
+      browsers: infoRaw.browsers.slice(0, 20).flatMap(item => {
+        const row = item && typeof item === 'object' ? item as Record<string, unknown> : null
+        const browser = cleanText(row?.browser, 40)
+        if (!browser) return []
+        return [{ browser, ...(cleanText(row?.version, 40) ? { version: cleanText(row?.version, 40) } : {}) }]
+      })
+    } : {})
+  } : undefined
+  const setup = Array.isArray(value.setup) ? value.setup.slice(0, 10).flatMap(item => {
+    const row = item && typeof item === 'object' ? item as Record<string, unknown> : null
+    const browser = cleanText(row?.browser, 40)
+    if (!browser) return []
+    return [{
+      browser,
+      ...(cleanText(row?.stagedVersion, 40) ? { stagedVersion: cleanText(row?.stagedVersion, 40) } : {}),
+      ...(typeof row?.installed === 'boolean' ? { installed: row.installed } : {}),
+      ...(typeof row?.staged === 'boolean' ? { staged: row.staged } : {})
+    }]
+  }) : undefined
+  const environment = envRaw ? {
+    ...(cleanText(envRaw.platform, 20) ? { platform: cleanText(envRaw.platform, 20) } : {}),
+    ...(cleanText(envRaw.label, 40) ? { label: cleanText(envRaw.label, 40) } : {}),
+    ...(typeof envRaw.supported === 'boolean' ? { supported: envRaw.supported } : {}),
+    ...(typeof envRaw.planned === 'boolean' ? { planned: envRaw.planned } : {})
+  } : undefined
+  return { ...(info ? { info } : {}), ...(setup ? { setup } : {}), ...(environment ? { environment } : {}) }
+}
+
+function bridgeFactsFromDisk(snapshot: DiagnosticsBridgeSnapshot | undefined) {
+  const userData = (() => { try { return app.getPath('userData') } catch { return '' } })()
+  const resourcesRoot = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources')
+  const info = snapshot?.info
+  const policy = {
+    enabled: (() => { try { return getStore('chromeBridgeEnabled') === true } catch { return false } })(),
+    allowedHosts: (() => { try { const v = getStore('chromeBridgeAllowedHosts'); return Array.isArray(v) ? v.length : 0 } catch { return 0 } })(),
+    blockedHosts: (() => { try { const v = getStore('chromeBridgeBlockedHosts'); return Array.isArray(v) ? v.length : 0 } catch { return 0 } })()
+  }
+  const environment = {
+    platform: snapshot?.environment?.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'other'),
+    label: snapshot?.environment?.label ?? (process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : process.platform),
+    supported: snapshot?.environment?.supported ?? (process.platform === 'win32'),
+    planned: snapshot?.environment?.planned ?? (process.platform === 'darwin')
+  }
+  const extDir = info?.extensionPath ?? path.join(resourcesRoot, 'chrome-bridge-extension')
+  const ffDir = info?.firefoxExtensionPath ?? path.join(resourcesRoot, 'chrome-bridge-firefox-extension')
+  const hostPath = info?.hostPath ?? path.join(resourcesRoot, 'chrome-bridge-native-host', process.platform === 'win32' ? 'host.exe' : 'host')
+  const stagedChromium = snapshot?.setup?.find(item => item.browser === 'chrome')?.stagedVersion
+    ?? manifestVersion(path.join(userData, 'chrome-bridge', 'extensions', 'chromium'))
+  const stagedFirefox = snapshot?.setup?.find(item => item.browser === 'firefox')?.stagedVersion
+    ?? manifestVersion(path.join(userData, 'chrome-bridge', 'extensions', 'firefox'))
+  const browsersKnown = Boolean(snapshot?.info && Array.isArray(snapshot.info.browsers))
+  const browsers = browsersKnown
+    ? (snapshot!.info!.browsers ?? []).filter(item => typeof item.browser === 'string' && item.browser)
+      .map(item => ({ browser: String(item.browser), version: typeof item.version === 'string' ? item.version : null }))
+    : []
+  return {
+    policy,
+    environment,
+    browsers,
+    browsersKnown,
+    bundledExtensionVersion: manifestVersion(extDir),
+    bundledFirefoxVersion: manifestVersion(ffDir),
+    stagedExtensionVersion: stagedChromium ?? null,
+    stagedFirefoxVersion: stagedFirefox ?? null,
+    hostExists: existsSync(hostPath),
+    hostRegistered: typeof info?.registered === 'boolean'
+      ? info.registered
+      : Boolean(userData) && existsSync(path.join(userData, 'chrome-bridge', 'native-host-manifest.json'))
+  }
+}
+
+export async function collectDiagnosticsFacts(deviceId: string, rawSnapshot?: DiagnosticsBridgeSnapshot): Promise<DiagnosticsFacts> {
   const now = new Date()
   const cli: CliInfo = detectCli()
   let caps: CliCapabilities | undefined
   if (cli.available) caps = await withTimeout(getCapabilities(), 5000)
 
-  let bridgeTargets: ChromeBridgeSetupTarget[] = []
-  let policy = { enabled: false, allowedHosts: [] as string[], blockedHosts: [] as string[] }
-  let environment = { platform: 'other' as 'win32' | 'darwin' | 'other', label: '', supported: false, planned: false, installMode: 'files' as 'registry' | 'files', nativeHostDirs: {} as Record<string, string[]> }
-  let paths = { extensionPath: '', firefoxExtensionPath: '', hostPath: '' }
-  try {
-    const bridge = chromeBridgeFacts()
-    policy = bridge.policy
-    environment = bridge.environment
-    paths = bridge.paths
-    bridgeTargets = await bridge.targetsPromise
-  } catch { /* bridge unavailable: leave defaults */ }
-
-  const chromiumTarget = bridgeTargets.find(target => target.browser === 'chrome')
-  const firefoxTarget = bridgeTargets.find(target => target.browser === 'firefox')
-  const browsers = (() => {
-    try {
-      return chromeBridgeBrowsers().map(info => ({
-        browser: String(info.browser),
-        version: typeof info.version === 'string' ? info.version : null
-      }))
-    } catch { return [] }
-  })()
-  const hostRegistered = (() => {
-    try { return existsSync(path.join(app.getPath('userData'), 'chrome-bridge', 'native-host-manifest.json')) }
-    catch { return false }
-  })()
-  const hostExists = (() => { try { return Boolean(paths.hostPath) && existsSync(paths.hostPath) } catch { return false } })()
+  const bridge = bridgeFactsFromDisk(normalizeBridgeSnapshot(rawSnapshot))
 
   let servers: DiagnosticsFacts['mcp']['servers'] = []
   try {
@@ -200,20 +253,21 @@ export async function collectDiagnosticsFacts(deviceId: string): Promise<Diagnos
       capabilitiesAvailable: Boolean(caps)
     },
     bridge: {
-      enabled: policy.enabled,
-      supported: environment.supported,
-      planned: environment.planned,
-      platformLabel: environment.label,
-      connected: browsers.length > 0,
-      browsers,
-      bundledExtensionVersion: manifestVersion(paths.extensionPath),
-      bundledFirefoxVersion: manifestVersion(paths.firefoxExtensionPath),
-      stagedExtensionVersion: chromiumTarget?.stagedVersion ?? null,
-      stagedFirefoxVersion: firefoxTarget?.stagedVersion ?? null,
-      hostExists,
-      hostRegistered,
-      allowedHosts: policy.allowedHosts.length,
-      blockedHosts: policy.blockedHosts.length
+      enabled: bridge.policy.enabled,
+      supported: bridge.environment.supported,
+      planned: bridge.environment.planned,
+      platformLabel: bridge.environment.label,
+      connected: bridge.browsers.length > 0,
+      browsersKnown: bridge.browsersKnown,
+      browsers: bridge.browsers,
+      bundledExtensionVersion: bridge.bundledExtensionVersion,
+      bundledFirefoxVersion: bridge.bundledFirefoxVersion,
+      stagedExtensionVersion: bridge.stagedExtensionVersion,
+      stagedFirefoxVersion: bridge.stagedFirefoxVersion,
+      hostExists: bridge.hostExists,
+      hostRegistered: bridge.hostRegistered,
+      allowedHosts: bridge.policy.allowedHosts,
+      blockedHosts: bridge.policy.blockedHosts
     },
     mcp: { servers },
     packages: tracked,

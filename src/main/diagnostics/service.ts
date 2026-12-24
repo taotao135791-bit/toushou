@@ -2,7 +2,7 @@ import { dialog } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
-  DiagnosticsCause, DiagnosticsChatResult, DiagnosticsModelInfo, DiagnosticsReport, DiagnosticsSaveResult
+  DiagnosticsBridgeSnapshot, DiagnosticsCause, DiagnosticsChatResult, DiagnosticsModelInfo, DiagnosticsReport, DiagnosticsSaveResult
 } from '../../shared/diagnostics'
 import { collectDiagnosticsFacts, type DiagnosticsFacts } from './collect'
 import { getDeviceId, makeReportId } from './ids'
@@ -16,7 +16,8 @@ import { scrubDiagnosticsText } from './scrub'
 export type DiagnosticsModelRunner = (prompt: string, options?: { timeoutMs?: number }) => Promise<ModelCallResult>
 
 export interface DiagnosticsDeps {
-  collect?: (deviceId: string) => Promise<DiagnosticsFacts>
+  collect?: (deviceId: string, bridge?: DiagnosticsBridgeSnapshot) => Promise<DiagnosticsFacts>
+  bridge?: DiagnosticsBridgeSnapshot
   modelRunner?: DiagnosticsModelRunner
   now?: () => Date
   deviceId?: string
@@ -26,6 +27,7 @@ export interface DiagnosticsDeps {
 interface ReportState {
   report: DiagnosticsReport
   facts: DiagnosticsFacts
+  bridge?: DiagnosticsBridgeSnapshot
   ruleCauses: DiagnosticsCause[]
   modelCauses: DiagnosticsCause[]
   modelUnavailable: DiagnosticsCause | null
@@ -181,7 +183,7 @@ export async function runDiagnostics(deps: DiagnosticsDeps = {}): Promise<Diagno
   const now = deps.now?.() ?? new Date()
   const deviceId = deps.deviceId ?? getDeviceId()
   const reportId = makeReportId(deviceId, now, deps.random)
-  const facts = await (deps.collect ?? collectDiagnosticsFacts)(deviceId)
+  const facts = await (deps.collect ?? collectDiagnosticsFacts)(deviceId, deps.bridge)
   const checks = buildChecks(facts)
   const ruleCauses = evaluateRules(facts)
 
@@ -199,6 +201,7 @@ export async function runDiagnostics(deps: DiagnosticsDeps = {}): Promise<Diagno
       transcript: []
     },
     facts,
+    bridge: deps.bridge,
     ruleCauses,
     modelCauses: [],
     modelUnavailable: null
@@ -248,7 +251,7 @@ export async function chatDiagnostics(
   // Supplementing a report re-collects fresh facts and recent logs automatically.
   try {
     const collector = deps.collect ?? collectDiagnosticsFacts
-    const fresh = await collector(state.report.deviceId)
+    const fresh = await collector(state.report.deviceId, state.bridge)
     state.facts = fresh
     state.report.checks = buildChecks(fresh)
     state.ruleCauses = evaluateRules(fresh)

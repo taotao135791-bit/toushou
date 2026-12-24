@@ -54,14 +54,16 @@ export function buildChecks(facts: DiagnosticsFacts): DiagnosticsCheck[] {
   const bridge = facts.bridge
   checks.push({
     id: 'bridge', label: '浏览器桥接',
-    status: !bridge.supported ? 'info' : !bridge.enabled ? 'warn' : bridge.connected ? 'ok' : 'warn',
+    status: !bridge.supported ? 'info' : !bridge.enabled ? 'warn' : bridge.browsersKnown === false ? 'info' : bridge.connected ? 'ok' : 'warn',
     detail: !bridge.supported
       ? `${bridge.platformLabel} 平台桥接未接入`
       : !bridge.enabled
         ? '桥接开关已关闭'
-        : bridge.connected
-          ? `已连接：${bridge.browsers.map(info => `${info.browser}${info.version ? ' ' + info.version : ''}`).join('、')}`
-          : '已开启但当前没有浏览器连接'
+        : bridge.browsersKnown === false
+          ? '已开启（当前未获取到运行中浏览器连接信息）'
+          : bridge.connected
+            ? `已连接：${bridge.browsers.map(info => `${info.browser}${info.version ? ' ' + info.version : ''}`).join('、')}`
+            : '已开启但当前没有浏览器连接'
   })
   const bridgeVersionIssues: string[] = []
   if (versionsDiffer(bridge.stagedExtensionVersion, bridge.bundledExtensionVersion)) {
@@ -112,7 +114,7 @@ export function evaluateRules(facts: DiagnosticsFacts): DiagnosticsCause[] {
       ['打开 设置 → 浏览器桥接 的开关；关闭状态下所有桥接工具都会被拒绝。']))
   }
 
-  if (bridge.enabled && bridge.supported && !bridge.connected) {
+  if (bridge.enabled && bridge.supported && bridge.browsersKnown !== false && !bridge.connected) {
     results.push(cause('TB-02', '浏览器桥接已开启，但没有浏览器连接', 'medium',
       ['已连接浏览器数量：0', ...(bridge.hostExists ? [] : ['宿主程序文件缺失'])],
       ['确认要使用的浏览器正在运行，并且已加载投手桥接扩展；',

@@ -37,6 +37,7 @@ function facts(overrides: Partial<DiagnosticsFacts> = {}): DiagnosticsFacts {
     },
     bridge: {
       enabled: true, supported: true, planned: false, platformLabel: 'Windows', connected: true,
+      browsersKnown: true,
       browsers: [{ browser: 'chrome', version: '0.1.9' }],
       bundledExtensionVersion: '0.1.9', bundledFirefoxVersion: '0.1.5',
       stagedExtensionVersion: '0.1.9', stagedFirefoxVersion: '0.1.5',
@@ -81,6 +82,7 @@ describe('diagnostics rules', () => {
     const causes = evaluateRules(facts({
       bridge: {
         enabled: true, supported: true, planned: false, platformLabel: 'Windows', connected: true,
+        browsersKnown: true,
         browsers: [{ browser: 'chrome', version: '0.1.4' }, { browser: 'opera', version: '0.1.4' }],
         bundledExtensionVersion: '0.1.9', bundledFirefoxVersion: '0.1.5',
         stagedExtensionVersion: '0.1.6', stagedFirefoxVersion: '0.1.5',
@@ -172,6 +174,7 @@ describe('diagnostics service', () => {
       collect: async () => facts({
         bridge: {
           enabled: true, supported: true, planned: false, platformLabel: 'Windows', connected: true,
+          browsersKnown: true,
           browsers: [{ browser: 'chrome', version: '0.1.4' }],
           bundledExtensionVersion: '0.1.9', bundledFirefoxVersion: '0.1.5',
           stagedExtensionVersion: '0.1.6', stagedFirefoxVersion: '0.1.5',

@@ -2,8 +2,25 @@ import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle, CheckCircle2, Copy, Download, Info, LoaderCircle, MessageSquare, Play, Send, XCircle
 } from 'lucide-react'
-import type { DiagnosticsCause, DiagnosticsCheck, DiagnosticsReport } from '@shared/diagnostics'
+import type { DiagnosticsBridgeSnapshot, DiagnosticsCause, DiagnosticsCheck, DiagnosticsReport } from '@shared/diagnostics'
 import { useT } from '../i18n'
+
+/** Existing bridge preload APIs are only present when the bridge module ships; read them defensively. */
+async function readBridgeSnapshot(): Promise<DiagnosticsBridgeSnapshot | undefined> {
+  const api = window.electronAPI as unknown as Record<string, unknown>
+  const call = async <T,>(name: string): Promise<T | undefined> => {
+    const fn = api[name]
+    if (typeof fn !== 'function') return undefined
+    try { return await (fn as () => Promise<T>)() } catch { return undefined }
+  }
+  const [info, setup, environment] = await Promise.all([
+    call<DiagnosticsBridgeSnapshot['info']>('chromeBridgeInfo'),
+    call<DiagnosticsBridgeSnapshot['setup']>('chromeBridgeSetupTargets'),
+    call<DiagnosticsBridgeSnapshot['environment']>('chromeBridgeEnvironment')
+  ])
+  if (!info && !setup && !environment) return undefined
+  return { ...(info ? { info } : {}), ...(setup ? { setup } : {}), ...(environment ? { environment } : {}) }
+}
 
 const inputCls =
   'w-full rounded-lg border border-line bg-ink-800 px-3 py-2 text-[12px] text-cream outline-none placeholder:text-cream-faint focus:border-accent/60'
@@ -83,7 +100,7 @@ export default function DiagnosticsSection() {
     setChatError(null)
     setCopied('idle')
     try {
-      const result = await api.diagnosticsRun()
+      const result = await api.diagnosticsRun(await readBridgeSnapshot())
       setReport(result)
     } catch {
       setError(t('settings.diagRunFailed'))
