@@ -30,8 +30,7 @@ import {
   CopyPlus,
   BriefcaseBusiness,
   MoreHorizontal,
-  ScrollText,
-  Brain
+  ScrollText
 } from 'lucide-react'
 import { HistorySessionDescriptor, HistorySessionRow, Session, SessionSortOrder } from '@shared/types'
 import { MessageLike, useAppStore } from '../store'
@@ -1332,13 +1331,6 @@ export default function Sidebar() {
         >
           <BookOpen size={16} className="shrink-0" aria-hidden="true" />
           {t('sidebar.skills')}
-        </button>
-        <button
-          onClick={() => navigateFromSidebar('/memory')}
-          className={navRow(location.pathname === '/memory')}
-        >
-          <Brain size={15} className="shrink-0" aria-hidden="true" />
-          {t('sidebar.memory')}
         </button>
         <button
           onClick={() => navigateFromSidebar('/connections')}
