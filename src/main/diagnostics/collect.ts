@@ -136,14 +136,19 @@ function normalizeBridgeSnapshot(raw: unknown): DiagnosticsBridgeSnapshot | unde
   return { ...(info ? { info } : {}), ...(setup ? { setup } : {}), ...(environment ? { environment } : {}) }
 }
 
+function readExtraSetting(key: string): unknown {
+  try { return (getStore as unknown as (name: string) => unknown)(key) } catch { return undefined }
+}
+
 function bridgeFactsFromDisk(snapshot: DiagnosticsBridgeSnapshot | undefined) {
   const userData = (() => { try { return app.getPath('userData') } catch { return '' } })()
   const resourcesRoot = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources')
   const info = snapshot?.info
+  // Bridge preferences are only typed in the bridge feature branch; read them by key.
   const policy = {
-    enabled: (() => { try { return getStore('chromeBridgeEnabled') === true } catch { return false } })(),
-    allowedHosts: (() => { try { const v = getStore('chromeBridgeAllowedHosts'); return Array.isArray(v) ? v.length : 0 } catch { return 0 } })(),
-    blockedHosts: (() => { try { const v = getStore('chromeBridgeBlockedHosts'); return Array.isArray(v) ? v.length : 0 } catch { return 0 } })()
+    enabled: readExtraSetting('chromeBridgeEnabled') === true,
+    allowedHosts: (() => { const v = readExtraSetting('chromeBridgeAllowedHosts'); return Array.isArray(v) ? v.length : 0 })(),
+    blockedHosts: (() => { const v = readExtraSetting('chromeBridgeBlockedHosts'); return Array.isArray(v) ? v.length : 0 })()
   }
   const environment = {
     platform: snapshot?.environment?.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'other'),
