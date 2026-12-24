@@ -15,7 +15,7 @@ function bulletList(items: string[], max = 8): string[] {
 
 function causeBlock(cause: DiagnosticsCause, index: number): string {
   const source = cause.source === 'rule' ? `本地规则${cause.id ? ' ' + cause.id : ''}` : 'AI 分析'
-  const lines = [`### ${index}. [${source}] ${cause.title}（把握：${CONFIDENCE_LABEL[cause.confidence]}）`, '']
+  const lines = [`### ${index}. [${source}] ${scrubDiagnosticsText(cause.title, 200)}（把握：${CONFIDENCE_LABEL[cause.confidence]}）`, '']
   if (cause.evidence.length) {
     lines.push('**依据**', ...bulletList(cause.evidence.map(item => scrubDiagnosticsText(item, 300)), 5), '')
   }
@@ -84,7 +84,7 @@ export function buildDiagnosticsMarkdown(report: DiagnosticsReport, facts: Diagn
   }
   lines.push('')
 
-  lines.push('## 环境与配置摘要', '', ...factsSummary(facts), '')
+  lines.push('## 环境与配置摘要', '', ...factsSummary(facts).map(line => scrubDiagnosticsText(line, 600)), '')
 
   lines.push('## 对话补充', '')
   if (report.transcript.length) {

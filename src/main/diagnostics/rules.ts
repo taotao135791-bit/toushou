@@ -1,4 +1,4 @@
-import type { DiagnosticsCause, DiagnosticsCheck, DiagnosticsConfidence, DiagnosticsSeverity } from '../../shared/diagnostics'
+import type { DiagnosticsCause, DiagnosticsCheck, DiagnosticsConfidence } from '../../shared/diagnostics'
 import type { DiagnosticsFacts } from './collect'
 
 const SUPPORTED_RPC_PROTOCOLS = [1, 2]
@@ -8,10 +8,8 @@ function cause(
   title: string,
   confidence: DiagnosticsConfidence,
   evidence: string[],
-  workarounds: string[],
-  severity: DiagnosticsSeverity = 'warn'
+  workarounds: string[]
 ): DiagnosticsCause {
-  void severity
   return { id, title, confidence, evidence, workarounds, source: 'rule' }
 }
 
@@ -77,14 +75,19 @@ export function buildChecks(facts: DiagnosticsFacts): DiagnosticsCheck[] {
     if (versionsDiffer(info.version, bundled)) bridgeVersionIssues.push(`${info.browser} 里运行的扩展 ${info.version}，随应用版本 ${bundled}`)
   }
   checks.push({
-    id: 'bridge-extension', label: '桥接扩展版本', status: bridgeVersionIssues.length ? 'warn' : 'ok',
-    detail: bridgeVersionIssues.length
-      ? bridgeVersionIssues.join('；')
-      : `随应用扩展 ${bridge.bundledExtensionVersion ?? '未知'}${bridge.stagedExtensionVersion ? ' · 本机副本 ' + bridge.stagedExtensionVersion : ''}`
+    id: 'bridge-extension', label: '桥接扩展版本', status: !bridge.supported ? 'info' : bridgeVersionIssues.length ? 'warn' : 'ok',
+    detail: !bridge.supported
+      ? `${bridge.platformLabel} 平台桥接未接入`
+      : bridgeVersionIssues.length
+        ? bridgeVersionIssues.join('；')
+        : `随应用扩展 ${bridge.bundledExtensionVersion ?? '未知'}${bridge.stagedExtensionVersion ? ' · 本机副本 ' + bridge.stagedExtensionVersion : ''}`
   })
   checks.push({
-    id: 'bridge-host', label: '桥接原生主机', status: bridge.supported && (!bridge.hostExists || !bridge.hostRegistered) ? 'error' : 'ok',
-    detail: !bridge.hostExists ? '宿主程序文件缺失' : bridge.hostRegistered ? '已注册' : '尚未注册到浏览器'
+    id: 'bridge-host', label: '桥接原生主机',
+    status: !bridge.supported ? 'info' : (!bridge.hostExists || !bridge.hostRegistered) ? 'error' : 'ok',
+    detail: !bridge.supported
+      ? `${bridge.platformLabel} 平台桥接未接入`
+      : !bridge.hostExists ? '宿主程序文件缺失' : bridge.hostRegistered ? '已注册' : '尚未注册到浏览器'
   })
   checks.push({
     id: 'packages', label: '内置工具包', status: facts.packages.userRemoved.length ? 'warn' : 'ok',
@@ -131,14 +134,16 @@ export function evaluateRules(facts: DiagnosticsFacts): DiagnosticsCause[] {
         '再到浏览器扩展管理页给「投手 Chrome 桥」点刷新 ↻，让浏览器重新读取新文件。']))
   }
 
-  for (const info of bridge.browsers) {
+  const staleBrowsers = bridge.browsers.flatMap(info => {
     const bundled = info.browser === 'firefox' ? bridge.bundledFirefoxVersion : bridge.bundledExtensionVersion
-    if (versionsDiffer(info.version, bundled)) {
-      results.push(cause('TB-04', `${info.browser} 中运行的桥接扩展版本过旧`, 'high',
-        [`${info.browser} 当前加载 ${info.version}，随应用版本 ${bundled}`],
-        [`在 ${info.browser} 的扩展管理页刷新「投手 Chrome 桥」（点击扩展卡片上的 ↻）；`,
-          '刷新后扩展会自动重连，不需要重装应用。']))
-    }
+    return versionsDiffer(info.version, bundled) ? [{ browser: info.browser, version: info.version, bundled }] : []
+  })
+  if (staleBrowsers.length) {
+    const names = staleBrowsers.map(item => item.browser).join('、')
+    results.push(cause('TB-04', '浏览器中运行的桥接扩展版本过旧', 'high',
+      staleBrowsers.map(item => `${item.browser} 当前加载 ${item.version}，随应用版本 ${item.bundled}`),
+      [`在 ${names} 的扩展管理页刷新「投手 Chrome 桥」（点击扩展卡片上的 ↻）；`,
+        '刷新后扩展会自动重连，不需要重装应用。']))
   }
   if (bridge.browsers.some(info => info.browser === 'unknown')) {
     results.push(cause('TB-16', '有桥接连接无法识别浏览器类型', 'medium',
@@ -156,21 +161,21 @@ export function evaluateRules(facts: DiagnosticsFacts): DiagnosticsCause[] {
   if (!facts.omp.available) {
     results.push(cause('TB-06', '没有找到 OMP / Pi 运行时', 'high',
       ['detectCli 未找到 omp 或 pi 可执行文件'],
-      ['在 设置 → Oh My Pi 里重新安装或修复运行时，然后重启投手。'], 'error'))
+      ['在 设置 → Oh My Pi 里重新安装或修复运行时，然后重启投手。']))
   }
 
   const advertised = facts.omp.protocolVersions
   if (facts.omp.available && advertised.length > 0 && !advertised.some(v => SUPPORTED_RPC_PROTOCOLS.includes(v))) {
     results.push(cause('TB-07', 'OMP 运行时协议版本与本应用不兼容', 'high',
       [`运行时声明 RPC v${advertised.join(', v')}，本应用支持 v${SUPPORTED_RPC_PROTOCOLS.join(', v')}`],
-      ['升级投手到最新版本，或在 设置 → Oh My Pi 里安装与当前应用匹配的运行时版本。'], 'error'))
+      ['升级投手到最新版本，或在 设置 → Oh My Pi 里安装与当前应用匹配的运行时版本。']))
   }
 
   const contextLines = logLines(facts, /maximum context length|context length|context overflow|上下文.{0,6}(超|过长)/)
   if (contextLines.length) {
     results.push(cause('TB-08', '对话上下文超过模型上限', 'high', contextLines,
       ['新开一个对话继续任务，或先让当前对话压缩/总结上下文；',
-        '很长的任务建议拆成几个对话。'], 'error'))
+        '很长的任务建议拆成几个对话。']))
   }
 
   const authLines = logLines(facts, /HTTP 401|unauthorized|session has expired|access token.{0,20}(expired|invalid)|token.{0,12}(过期|无效)|授权.{0,8}(过期|失效)|invalid api key|api key.{0,12}(无效|停用)/)
@@ -220,7 +225,7 @@ export function evaluateRules(facts: DiagnosticsFacts): DiagnosticsCause[] {
   const diskLines = logLines(facts, /ENOSPC|no space left/i)
   if (diskLines.length) {
     results.push(cause('TB-14', '磁盘空间不足', 'high', diskLines,
-      ['清理系统盘/应用数据盘空间后重启投手。'], 'error'))
+      ['清理系统盘/应用数据盘空间后重启投手。']))
   }
 
   const permissionLines = logLines(facts, /EACCES|EPERM|permission denied|access is denied|拒绝访问/i)

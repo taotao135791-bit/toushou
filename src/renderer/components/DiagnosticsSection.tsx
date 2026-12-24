@@ -67,6 +67,7 @@ export default function DiagnosticsSection() {
   const [savedPath, setSavedPath] = useState('')
   const [copied, setCopied] = useState<'idle' | 'ok' | 'failed'>('idle')
   const reportRef = useRef<DiagnosticsReport | null>(null)
+  const operationRef = useRef(0)
   useEffect(() => { reportRef.current = report }, [report])
   // Closing the page (or the app) discards the report; a new visit requires a fresh check.
   useEffect(() => () => {
@@ -76,6 +77,7 @@ export default function DiagnosticsSection() {
   }, [])
 
   const clear = () => {
+    operationRef.current += 1
     const id = report?.reportId
     const api = window.electronAPI
     if (id && typeof api.diagnosticsReset === 'function') void api.diagnosticsReset(id)
@@ -88,9 +90,10 @@ export default function DiagnosticsSection() {
   }
 
   const run = async () => {
-    if (running) return
+    if (running || chatBusy) return
     const api = window.electronAPI
     if (typeof api.diagnosticsRun !== 'function') { setError(t('settings.diagRunFailed')); return }
+    const operation = ++operationRef.current
     const previousId = report?.reportId
     if (previousId && typeof api.diagnosticsReset === 'function') void api.diagnosticsReset(previousId)
     setReport(null)
@@ -101,11 +104,11 @@ export default function DiagnosticsSection() {
     setCopied('idle')
     try {
       const result = await api.diagnosticsRun(await readBridgeSnapshot())
-      setReport(result)
+      if (operation === operationRef.current) setReport(result)
     } catch {
-      setError(t('settings.diagRunFailed'))
+      if (operation === operationRef.current) setError(t('settings.diagRunFailed'))
     } finally {
-      setRunning(false)
+      if (operation === operationRef.current) setRunning(false)
     }
   }
 
@@ -113,10 +116,13 @@ export default function DiagnosticsSection() {
     if (!report || chatBusy || !input.trim()) return
     const api = window.electronAPI
     if (typeof api.diagnosticsChat !== 'function') { setChatError(t('settings.diagChatFailed')); return }
+    const operation = operationRef.current
+    const reportId = report.reportId
     setChatBusy(true)
     setChatError(null)
     try {
-      const result = await api.diagnosticsChat(report.reportId, input)
+      const result = await api.diagnosticsChat(reportId, input)
+      if (operation !== operationRef.current || reportRef.current?.reportId !== reportId) return
       if (result.ok) {
         setReport(result.report)
         setInput('')
@@ -124,7 +130,7 @@ export default function DiagnosticsSection() {
         setChatError(result.error || t('settings.diagChatFailed'))
       }
     } catch {
-      setChatError(t('settings.diagChatFailed'))
+      if (operation === operationRef.current) setChatError(t('settings.diagChatFailed'))
     } finally {
       setChatBusy(false)
     }
@@ -169,7 +175,7 @@ export default function DiagnosticsSection() {
     <div className="space-y-3 py-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-[620px] text-[11px] leading-5 text-cream-faint">{t('settings.diagIntro')}</p>
-        <button type="button" onClick={() => void run()} disabled={running}
+        <button type="button" onClick={() => void run()} disabled={running || chatBusy}
           className="focus-ring flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-[12px] font-medium text-[rgb(var(--bg-app))] shadow-card hover:bg-accent-bright disabled:cursor-wait disabled:opacity-50">
           {running ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
           {running ? t('settings.diagRunning') : report ? t('settings.diagRerun') : t('settings.diagRun')}
@@ -290,7 +296,7 @@ export default function DiagnosticsSection() {
               {saving ? <LoaderCircle size={12} className="animate-spin" /> : <Download size={12} />}
               {saving ? t('settings.diagSaving') : t('settings.diagSave')}
             </button>
-            <button type="button" onClick={clear} disabled={running}
+            <button type="button" onClick={clear} disabled={running || chatBusy}
               className="focus-ring flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] text-cream-dim hover:bg-overlay hover:text-cream disabled:opacity-50">
               <XCircle size={12} />{t('settings.diagClear')}
             </button>

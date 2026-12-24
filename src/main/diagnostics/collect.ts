@@ -150,15 +150,22 @@ function bridgeFactsFromDisk(snapshot: DiagnosticsBridgeSnapshot | undefined) {
     allowedHosts: (() => { const v = readExtraSetting('chromeBridgeAllowedHosts'); return Array.isArray(v) ? v.length : 0 })(),
     blockedHosts: (() => { const v = readExtraSetting('chromeBridgeBlockedHosts'); return Array.isArray(v) ? v.length : 0 })()
   }
-  const environment = {
-    platform: snapshot?.environment?.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'other'),
-    label: snapshot?.environment?.label ?? (process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : process.platform),
-    supported: snapshot?.environment?.supported ?? (process.platform === 'win32'),
-    planned: snapshot?.environment?.planned ?? (process.platform === 'darwin')
-  }
   const extDir = info?.extensionPath ?? path.join(resourcesRoot, 'chrome-bridge-extension')
   const ffDir = info?.firefoxExtensionPath ?? path.join(resourcesRoot, 'chrome-bridge-firefox-extension')
   const hostPath = info?.hostPath ?? path.join(resourcesRoot, 'chrome-bridge-native-host', process.platform === 'win32' ? 'host.exe' : 'host')
+  const bundledExtensionVersion = manifestVersion(extDir)
+  const bundledFirefoxVersion = manifestVersion(ffDir)
+  // Builds without the browser bridge module ship no bridge resources and no
+  // preload snapshot; do not diagnose a feature that is not part of the build.
+  const hasBridgeAssets = Boolean(bundledExtensionVersion || bundledFirefoxVersion || snapshot?.environment || snapshot?.info)
+  const platformSupported = process.platform === 'win32' && hasBridgeAssets
+  const supported = snapshot?.environment?.supported ?? platformSupported
+  const environment = {
+    platform: snapshot?.environment?.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'other'),
+    label: snapshot?.environment?.label ?? (process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : process.platform),
+    supported,
+    planned: snapshot?.environment?.planned ?? (process.platform === 'darwin' && !supported)
+  }
   const stagedChromium = snapshot?.setup?.find(item => item.browser === 'chrome')?.stagedVersion
     ?? manifestVersion(path.join(userData, 'chrome-bridge', 'extensions', 'chromium'))
   const stagedFirefox = snapshot?.setup?.find(item => item.browser === 'firefox')?.stagedVersion
@@ -173,8 +180,8 @@ function bridgeFactsFromDisk(snapshot: DiagnosticsBridgeSnapshot | undefined) {
     environment,
     browsers,
     browsersKnown,
-    bundledExtensionVersion: manifestVersion(extDir),
-    bundledFirefoxVersion: manifestVersion(ffDir),
+    bundledExtensionVersion,
+    bundledFirefoxVersion,
     stagedExtensionVersion: stagedChromium ?? null,
     stagedFirefoxVersion: stagedFirefox ?? null,
     hostExists: existsSync(hostPath),
