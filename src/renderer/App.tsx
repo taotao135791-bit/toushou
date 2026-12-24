@@ -29,6 +29,7 @@ const BrowserPage = lazy(() => import('./pages/BrowserPage'))
 const OfficePage = lazy(() => import('./pages/OfficePage'))
 const SkillsPage = lazy(() => import('./pages/SkillsPage'))
 const ConnectionsPage = lazy(() => import('./pages/ConnectionsPage'))
+const MemoryPage = lazy(() => import('./pages/MemoryPage'))
 const TasksPage = lazy(() => import('./pages/TasksPage'))
 
 interface RendererErrorBoundaryProps {
@@ -558,6 +559,7 @@ function App() {
               <Route path="/skills" element={<SkillsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/connections" element={<ConnectionsPage />} />
+              <Route path="/memory" element={<MemoryPage />} />
               <Route path="/tasks" element={<TasksPage />} />
             </Routes>
           </div>

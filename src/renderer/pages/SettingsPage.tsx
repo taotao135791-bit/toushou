@@ -31,7 +31,7 @@ import { fileManagerRevealKey, I18nKey, useT } from '../i18n'
 import { runLanguageTransition, runThemeTransition } from '../lib/themeTransition'
 import CurrentOmpSettings from '../components/CurrentOmpSettings'
 import LegacyPiSettings from '../components/LegacyPiSettings'
-import MemorySection from '../components/MemorySection'
+import MemorySettingsEntry from '../components/MemorySettingsEntry'
 import DiagnosticsSection from '../components/DiagnosticsSection'
 import OmpInstallProgress from '../components/OmpInstallProgress'
 import SessionRecoverySection from '../components/SessionRecoverySection'
@@ -602,7 +602,9 @@ export default function SettingsPage() {
             <Note>{t(PERMISSION_MODES.find((m) => m.value === permissionMode)?.note ?? 'settings.permissionsNote.ask')}</Note>
           </Section>
 
-          <div id="settings-nav-memory"><MemorySection /></div>
+          <Section navId="settings-nav-memory" title={t('settings.memory.title')}>
+            <MemorySettingsEntry />
+          </Section>
 
           <Section navId="settings-nav-diagnostics" title={t('settings.diagnosticsTitle')}>
             <DiagnosticsSection />
