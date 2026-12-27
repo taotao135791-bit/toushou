@@ -94,6 +94,11 @@ jobs:
           set -euo pipefail
           pnpm build
           node tools/beta-release.cjs prepare
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          global-json-file: build/chrome-bridge-host/global.json
+
       - name: Package beta (never publish from electron-builder)
         shell: bash
         env:

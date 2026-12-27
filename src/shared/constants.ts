@@ -41,6 +41,18 @@ export const IPC_CHANNELS = {
   CHAT_ATTACHMENT_FOLDER: 'chat:attachment-folder',
   /** Copy an authorized attachment path to the native clipboard in Main. */
   CHAT_ATTACHMENT_COPY_PATH: 'chat:attachment-copy-path',
+  /** Chrome bridge (local preview): native messaging host info/install. */
+  CHROME_BRIDGE_INFO: 'chrome-bridge:info',
+  CHROME_BRIDGE_SET_ENABLED: 'chrome-bridge:set-enabled',
+  CHROME_BRIDGE_POLICY_GET: 'chrome-bridge:policy-get',
+  CHROME_BRIDGE_POLICY_SET: 'chrome-bridge:policy-set',
+  CHROME_BRIDGE_OPEN_AUDIT: 'chrome-bridge:open-audit',
+  CHROME_BRIDGE_SETUP_TARGETS: 'chrome-bridge:setup-targets',
+  CHROME_BRIDGE_OPEN_EXTENSION_PAGE: 'chrome-bridge:open-extension-page',
+  CHROME_BRIDGE_REVEAL_EXTENSION: 'chrome-bridge:reveal-extension',
+  CHROME_BRIDGE_PREPARE_EXTENSION: 'chrome-bridge:prepare-extension',
+  CHROME_BRIDGE_PROBE: 'chrome-bridge:probe',
+  CHROME_BRIDGE_ENVIRONMENT: 'chrome-bridge:environment',
   CHAT_MEDIA_PREVIEW: 'chat:media-preview',
   CHAT_MEDIA_CONVERT: 'chat:media-convert',
   CHAT_MEDIA_GRANT_DROPPED_FILE: 'chat:media-grant-dropped-file',

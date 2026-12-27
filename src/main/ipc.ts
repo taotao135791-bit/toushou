@@ -3,6 +3,8 @@ import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
 import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { revokeChromeBridgeTokens } from './chromeBridge'
+import { isChromeBridgeManagedPreference, registerChromeBridgeSettingsIpc } from './chromeBridgeSettingsIpc'
 import { attachmentPathFromReply, isAttachmentReplyKey } from './attachmentMentions'
 import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
 import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
@@ -442,6 +444,7 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
+    revokeChromeBridgeTokens(event.sessionId)
   }
   if (event.type === 'status' && event.status === 'idle') {
     if (event.isTerminal !== false) endComputerUseTurn(event.sessionId)
@@ -1940,6 +1943,7 @@ export function registerIpc() {
       return 'ok'
     } catch { return 'unavailable' }
   })
+  registerChromeBridgeSettingsIpc()
   async function authorizedSelectedChatMedia(
     event: IpcMainInvokeEvent, context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: string, selected?: string
   ) {
@@ -3167,7 +3171,7 @@ export function registerIpc() {
   })
 
   ipcMain.handle(IPC_CHANNELS.STORE_SET, async (_event, key: keyof AppSettings, value: unknown) => {
-    if (typeof key !== 'string') return false
+    if (typeof key !== 'string' || isChromeBridgeManagedPreference(key)) return false
     if (key === 'recentProjects' || key === 'lockedSessionIds' || key === 'memoryStoragePath' || key === 'sessionInstructions') return false
     // The store holds plain settings data only — a renderer must not persist
     // functions, class instances, or oversized blobs through this channel.

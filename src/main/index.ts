@@ -23,6 +23,7 @@ import { initTasksBridge } from './tasksBridge'
 import { initTiktokBridge } from './tiktokBridge'
 import { initBoardsBridge } from './boardsBridge'
 import { initMemoryBridge } from './memoryBridge'
+import { initChromeBridge } from './chromeBridge'
 import { initAdsCopyBridge } from './adsCopyBridge'
 import { ensureKernelSkill } from './kernelSkill'
 import { feishuConnectionManager } from './integrations/feishu/FeishuConnectionManager'
@@ -253,6 +254,11 @@ app.whenReady().then(async () => {
     })
   } catch (error) {
     console.warn('[memory] tool bridge unavailable', error)
+  }
+  try {
+    await initChromeBridge()
+  } catch (error) {
+    console.warn('[chrome-bridge] unavailable', error)
   }
   try {
     await initSessionTopicBridge()
