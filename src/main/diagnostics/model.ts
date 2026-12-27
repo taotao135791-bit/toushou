@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnCommand } from '../command'
@@ -17,11 +17,63 @@ function reasonText(raw: unknown): string {
   return scrubDiagnosticsText(text || '模型调用失败', 200)
 }
 
+const flagHelpCache = new Map<string, Set<string>>()
+
+function probeSupportedFlags(bin: string): Promise<Set<string> | null> {
+  const cached = flagHelpCache.get(bin)
+  if (cached) return Promise.resolve(cached)
+  return new Promise(resolve => {
+    let settled = false
+    let output = ''
+    let child: ReturnType<typeof spawnCommand> | undefined
+    const finish = (value: Set<string> | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (value) flagHelpCache.set(bin, value)
+      try { child?.kill() } catch { /* ignore */ }
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(null), 8_000)
+    try {
+      child = spawnCommand(bin, ['--help'], {
+        stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        env: { ...process.env, PATH: executableSearchDirs().join(path.delimiter) }
+      })
+    } catch {
+      finish(null)
+      return
+    }
+    const capture = (chunk: Buffer) => {
+      output = (output + chunk.toString('utf8')).slice(0, 262_144)
+    }
+    child.stdout?.on('data', capture)
+    child.stderr?.on('data', capture)
+    child.once('error', () => finish(null))
+    child.once('close', code => {
+      if (code !== 0) { finish(null); return }
+      const flags = new Set(Array.from(output.matchAll(/--[a-z0-9][a-z0-9-]*/g), match => match[0].slice(2)))
+      finish(flags.size ? flags : null)
+    })
+  })
+}
+
+/** Only pass flags this specific OMP binary documents; older supported CLIs (e.g. 17.2.7) reject --no-ui / --no-context-files with exit 2. */
+export function buildModelArgs(supportedFlags: ReadonlySet<string> | null, cwd: string): string[] {
+  const args = [
+    '--mode', 'rpc', '--no-tools', '--no-extensions', '--no-skills',
+    '--no-rules', '--no-lsp', '--no-session', '--thinking', 'off', '--cwd', cwd
+  ]
+  if (supportedFlags?.has('no-ui')) args.push('--no-ui')
+  if (supportedFlags?.has('no-context-files')) args.push('--no-context-files')
+  return args
+}
+
 /**
  * One-shot call to the user's configured conversation model through the
  * OMP runtime in headless RPC mode. The process gets NO tools, extensions,
- * skills, project rules or MCP servers, runs in an empty temp directory and
- * receives only the caller-built prompt.
+ * skills or MCP servers, runs in a fresh empty temp directory and receives
+ * only the caller-built prompt.
  */
 export async function callOmpModel(
   prompt: string,
@@ -29,12 +81,15 @@ export async function callOmpModel(
 ): Promise<ModelCallResult> {
   const cli = detectCli()
   if (!cli.available) return { ok: false, reason: '未找到 Oh My Pi 运行时' }
-  const cwd = options.cwd ?? path.join(tmpdir(), 'toushou-diagnostics-cwd')
-  try { mkdirSync(cwd, { recursive: true }) } catch { /* spawn will report */ }
-  const args = [
-    '--mode', 'rpc', '--no-ui', '--no-tools', '--no-extensions', '--no-skills',
-    '--no-context-files', '--no-rules', '--no-lsp', '--no-session', '--thinking', 'off', '--cwd', cwd
-  ]
+  const bin = cli.path ?? cli.command
+  let cwd = options.cwd ?? ''
+  const ownsCwd = !cwd
+  try {
+    if (ownsCwd) cwd = mkdtempSync(path.join(tmpdir(), 'toushou-diag-'))
+    else mkdirSync(cwd, { recursive: true })
+  } catch { /* spawn will report */ }
+  const supportedFlags = await probeSupportedFlags(bin)
+  const args = buildModelArgs(supportedFlags, cwd)
   const env = resolveSubprocessEnv('inherit', {
     PATH: executableSearchDirs().join(path.delimiter),
     HOME: homedir(),
@@ -56,6 +111,7 @@ export async function callOmpModel(
       if (!result.ok) console.log('[diagnostics-model] unavailable:', result.reason)
       try { child?.stdin?.end() } catch { /* ignore */ }
       try { child?.kill() } catch { /* ignore */ }
+      if (ownsCwd && cwd) { try { rmSync(cwd, { recursive: true, force: true }) } catch { /* best effort */ } }
       resolve(result)
     }
     const timer = setTimeout(() => finish({ ok: false, reason: `模型分析超时（${Math.round(timeoutMs / 1000)} 秒）` }), timeoutMs)
@@ -100,7 +156,7 @@ export async function callOmpModel(
     }
 
     try {
-      child = spawnCommand(cli.path ?? cli.command, args, {
+      child = spawnCommand(bin, args, {
         cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
       })
     } catch (error) {
