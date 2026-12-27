@@ -116,6 +116,20 @@ describe('MetaAdsTokenConnectionManager', () => {
     expect(await manager.getSnapshot()).toMatchObject({ status: 'failed', connected: false })
   })
 
+  it('marks a connected token failed in memory when a later Graph read reports expiry, keeping stored credentials', async () => {
+    let expired = false
+    const f = fixture((url, auth) => {
+      if (expired) return json({ error: { code: 190, error_subcode: 463, message: 'Session has expired.' } }, 401)
+      return defaultHandler()(url, auth)
+    }, 'synthetic-token')
+    await f.manager.connect('synthetic-token')
+    expect((await f.manager.getSnapshot()).connected).toBe(true)
+    expired = true
+    await expect(f.manager.withReadAccess(async ({ graph }) => graph('/act_100/insights', {}))).rejects.toMatchObject({ code: 'expired' })
+    expect(await f.manager.getSnapshot()).toMatchObject({ connected: false, status: 'failed' })
+    expect(f.saved()?.accessToken).toBe('synthetic-token')
+  })
+
   it('requires ads_read and refuses tokens without accessible ad accounts', async () => {
     const noPermission = fixture(defaultHandler({ permissions: { data: [{ permission: 'public_profile', status: 'granted' }] } }))
     expect((await noPermission.manager.connect('synthetic-token')).lastError).toContain('ads_read')

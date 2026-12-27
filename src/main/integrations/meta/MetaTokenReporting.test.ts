@@ -51,6 +51,24 @@ describe('Meta token read-only tools', () => {
     expect(unknown).toEqual({ status: 'error', code: 'account_unavailable' })
   })
 
+  it('never guesses USD when currency is missing and rejects unsafe spend numbers', async () => {
+    const noCurrencyAccount: MetaAdsTokenAccount = { ...ACCOUNT, currency: undefined }
+    const missingCurrency = await readTokenMetaSpend(manager([noCurrencyAccount], async () => ({
+      data: [{ date_start: '2026-12-21', date_stop: '2026-12-21', spend: '12.34' }]
+    })), { accountId: ACCOUNT.id, date: '2026-12-21' })
+    expect(missingCurrency).toEqual({ status: 'error', code: 'invalid_report' })
+
+    const fromAccount = await readTokenMetaSpend(manager([ACCOUNT], async () => ({
+      data: [{ date_start: '2026-12-21', date_stop: '2026-12-21', spend: '12.34' }]
+    })), { accountId: ACCOUNT.id, date: '2026-12-21' })
+    expect(fromAccount).toMatchObject({ status: 'ok', currency: 'USD' })
+
+    const huge = await readTokenMetaSpend(manager([ACCOUNT], async () => ({
+      data: [{ date_start: '2026-12-21', date_stop: '2026-12-21', spend: String(Number.MAX_SAFE_INTEGER + 1), account_currency: 'USD' }]
+    })), { accountId: ACCOUNT.id, date: '2026-12-21' })
+    expect(huge).toEqual({ status: 'error', code: 'invalid_report' })
+  })
+
   it('maps account-level insights and picks one canonical registration/purchase action instead of summing overlaps', async () => {
     const query = parseMetaReportQuery({
       accountIds: [ACCOUNT.id], startDate: '2026-12-21', endDate: '2026-12-21',

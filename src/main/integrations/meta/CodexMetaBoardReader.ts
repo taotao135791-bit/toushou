@@ -5,7 +5,7 @@ import { readCodexMetaAccounts } from './CodexMetaAccounts'
 import { readCodexMetaReport } from './CodexMetaReporting'
 import { object } from './CodexMetaClient'
 import { withCodexMetaReadAccess } from './CodexMetaConnection'
-import { readTokenMetaAccounts, readTokenMetaReport } from './MetaTokenReporting'
+import { isTokenMetaFallbackError, readTokenMetaAccounts, readTokenMetaReport } from './MetaTokenReporting'
 import { metaAdsTokenConnection } from '../../metaTokenConnection'
 
 type BoardReport = NonNullable<Awaited<ReturnType<typeof readCodexMetaReport>>>
@@ -28,8 +28,7 @@ export async function readCodexMetaBoard(input: unknown): Promise<MetaReadingRes
   try {
     if (action === 'accounts') {
       const tokenAccounts = await readTokenMetaAccounts(metaAdsTokenConnection(), {}, [])
-      if (tokenAccounts) {
-        if (tokenAccounts.status !== 'ok') return { ok: false, error: '无法读取 Meta 账户，请在连接页检查授权。' }
+      if (tokenAccounts && tokenAccounts.status === 'ok') {
         return { ok: true, data: { partial: tokenAccounts.partial, accounts: tokenAccounts.accounts.filter(row => row.queryable === true).map(({ id, name, currency }) => ({ id, name, currency, timezone: null })) } }
       }
       const result = await withCodexMetaReadAccess(signal => readCodexMetaAccounts({}, [], { signal }))
@@ -47,11 +46,16 @@ export async function readCodexMetaBoard(input: unknown): Promise<MetaReadingRes
       accountIds: [accountId], startDate: start, endDate: end, level: 'ad_account' as const, interval: 'day' as const,
       metrics: ['amount_spent', 'impressions', 'clicks'], activeOnly: false
     }
-    // Prefer the pasted Access Token connection when connected; otherwise use official/Codex Meta.
+    // Prefer the pasted Access Token connection when connected; fall back to official/Codex Meta when token read fails on auth/scope/transport.
     const tokenResult = await readTokenMetaReport(metaAdsTokenConnection(), reportQuery, [])
-    const result = tokenResult !== undefined
+    let result: BoardReport | undefined = tokenResult && !isTokenMetaFallbackError(tokenResult)
       ? tokenResult as unknown as BoardReport
-      : await withCodexMetaReadAccess(signal => readCodexMetaReport(reportQuery, [], { signal }))
+      : undefined
+    if (!result) {
+      const codexResult = await withCodexMetaReadAccess(signal => readCodexMetaReport(reportQuery, [], { signal }))
+      if (codexResult) result = codexResult
+      else if (tokenResult) result = tokenResult as unknown as BoardReport
+    }
     if (!result) return { ok: false, error: '请先在连接页连接 Meta Ads。' }
     if (result.status !== 'ok' || !('accounts' in result) || result.unavailable.length) return { ok: false, error: 'Meta 每日读数未完成，请检查连接和账户权限后重试。' }
     const account = result.accounts[0]

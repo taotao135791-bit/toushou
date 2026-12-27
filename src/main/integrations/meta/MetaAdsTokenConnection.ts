@@ -205,13 +205,23 @@ export class MetaAdsTokenConnectionManager {
     let token: string | null
     try { token = await this.storedToken() } catch { return undefined }
     if (!token) return undefined
+    const activeToken = token
     const accounts = this.snapshot.accounts
+    const markAuthFailure = async (error: unknown): Promise<never> => {
+      if (error instanceof MetaTokenError && (error.code === 'expired' || error.code === 'invalid')) {
+        const current = await this.storedToken().catch(() => null)
+        if (current === activeToken && this.snapshot.connected) {
+          this.snapshot = this.emptySnapshot('failed', error.message)
+        }
+      }
+      throw error
+    }
     const graph = (pathname: string, query: Record<string, string | undefined> = {}, signal?: AbortSignal) =>
-      this.request(this.buildUrl(pathname, query), token!, signal)
+      this.request(this.buildUrl(pathname, query), activeToken, signal).catch(markAuthFailure)
     const graphNext = async (next: unknown, signal?: AbortSignal) => {
       const url = safeNextPage(next)
       if (!url) return undefined
-      return this.request(url, token!, signal)
+      return this.request(url, activeToken, signal).catch(markAuthFailure)
     }
     return read({ token, accounts, selectedAccountId: this.snapshot.selectedAccountId, graph, graphNext })
   }

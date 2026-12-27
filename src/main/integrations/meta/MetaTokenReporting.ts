@@ -36,6 +36,23 @@ function graphFailure(error: unknown): Failure {
   return fail('query_failed')
 }
 
+const FALLBACK_ERROR_CODES = new Set(['connection_unavailable', 'account_unavailable', 'query_failed'])
+
+/** Token 未连接、凭据/账户权限失效或传输失败时，回退官方 Codex 连接尝试（参数或报表格式错误不回退）。 */
+export function isTokenMetaFallbackError(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  const record = value as Record<string, unknown>
+  if (record.status === 'error') return typeof record.code === 'string' && FALLBACK_ERROR_CODES.has(record.code)
+  if (Array.isArray(record.accounts) && record.status !== 'ok') {
+    const errors = record.accounts.flatMap(item => {
+      const row = object(item)
+      return row && row.status === 'error' ? [String(row.error ?? '')] : []
+    })
+    return errors.length > 0 && errors.every(code => FALLBACK_ERROR_CODES.has(code))
+  }
+  return false
+}
+
 function toMetaAccounts(accounts: MetaAdsTokenAccount[]) {
   return accounts.map(account => ({
     id: account.id,
@@ -97,10 +114,11 @@ export async function readTokenMetaSpend(
     if (row && (row.date_start !== date || row.date_stop !== date)) return fail('invalid_report')
     if (typeof raw !== 'string' && typeof raw !== 'number') return fail('invalid_report')
     const spend = Number(raw)
-    if (!Number.isFinite(spend) || spend < 0) return fail('invalid_report')
+    if (!Number.isFinite(spend) || spend < 0 || spend > Number.MAX_SAFE_INTEGER) return fail('invalid_report')
     const currency = typeof row?.account_currency === 'string' && /^[A-Z]{3}$/.test(row.account_currency)
       ? row.account_currency
-      : account.currency && /^[A-Z]{3}$/.test(account.currency) ? account.currency : 'USD'
+      : account.currency && /^[A-Z]{3}$/.test(account.currency) ? account.currency : null
+    if (!currency) return fail('invalid_report')
     return { status: 'ok' as const, accountId, date, timezone: account.timezoneName ?? null, currency, spend }
   })
 }
