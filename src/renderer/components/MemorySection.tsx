@@ -11,7 +11,7 @@ import JellyToggle from './effects/JellyToggle'
  * 手动添加、编辑、删除和跨层移动（提升为全局/移入本项目）。跨层移动是
  * 项目间共享的唯一通道——没有自动机制。
  */
-export default function MemorySection() {
+export default function MemorySection({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT()
   const currentWorkspace = useAppStore((s) => s.currentWorkspace)
   const cwd = currentWorkspace?.realPath ?? null
@@ -235,8 +235,8 @@ export default function MemorySection() {
   )
 
   return (
-    <div role="group" aria-labelledby="settings-memory-heading" className="py-2.5">
-      <h3 id="settings-memory-heading" className="mb-1 text-[13px] font-medium text-cream">{t('settings.memory.title')}</h3>
+    <div role="group" aria-label={t('settings.memory.title')} aria-labelledby={embedded ? undefined : 'settings-memory-heading'} className={embedded ? '' : 'py-2.5'}>
+      {!embedded && <h3 id="settings-memory-heading" className="mb-1 text-[13px] font-medium text-cream">{t('settings.memory.title')}</h3>}
       <p className="mb-2 text-[11.5px] leading-4 text-cream-faint">{t('settings.memory.hint')}</p>
       <div className="mb-2.5 rounded-xl border border-line p-2.5">
         <div className="flex items-center justify-between gap-3">

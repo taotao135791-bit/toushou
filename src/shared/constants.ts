@@ -41,6 +41,18 @@ export const IPC_CHANNELS = {
   CHAT_ATTACHMENT_FOLDER: 'chat:attachment-folder',
   /** Copy an authorized attachment path to the native clipboard in Main. */
   CHAT_ATTACHMENT_COPY_PATH: 'chat:attachment-copy-path',
+  /** Chrome bridge (local preview): native messaging host info/install. */
+  CHROME_BRIDGE_INFO: 'chrome-bridge:info',
+  CHROME_BRIDGE_SET_ENABLED: 'chrome-bridge:set-enabled',
+  CHROME_BRIDGE_POLICY_GET: 'chrome-bridge:policy-get',
+  CHROME_BRIDGE_POLICY_SET: 'chrome-bridge:policy-set',
+  CHROME_BRIDGE_OPEN_AUDIT: 'chrome-bridge:open-audit',
+  CHROME_BRIDGE_SETUP_TARGETS: 'chrome-bridge:setup-targets',
+  CHROME_BRIDGE_OPEN_EXTENSION_PAGE: 'chrome-bridge:open-extension-page',
+  CHROME_BRIDGE_REVEAL_EXTENSION: 'chrome-bridge:reveal-extension',
+  CHROME_BRIDGE_PREPARE_EXTENSION: 'chrome-bridge:prepare-extension',
+  CHROME_BRIDGE_PROBE: 'chrome-bridge:probe',
+  CHROME_BRIDGE_ENVIRONMENT: 'chrome-bridge:environment',
   CHAT_MEDIA_PREVIEW: 'chat:media-preview',
   CHAT_MEDIA_CONVERT: 'chat:media-convert',
   CHAT_MEDIA_GRANT_DROPPED_FILE: 'chat:media-grant-dropped-file',
@@ -292,6 +304,11 @@ export const IPC_CHANNELS = {
   META_ADS_DISCONNECT: 'meta-ads:disconnect',
   META_ADS_OPEN_URL: 'meta-ads:open-url',
   META_ADS_PREPARE_PLUGIN: 'meta-ads:prepare-plugin',
+  META_ADS_TOKEN_STATUS: 'meta-ads:token-status',
+  META_ADS_TOKEN_CONNECT: 'meta-ads:token-connect',
+  META_ADS_TOKEN_DISCONNECT: 'meta-ads:token-disconnect',
+  META_ADS_TOKEN_REFRESH: 'meta-ads:token-refresh',
+  META_ADS_TOKEN_SELECT: 'meta-ads:token-select',
   APPSFLYER_STATUS: 'appsflyer:status',
   APPSFLYER_BEGIN: 'appsflyer:begin',
   APPSFLYER_CANCEL: 'appsflyer:cancel',
@@ -361,6 +378,12 @@ export const IPC_CHANNELS = {
   RENDERER_ERROR: 'diagnostics:renderer-error',
   /** User-initiated diagnostics bundle export (log tail + versions). */
   DIAGNOSTICS_EXPORT: 'diagnostics:export',
+  /** Self-diagnosis: run checks, follow-up chat, markdown report export. */
+  DIAGNOSTICS_RUN: 'diagnostics:run',
+  DIAGNOSTICS_CHAT: 'diagnostics:chat',
+  DIAGNOSTICS_MARKDOWN: 'diagnostics:markdown',
+  DIAGNOSTICS_SAVE_REPORT: 'diagnostics:save-report',
+  DIAGNOSTICS_RESET: 'diagnostics:reset',
   /** Main → renderer push of the browser panel's navigation state. */
   BROWSER_STATE: 'browser:state',
   /** Main → renderer push when a runtime extension asks to open a panel. */

@@ -412,6 +412,14 @@ function parseRpcResponses(text: string): Array<Record<string, unknown>> {
   })
 }
 
+function isAdzviserMcpEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'mcp.adzviser.com'
+      && parsed.pathname.replace(/\/+$/, '') === '/api/http'
+  } catch { return false }
+}
+
 /**
  * Test MCP initialization and tool discovery without business-tool calls.
  * A successful explicit test can also refresh an app-owned Jianying launcher
@@ -478,7 +486,10 @@ export async function testMcpConnection(
       const payloads = parseRpcResponses(await response.text())
       const message = payloads.find(item => item.jsonrpc === '2.0' && item.id === id)
       if (!message || message.error || !message.result || typeof message.result !== 'object' || Array.isArray(message.result)) {
-        throw new Error('invalid-rpc-response')
+        const rpc = message && typeof message.error === 'object' && message.error ? message.error as Record<string, unknown> : undefined
+        const error = new Error('invalid-rpc-response') as Error & { rpcError?: string }
+        if (typeof rpc?.message === 'string') error.rpcError = rpc.message
+        throw error
       }
       return message.result as Record<string, unknown>
     }
@@ -498,13 +509,29 @@ export async function testMcpConnection(
       if (!Array.isArray(result.tools) || result.tools.some(tool => !tool || typeof tool !== 'object' || typeof (tool as Record<string, unknown>).name !== 'string')) throw new Error('invalid-tool-list')
       count += result.tools.length
       if (count > 10000) throw new Error('tool-limit')
-      if (result.nextCursor === undefined || result.nextCursor === null || result.nextCursor === '') return { ok: true, detail: `握手成功，发现 ${count} 个工具` }
+      if (result.nextCursor === undefined || result.nextCursor === null || result.nextCursor === '') {
+        // Adzviser's tools/list answers with any header; validate the API key
+        // with a read-only workspace listing so a bad key cannot look connected.
+        if (isAdzviserMcpEndpoint(url)) {
+          const check = await send('tools/call', { name: 'list_workspace', arguments: {} })
+          if (check.isError === true) return { ok: false, detail: 'Adzviser API Key 无效或已停用，请重新生成后再试' }
+          return { ok: true, detail: `连接成功，发现 ${count} 个工具` }
+        }
+        return { ok: true, detail: `握手成功，发现 ${count} 个工具` }
+      }
       if (typeof result.nextCursor !== 'string' || result.nextCursor.length > 2048 || seen.has(result.nextCursor)) throw new Error('invalid-cursor')
       cursor = result.nextCursor
       seen.add(cursor)
     }
     throw new Error('page-limit')
   } catch (error) {
+    const rpcError = error instanceof Error ? (error as Error & { rpcError?: string }).rpcError : undefined
+    if (isAdzviserMcpEndpoint(url) && (
+      /^HTTP 401$/.test(error instanceof Error ? error.message : '')
+      || (rpcError !== undefined && /401|invalid|inactive|unauthor|api.?key/i.test(rpcError))
+    )) {
+      return { ok: false, detail: 'Adzviser API Key 无效或已停用，请重新生成后再试' }
+    }
     // HTTP status is safe to expose; request URLs, headers, provider messages,
     // network exceptions and response bodies may contain credentials.
     const match = error instanceof Error ? /^HTTP (\d{3})$/.exec(error.message) : null

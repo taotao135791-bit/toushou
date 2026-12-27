@@ -115,6 +115,18 @@ describe('readOfficeWorkbook', () => {
     expect(result.snapshot.sheets['sheet-0'].cellData[1][1]).toEqual({ v: 12.5, t: 2 })
   })
 
+  it('keeps identifiers exact while numeric metrics survive a CSV to XLSX round trip', async () => {
+    const file = path.join(dir, 'source.csv')
+    writeFileSync(file, '账户ID,消耗\n7300000000000000123,1.25\n00123,0\n')
+    const result = await readOfficeWorkbook(file)
+    if (!result.ok) throw new Error(result.error)
+    const target = path.join(dir, 'export.xlsx')
+    expect(await saveOfficeWorkbook(target, result.snapshot)).toEqual({ ok: true })
+    const wb = XLSX.read(readFileSync(target), { type: 'buffer' })
+    const sheet = wb.Sheets[wb.SheetNames[0]]
+    expect([sheet.A2.v, sheet.A3.v, sheet.B2.v, sheet.B3.v]).toEqual(['7300000000000000123', '00123', 1.25, 0])
+  })
+
   it('parses csv as a single sheet', async () => {
     const file = path.join(dir, 'data.csv')
     writeFileSync(file, 'a,b\n1,2\n')
@@ -226,4 +238,25 @@ describe('saveOfficeWorkbook', () => {
     if (result.ok) return
     expect(result.error).toBe('write-failed')
   })
+})
+
+it('retains formula cells even before the first calculation', async () => {
+  const source = path.join(dir, 'formula.xlsx')
+  const target = path.join(dir, 'export.xlsx')
+  const sheet = { '!ref': 'A1:B1', A1: { t: 'n', v: 3 }, B1: { t: 'n', f: 'A1*2' } }
+  writeFileSync(source, XLSX.write({ Sheets: { Data: sheet }, SheetNames: ['Data'] }, { type: 'buffer', bookType: 'xlsx' }))
+  const opened = await readOfficeWorkbook(source)
+  if (!opened.ok) throw new Error(opened.error)
+  expect(await saveOfficeWorkbook(target, opened.snapshot)).toEqual({ ok: true })
+  expect(XLSX.read(readFileSync(target)).Sheets.Data.B1.f).toBe('A1*2')
+})
+
+it('does not overwrite a file with only a subset of the edited rows', async () => {
+  const target = path.join(dir, 'existing.xlsx')
+  writeFileSync(target, 'original')
+  const snapshot = { sheetOrder: ['x'], sheets: {
+    x: { name: 'Data', rowCount: 20001, cellData: { 0: { 0: { v: 'A' } }, 20000: { 0: { v: 'B' } } } }
+  } }
+  expect(await saveOfficeWorkbook(target, snapshot)).toEqual({ ok: false, error: 'snapshot-too-large' })
+  expect(readFileSync(target, 'utf8')).toBe('original')
 })

@@ -7,6 +7,7 @@ import { FileGrant, OfficeEditCell } from '@shared/types'
 import {
   OfficeWorkbookSnapshot,
   OfficeWorkbookWarning,
+  hasOfficeDataLoss,
   sanitizeOfficeSnapshot
 } from '@shared/officeWorkbook'
 import { buildOfficeChatPrompt, snapshotHasData } from '@shared/officeChat'
@@ -146,7 +147,7 @@ function buildUniverSnapshot(
  * resurrected because only cells still present in the current projection are
  * merged.
  */
-function mergeOfficeFidelity(
+export function mergeOfficeFidelity(
   baseline: OfficeWorkbookSnapshot | null,
   current: OfficeWorkbookSnapshot,
   clearedFields: ReadonlySet<string> = new Set()
@@ -164,12 +165,12 @@ function mergeOfficeFidelity(
       for (const [column, cell] of Object.entries(columns)) {
         const baseCell = baseColumns[Number(column)]
         if (!baseCell) continue
-        const sameValue = JSON.stringify(cell.v) === JSON.stringify(baseCell.v)
+        const sameValue = Object.is(cell.v, baseCell.v)
         const cellKey = `${sheetId}:${row}:${column}`
         mergedColumns[Number(column)] = {
           ...cell,
           ...(baseCell.style && !cell.style && !clearedFields.has(`${cellKey}:style`) ? { style: baseCell.style } : {}),
-          ...(baseCell.w && !cell.w ? { w: baseCell.w } : {}),
+          ...(sameValue ? (baseCell.w && !cell.w ? { w: baseCell.w } : {}) : { w: undefined }),
           ...(baseCell.f && !cell.f && sameValue && !clearedFields.has(`${cellKey}:formula`) ? { f: baseCell.f } : {})
         }
       }
@@ -358,7 +359,7 @@ export default function OfficePage({ embedded = false, initialGrant, initialName
                       if (!baselineCell) continue
                       const cellKey = `${sheetId}:${row}:${column}`
                       if (baselineCell.style && !cell.style) clearedFieldsRef.current.add(`${cellKey}:style`)
-                      if (baselineCell.f && !cell.f && JSON.stringify(baselineCell.v) !== JSON.stringify(cell.v)) {
+                      if (baselineCell.f && !cell.f && !Object.is(baselineCell.v, cell.v)) {
                         clearedFieldsRef.current.add(`${cellKey}:formula`)
                       }
                     }
@@ -514,6 +515,10 @@ export default function OfficePage({ embedded = false, initialGrant, initialName
         setError('invalid-snapshot')
         return
       }
+      if (hasOfficeDataLoss(converted.warnings) || hasOfficeDataLoss(warnings)) {
+        setError('snapshot-too-large')
+        return
+      }
       const fidelitySnapshot = mergeOfficeFidelity(baselineSnapshotRef.current, converted.snapshot, clearedFieldsRef.current)
       const base = fileName.replace(/\.(xlsx|xls|csv)$/i, '') || 'workbook'
       const picked = await window.electronAPI.officeSaveDialog(`${base}.xlsx`)
@@ -543,7 +548,7 @@ export default function OfficePage({ embedded = false, initialGrant, initialName
     } finally {
       setBusy(null)
     }
-  }, [fileName, flashToast, t])
+  }, [fileName, flashToast, t, warnings])
 
   const closePanel = () => {
     if (onClose) {
@@ -731,6 +736,9 @@ export default function OfficePage({ embedded = false, initialGrant, initialName
           </button>
         )}
       </div>
+      {hasOfficeDataLoss(warnings) && <p role="alert" className="shrink-0 border-b border-line bg-amber-50 px-4 py-2 text-[13px] leading-5 text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+        {t('office.incompletePreview')}
+      </p>}
       {/* Chat handoff: confirm bar while a proposal is pending, apply result after. */}
       {(officeEditHandoff || editResult) && (
         <div className="shrink-0 space-y-1.5 border-b border-line bg-overlay px-3 py-2">

@@ -2,10 +2,12 @@ const { execFileSync } = require('node:child_process')
 const path = require('node:path')
 const { packMediaTools } = require('./pack-media-tools.cjs')
 const { packComputerUse } = require('./pack-computer-use.cjs')
+const { packChromeBridgeHost } = require('./pack-chrome-bridge.cjs')
 
 exports.default = async function afterPack(context) {
   packMediaTools(context)
   packComputerUse(context)
+  packChromeBridgeHost(context)
   if (context.electronPlatformName !== 'darwin') return
   const product = context.packager.appInfo.productFilename
   const appPath = path.join(context.appOutDir, `${product}.app`)
