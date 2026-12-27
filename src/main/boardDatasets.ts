@@ -16,7 +16,7 @@ import {
   buildDataset,
   isValidDatasetId,
   isValidDatasetName,
-  validateDataset
+  validateParsedDataset
 } from '../shared/datasets'
 
 /**
@@ -56,7 +56,7 @@ function collectUnusedCaches(datasets: BoardDataset[]): BoardDataset[] {
   } catch { return datasets }
 }
 
-function readDatasets(file: string): BoardDataset[] {
+function readDatasets(file: string, strict = false): BoardDataset[] {
   let text: string
   try {
     if (statSync(file).size > DATASET_STORE_MAX_BYTES) throw new Error('dataset-store-too-large')
@@ -77,14 +77,15 @@ function readDatasets(file: string): BoardDataset[] {
   }
   const datasets: BoardDataset[] = []
   for (const entry of raw) {
-    const dataset = validateDataset(entry)
-    if (dataset) datasets.push(dataset)
+    const dataset = validateParsedDataset(entry)
+    if (strict && !dataset) throw new Error('The local datasets file contains an invalid dataset.')
+    if (dataset) datasets.push(strict ? entry : dataset)
   }
   return datasets
 }
 
 export function writeDatasets(file: string = defaultDatasetsFile(), datasets: BoardDataset[]): void {
-  const serialized = JSON.stringify(datasets, null, 2) + '\n'
+  const serialized = JSON.stringify(datasets) + '\n'
   if (Buffer.byteLength(serialized, 'utf8') > DATASET_STORE_MAX_BYTES) throw new Error('dataset-store-too-large')
   mkdirSync(path.dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}`
@@ -105,7 +106,7 @@ export function updateDatasetAppsFlyerState(
   const validated = validateAppsFlyerDatasetState(state)
   if (!isValidDatasetId(id) || !validated) return { ok: false, error: 'invalid-dataset' }
   try {
-    const datasets = readDatasets(file)
+    const datasets = listDatasetsStrict(file)
     const index = datasets.findIndex(dataset => dataset.id === id)
     if (index < 0) return { ok: false, error: 'not-found' }
     datasets[index] = { ...datasets[index], appsflyer: validated }
@@ -118,30 +119,14 @@ export function updateDatasetAppsFlyerState(
 
 /** Strict read for migrations: refuse invalid rows rather than dropping them. */
 export function listDatasetsStrict(file: string = defaultDatasetsFile()): BoardDataset[] {
-  let text: string
-  try {
-    if (statSync(file).size > DATASET_STORE_MAX_BYTES) throw new Error('dataset-store-too-large')
-    text = readFileSync(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    if (error instanceof Error && error.message === 'dataset-store-too-large') throw error
-    throw new Error('Could not read the local datasets file.')
-  }
-  let raw: unknown
-  try { raw = JSON.parse(text) } catch { throw new Error('The local datasets file is not valid JSON.') }
-  if (!Array.isArray(raw) || raw.some((item) => !validateDataset(item))) {
-    throw new Error('The local datasets file contains an invalid dataset.')
-  }
-  // Preserve extra fields verbatim for backups; validation above establishes
-  // the required BoardDataset shape without silently rewriting unknown data.
-  return raw as BoardDataset[]
+  return readDatasets(file, true)
 }
 
 export function deleteDataset(id: unknown, file: string = defaultDatasetsFile()): DatasetMutationResult {
   if (!isValidDatasetId(id)) return { ok: false, error: 'invalid-dataset' }
   let datasets: BoardDataset[]
   try {
-    datasets = readDatasets(file)
+    datasets = listDatasetsStrict(file)
   } catch {
     return { ok: false, error: 'dataset-store-unreadable' }
   }
@@ -166,7 +151,7 @@ export function renameDataset(
   }
   let datasets: BoardDataset[]
   try {
-    datasets = readDatasets(file)
+    datasets = listDatasetsStrict(file)
   } catch {
     return { ok: false, error: 'dataset-store-unreadable' }
   }
@@ -198,6 +183,10 @@ function parseCsvGrid(text: string): string[][] {
   const result = Papa.parse<string[]>(text.replace(/^\uFEFF/, ''), {
     skipEmptyLines: 'greedy'
   })
+  // A one-column CSV has no detectable delimiter, which is fine. Broken
+  // quoting can silently merge following rows into a single value.
+  const malformed = result.errors.find(error => error.type === 'Quotes')
+  if (malformed) throw new Error(malformed.message)
   return result.data.filter((r) => Array.isArray(r))
 }
 
@@ -266,7 +255,7 @@ export function importDatasetBuffer(
 
   let datasets: BoardDataset[]
   try {
-    datasets = readDatasets(file)
+    datasets = listDatasetsStrict(file)
   } catch {
     return { ok: false, error: 'dataset-store-unreadable' }
   }
@@ -278,6 +267,7 @@ export function importDatasetBuffer(
     typeof asName === 'string' && asName.trim() && !/[\x00-\x1f\x7f]/.test(asName)
       ? asName.trim().slice(0, DATASET_LIMITS.maxNameLength)
       : null
+  if (explicitName && datasets.filter(dataset => dataset.name === explicitName).length > 1) return { ok: false, error: 'invalid-name' }
   if (explicitName && datasets.some(dataset => dataset.name === explicitName && isCache(dataset))) return { ok: false, error: 'invalid-name' }
   if (datasets.filter(dataset => !isCache(dataset)).length >= DATASET_LIMITS.maxDatasets) {
     // A replace-by-name import removes one entry before adding — it must not
@@ -329,12 +319,13 @@ export function createOrUpdateDataset(
   if (built.columns.length === 0) return { ok: false, error: 'empty' }
   let datasets: BoardDataset[]
   try {
-    datasets = readDatasets(file)
+    datasets = listDatasetsStrict(file)
   } catch {
     return { ok: false, error: 'dataset-store-unreadable' }
   }
   const internal = !!options.appsflyer?.materialization
   if (internal) datasets = collectUnusedCaches(datasets)
+  if (!options.replaceId && datasets.filter(dataset => dataset.name === name).length > 1) return { ok: false, error: 'invalid-name' }
   const index = datasets.findIndex((d) => options.replaceId ? d.id === options.replaceId : d.name === name)
   if (options.replaceId && index < 0) return { ok: false, error: 'not-found' }
   if (index >= 0 && isCache(datasets[index]) !== internal) return { ok: false, error: 'invalid-name' }

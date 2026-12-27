@@ -1,8 +1,10 @@
+import { isIdentifierColumn } from '../shared/datasets'
 import { dialog } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import * as XLSX from 'xlsx'
 import {
+  hasOfficeDataLoss,
   OfficeOpenDialogResult,
   OfficeReadResult,
   OfficeSaveDialogResult,
@@ -91,9 +93,26 @@ export async function readOfficeWorkbook(realPath: string): Promise<OfficeReadRe
     const ext = extensionOf(realPath)
     const wb =
       ext === 'csv'
-        ? XLSX.read(buffer.toString('utf-8').replace(/^\uFEFF/, ''), { type: 'string', cellDates: true, cellNF: true, cellStyles: true })
+        ? XLSX.read(buffer.toString('utf-8').replace(/^\uFEFF/, ''), { type: 'string', raw: true })
         : XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true, cellStyles: true })
     const { snapshot, warnings } = sheetJsToUniver(wb)
+    if (ext === 'csv') {
+      // Parse from raw text. Never let SheetJS round identifiers before we
+      // know which column they belong to. Keep ordinary metrics numeric.
+      const sheet = snapshot.sheets[snapshot.sheetOrder[0]]
+      const identifiers = new Set(Object.entries(sheet.cellData[0] ?? {})
+        .filter(([, cell]) => isIdentifierColumn(String(cell.v))).map(([index]) => index))
+      for (const index of identifiers) (sheet.columnData ??= {})[Number(index)] = { size: 200 }
+      for (const row of Object.values(sheet.cellData)) {
+        for (const [index, cell] of Object.entries(row)) {
+          if (identifiers.has(index) || typeof cell.v !== 'string') continue
+          const text = cell.v.trim()
+          if (!/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) || text.replace(/\D/g, '').length > 15) continue
+          cell.v = Number(text)
+          cell.t = 2
+        }
+      }
+    }
     snapshot.name = name
     return { ok: true, name, snapshot, warnings }
   } catch (err) {
@@ -142,6 +161,7 @@ export async function saveOfficeWorkbook(targetPath: string, rawSnapshot: unknow
   }
   if (jsonSize > OFFICE_SNAPSHOT_MAX_JSON_BYTES) return { ok: false, error: 'snapshot-too-large' }
   const parsed = sanitizeOfficeSnapshot(rawSnapshot)
+  if (parsed && hasOfficeDataLoss(parsed.warnings)) return { ok: false, error: 'snapshot-too-large' }
   if (!parsed) return { ok: false, error: 'invalid-snapshot' }
   try {
     const wb = univerToSheetJs(parsed.snapshot)
