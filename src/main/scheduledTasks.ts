@@ -71,7 +71,7 @@ export type TaskSpawnFn = (
 /** Terminal-session hook so guards and completion notices track reality. */
 export type TaskSessionEventNote = (
   sessionId: string,
-  event: { type: string; status?: string; isTerminal?: boolean; recoverable?: boolean }
+  event: { type: string; status?: string; isTerminal?: boolean; recoverable?: boolean; turnFailed?: boolean }
 ) => void
 
 let spawnFn: TaskSpawnFn | null = null
@@ -457,12 +457,13 @@ export function noteTaskSessionEvent(sessionId: string, event: {
   status?: string
   isTerminal?: boolean
   recoverable?: boolean
+  turnFailed?: boolean
 }): void {
   const taskId = taskBySession.get(sessionId)
   if (!taskId) return
   const terminal =
     (event.type === 'status' && event.status === 'idle' && event.isTerminal !== false) ||
-    (event.type === 'error' && event.recoverable === false) ||
+    (event.type === 'error' && (event.recoverable === false || event.turnFailed === true)) ||
     event.type === 'closed'
   if (event.type === 'status' && event.status === 'aborting') {
     cancellationRequested.add(sessionId)
