@@ -31,6 +31,10 @@ export function parseFbReadingAccounts(json: string): FbReadingAccountEntry[] {
   } catch {
     return []
   }
+  return validatedAccounts(raw)
+}
+
+function validatedAccounts(raw: unknown): FbReadingAccountEntry[] {
   if (!Array.isArray(raw)) return []
   const entries: FbReadingAccountEntry[] = []
   for (const item of raw) {
@@ -97,17 +101,31 @@ export function listFbReadingAccounts(): FbReadingAccountEntry[] {
   }
 }
 
+// Only a missing file is an empty registry. Never write through a partial parse.
+function accountsForUpdate(): FbReadingAccountEntry[] {
+  let text: string
+  try { text = readFileSync(accountsPath(), 'utf-8') }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const raw: unknown = JSON.parse(text)
+  const entries = validatedAccounts(raw)
+  if (!Array.isArray(raw) || entries.length !== raw.length) throw new Error('Invalid local Facebook account list')
+  return entries
+}
+
 export function appendFbReadingAccounts(refs: FbReadingAccountRef[]): {
   accounts: FbReadingAccountEntry[]
   added: FbReadingAccountRef[]
 } {
-  const merged = mergeFbReadingAccounts(listFbReadingAccounts(), refs)
+  const merged = mergeFbReadingAccounts(accountsForUpdate(), refs)
   if (merged.added.length > 0) writeAccounts(merged.accounts)
   return merged
 }
 
 export function removeFbReadingAccount(id: string): FbReadingAccountEntry[] {
-  const next = listFbReadingAccounts().filter((entry) => entry.id !== id)
+  const next = accountsForUpdate().filter((entry) => entry.id !== id)
   writeAccounts(next)
   return next
 }

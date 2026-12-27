@@ -717,6 +717,7 @@ export class OmpSession {
         type: 'error',
         sessionId: this.id,
         message: String(frame.error ?? 'Prompt rejected'),
+        ...(this.state === 'idle' && !this.awaitingTurnStarts.size && !this.pendingPrompts.size ? { turnFailed: true } : {}),
         recoverable: true
       })
       // A rejected prompt never starts a turn — release the renderer's

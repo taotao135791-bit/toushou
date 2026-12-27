@@ -283,6 +283,7 @@ import {
   disconnectCodexMetaConnection,
   openCodexMetaAuthorizationUrl
 } from './integrations/meta/CodexMetaConnection'
+import { metaAdsTokenConnection } from './metaTokenConnection'
 import { requestMetaAdsPluginSetup } from './integrations/meta/CodexMetaPluginSetup'
 import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
 import { removeLegacyMetaAdsConfig } from './metaConnection'
@@ -1049,6 +1050,13 @@ export function registerIpc() {
   })
 
   ipcMain.handle(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN, requestMetaAdsPluginSetup)
+
+  // Meta Marketing API 直连（自带 Access Token，只读）：Token 只在 Main 内验证并加密保存。
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_STATUS, () => metaAdsTokenConnection().getSnapshot())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_CONNECT, (_event, token: unknown) => metaAdsTokenConnection().connect(token))
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_DISCONNECT, () => metaAdsTokenConnection().disconnect())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_REFRESH, () => metaAdsTokenConnection().refresh())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_SELECT, (_event, accountId: unknown) => metaAdsTokenConnection().selectAccount(accountId))
 
   // AppsFlyer uses the same Main-owned grant for its card and read-only tools.
   // Neither official OAuth credentials nor arbitrary tool calls cross this IPC.

@@ -95,6 +95,18 @@ describe('proxyFetchFor', () => {
     expect(proxy.fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the Meta API token channel on one route without a DIRECT fallback', async () => {
+    vi.stubEnv('HTTPS_PROXY', '')
+    const url = 'https://graph.facebook.com/v27.0/me'
+    fixture.systemRoute = 'PROXY pac.invalid:8080; DIRECT'
+    const fetch = await proxyFetchFor(url, 'meta-ads-token')
+    await expect(fetch(url)).resolves.toBeInstanceOf(Response)
+    const [resolver, proxy] = [...fixture.sessions.values()]
+    expect(resolver.resolveProxy).toHaveBeenCalledWith(url)
+    expect(proxy.setProxy).toHaveBeenCalledWith({ mode: 'fixed_servers', proxyRules: 'http://pac.invalid:8080', proxyBypassRules: '<-loopback>' })
+    expect(proxy.fetch).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['DIRECT', 'DIRECT; PROXY backup.invalid:8080'])('uses the first TikTok system route in %s', async (route) => {
     vi.stubEnv('HTTPS_PROXY', '')
     fixture.systemRoute = route

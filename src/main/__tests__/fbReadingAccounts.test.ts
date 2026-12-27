@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({ app: { getPath: () => '/tmp' } }))
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+let dir: string
+vi.mock('electron', () => ({ app: { getPath: () => dir } }))
 
 import {
   FB_READING_ACCOUNT_LIMITS,
+  appendFbReadingAccounts,
+  removeFbReadingAccount,
   mergeFbReadingAccounts,
   parseFbReadingAccounts
 } from '../fbReadingAccounts'
@@ -48,4 +55,15 @@ describe('fb reading account registry (pure halves)', () => {
     const over = mergeFbReadingAccounts(merged.accounts, [{ alias: '再多一个', act: '666666', businessId: null }])
     expect(over.added).toEqual([])
   })
+})
+
+it.each(['{', '[null]'])('protects an unreadable account registry on add and remove', data => {
+  dir = mkdtempSync(path.join(tmpdir(), 'test-fb-registry-'))
+  const file = path.join(dir, 'fb-reading-accounts.json')
+  try {
+    writeFileSync(file, data)
+    expect(() => appendFbReadingAccounts([{ alias: 'Test', act: '123456', businessId: null }])).toThrow()
+    expect(() => removeFbReadingAccount('missing')).toThrow()
+    expect(readFileSync(file, 'utf8')).toBe(data)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

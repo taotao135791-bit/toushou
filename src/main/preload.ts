@@ -41,6 +41,7 @@ import {
   AppsFlyerConnectionSnapshot,
   MetaAdsConnectionSnapshot,
   MetaAdsPluginSetupResult,
+  MetaAdsTokenSnapshot,
   FigmaConnectionSnapshot
 } from '../shared/connections'
 import type {
@@ -691,6 +692,12 @@ export interface ElectronAPI {
   metaAdsDisconnect: () => Promise<MetaAdsConnectionSnapshot>
   metaAdsOpenUrl: (url: string) => Promise<boolean>
   metaAdsPreparePlugin: () => Promise<MetaAdsPluginSetupResult>
+  /** Meta Marketing API 直连（自带 Access Token，只读）；Token 只在 Main 内使用。 */
+  metaAdsTokenStatus: () => Promise<MetaAdsTokenSnapshot>
+  metaAdsTokenConnect: (token: string) => Promise<MetaAdsTokenSnapshot>
+  metaAdsTokenDisconnect: () => Promise<MetaAdsTokenSnapshot>
+  metaAdsTokenRefresh: () => Promise<MetaAdsTokenSnapshot>
+  metaAdsTokenSelect: (accountId: string) => Promise<MetaAdsTokenSnapshot>
   onMetaAdsStatus: (callback: (snapshot: MetaAdsConnectionSnapshot) => void) => () => void
 
   /** AppsFlyer official connection; only secret-free snapshots cross IPC. */
@@ -1291,6 +1298,11 @@ const api: ElectronAPI = {
   metaAdsOpenUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_OPEN_URL,
     typeof url === 'string' && url.length <= 16384 ? url : null),
   metaAdsPreparePlugin: () => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN),
+  metaAdsTokenStatus: () => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_TOKEN_STATUS),
+  metaAdsTokenConnect: (token) => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_TOKEN_CONNECT, typeof token === 'string' && token.length <= 4096 ? token : ''),
+  metaAdsTokenDisconnect: () => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_TOKEN_DISCONNECT),
+  metaAdsTokenRefresh: () => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_TOKEN_REFRESH),
+  metaAdsTokenSelect: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.META_ADS_TOKEN_SELECT, typeof accountId === 'string' ? accountId : ''),
   onMetaAdsStatus: (callback: (snapshot: MetaAdsConnectionSnapshot) => void) => {
     const handler = (_event: IpcRendererEvent, snapshot: MetaAdsConnectionSnapshot) => callback(snapshot)
     ipcRenderer.on(IPC_CHANNELS.META_ADS_STATUS, handler)

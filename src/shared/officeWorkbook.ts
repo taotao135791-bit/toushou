@@ -96,6 +96,10 @@ export type OfficeWorkbookWarning =
   | 'formula-truncated'
   | 'style-dropped'
 
+export function hasOfficeDataLoss(warnings: OfficeWorkbookWarning[]): boolean {
+  return warnings.some(warning => warning.startsWith('too-many-') || warning.endsWith('-truncated'))
+}
+
 export interface OfficeWorkbookConversion {
   snapshot: OfficeWorkbookSnapshot
   warnings: OfficeWorkbookWarning[]
@@ -266,6 +270,7 @@ function sheetJsCell(cell: CellObject, warnings: Set<OfficeWorkbookWarning>): Of
   const v = (cell as { v?: unknown }).v
   const extras = cellExtras(cell, warnings)
   const withExtras = (data: OfficeCellData): OfficeCellData => ({ ...data, ...extras })
+  if (extras.f && v == null) return { t: 2, ...extras }
   switch (cell.t) {
     case 'n':
       if (typeof v === 'number' && Number.isFinite(v)) return withExtras({ v, t: 2 })
@@ -481,7 +486,7 @@ export function univerToSheetJs(snapshot: OfficeWorkbookSnapshot): WorkBook {
         const c = Number(colKey)
         if (!Number.isInteger(c) || c < 0 || !cell) continue
         const v = cell.v
-        if (v === undefined || v === null) continue
+        if (v == null && !cell.f) continue
         const ref = `${indexToColumnLabel(c)}${r + 1}`
         const formula = typeof cell.f === 'string' && cell.f ? cell.f.replace(/^=/, '') : undefined
         const style = cell.style ? {
@@ -496,7 +501,9 @@ export function univerToSheetJs(snapshot: OfficeWorkbookSnapshot): WorkBook {
           ...(cell.style.numberFormat ? { z: cell.style.numberFormat } : {})
         } : undefined
         const extras = { ...(formula ? { f: formula } : {}), ...(cell.w ? { w: cell.w } : {}), ...(style ? { s: style } : {}) }
-        if (cell.t === 2 || (cell.t === undefined && typeof v === 'number')) {
+        if (v == null && formula) {
+          ws[ref] = { t: 'n', ...extras }
+        } else if (cell.t === 2 || (cell.t === undefined && typeof v === 'number')) {
           ws[ref] = typeof v === 'number' && Number.isFinite(v) ? { t: 'n', v, ...extras } : { t: 's', v: String(v), ...extras }
         } else if (cell.t === 3 || (cell.t === undefined && typeof v === 'boolean')) {
           ws[ref] = { t: 'b', v: Boolean(v), ...extras }
@@ -598,6 +605,7 @@ export function sanitizeOfficeSnapshot(raw: unknown): OfficeWorkbookConversion |
   const sheetOrder: string[] = []
   const sheets: { [sheetId: string]: OfficeSheetSnapshot } = {}
 
+  if (orderedIds.length > OFFICE_WORKBOOK_LIMITS.maxSheets) warnings.add('too-many-sheets')
   for (const sheetId of orderedIds.slice(0, OFFICE_WORKBOOK_LIMITS.maxSheets)) {
     const rawSheet = (rawSheets as Record<string, unknown>)[sheetId]
     if (!rawSheet || typeof rawSheet !== 'object') continue
@@ -615,10 +623,12 @@ export function sanitizeOfficeSnapshot(raw: unknown): OfficeWorkbookConversion |
     const rawCellData = rs.cellData
     if (rawCellData && typeof rawCellData === 'object' && !Array.isArray(rawCellData)) {
       for (const [rowKey, rowValue] of Object.entries(rawCellData)) {
+        if (Number(rowKey) >= OFFICE_WORKBOOK_LIMITS.maxRows) warnings.add('too-many-rows')
         const r = boundedInt(Number(rowKey), OFFICE_WORKBOOK_LIMITS.maxRows - 1)
         if (r === null || !/^\d+$/.test(rowKey)) continue
         if (!rowValue || typeof rowValue !== 'object' || Array.isArray(rowValue)) continue
         for (const [colKey, cellValue] of Object.entries(rowValue as Record<string, unknown>)) {
+          if (Number(colKey) >= OFFICE_WORKBOOK_LIMITS.maxColumns) warnings.add('too-many-columns')
           const c = boundedInt(Number(colKey), OFFICE_WORKBOOK_LIMITS.maxColumns - 1)
           if (c === null || !/^\d+$/.test(colKey)) continue
           if (cellCount >= OFFICE_WORKBOOK_LIMITS.maxCellsPerSheet) {
@@ -694,8 +704,8 @@ function sanitizeCell(raw: unknown, warnings: Set<OfficeWorkbookWarning>): Offic
   }
   let t: OfficeCellValueType | undefined
   if (cell.t === 1 || cell.t === 2 || cell.t === 3 || cell.t === 4) t = cell.t
-  if (v === undefined || v === null || v === '') return null
   const f = formulaText(cell.f, warnings)
+  if (v === undefined || v === null || v === '') return f ? { f, t: 2 } : null
   const w = typeof cell.w === 'string' && cell.w ? truncateCellText(cell.w, warnings) : undefined
   const style = sanitizeStyle(cell.style)
   const extras = {

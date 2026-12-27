@@ -93,7 +93,7 @@ export async function createCheckpoint(
   try {
     const head = await headSha(projectDir)
     await git(projectDir, ['read-tree', ...(head ? [head] : ['--empty'])], indexEnv)
-    await git(projectDir, ['add', '-A'], indexEnv)
+    await git(projectDir, ['add', '-A', '--', '.'], indexEnv)
     const { stdout: tree } = await git(projectDir, ['write-tree'], indexEnv)
     const { stdout: sha } = await git(
       projectDir,
@@ -285,14 +285,14 @@ export async function diffCheckpoint(projectDir: string, sha: string): Promise<C
   try {
     const head = await headSha(projectDir)
     await git(projectDir, ['read-tree', ...(head ? [head] : ['--empty'])], indexEnv)
-    await git(projectDir, ['add', '-A'], indexEnv)
+    await git(projectDir, ['add', '-A', '--', '.'], indexEnv)
     const { stdout: tree } = await git(projectDir, ['write-tree'], indexEnv)
     const current = tree.trim()
     // quotepath=false keeps non-ASCII paths raw so numstat lines match the
     // authoritative -z name-status paths.
     const [nameStatus, numstat] = await Promise.all([
-      git(projectDir, ['-c', 'core.quotepath=false', 'diff', '--name-status', '-z', sha, current]),
-      git(projectDir, ['-c', 'core.quotepath=false', 'diff', '--numstat', sha, current])
+      git(projectDir, ['-c', 'core.quotepath=false', 'diff', '--relative', '--name-status', '-z', sha, current, '--', '.']),
+      git(projectDir, ['-c', 'core.quotepath=false', 'diff', '--relative', '--numstat', sha, current, '--', '.'])
     ])
     const counts = new Map<string, { additions: number | null; deletions: number | null }>()
     let additions = 0

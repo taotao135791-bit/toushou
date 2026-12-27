@@ -122,18 +122,42 @@ describe('chat attachments', () => {
       const messages = [{ role: 'assistant', content: '输出目录：`' + real + '`' }]
       const grant = { directory: downloads, isReferenced: (target: string, kind: 'folder' | 'file') => transcriptReferencesAttachment(messages, target, kind) }
       vi.mocked(dialog.showOpenDialog).mockClear()
-      expect(await openChatAttachmentFolder(project, twin, grant)).toBe('unavailable')
+      expect(await openChatAttachmentFolder(project, twin, grant, 'darwin')).toBe('unavailable')
       expect(dialog.showOpenDialog).not.toHaveBeenCalled()
       vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [twin] })
-      expect(await openChatAttachmentFolder(project, real, grant)).toBe('unavailable')
+      expect(await openChatAttachmentFolder(project, real, grant, 'darwin')).toBe('unavailable')
       vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [real] })
-      expect(await openChatAttachmentFolder(project, real, grant)).toBe('ok')
+      expect(await openChatAttachmentFolder(project, real, grant, 'darwin')).toBe('ok')
       expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(expect.objectContaining({ defaultPath: real, properties: ['openDirectory'] }))
 
       const renamed = path.join(twin, 'renamed.pdf')
       await writeFile(renamed, '%PDF-1.4')
       vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [renamed] })
       expect(await handleChatAttachment(project, 'sandbox:/mnt/data/report.pdf', 'open', grant)).toBe('ok')
+    } finally { await rm(base, { recursive: true, force: true }) }
+  })
+  it('opens a referenced existing folder directly on Windows without the picker', async () => {
+    // Canonical base: on macOS os.tmpdir() sits behind the /var -> /private/var symlink,
+    // while the Windows trust check compares the path with its realpath.
+    const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ts-folder-win-')))
+    try {
+      const project = path.join(base, 'project'), downloads = path.join(base, 'Downloads')
+      const real = path.join(base, 'external', 'reports')
+      await Promise.all([project, downloads, real].map(p => mkdir(p, { recursive: true })))
+      const messages = [{ role: 'assistant', content: '输出目录：`' + real + '`' }]
+      const grant = { directory: downloads, isReferenced: (target: string, kind: 'folder' | 'file') => transcriptReferencesAttachment(messages, target, kind) }
+      vi.mocked(dialog.showOpenDialog).mockReset()
+      vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: true, filePaths: [] })
+      vi.mocked(shell.openPath).mockClear()
+      expect(await openChatAttachmentFolder(project, real, grant, 'win32')).toBe('ok')
+      expect(shell.openPath).toHaveBeenCalledWith(await realpath(real))
+      expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+      // 目录链接不能被直接打开，仍回落到（已取消的）选择器。
+      const link = path.join(downloads, 'linked-folder')
+      await symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir')
+      const linkGrant = { directory: downloads, isReferenced: async () => true }
+      expect(await openChatAttachmentFolder(project, link, linkGrant, 'win32')).toBe('unavailable')
+      expect(dialog.showOpenDialog).toHaveBeenCalled()
     } finally { await rm(base, { recursive: true, force: true }) }
   })
   it('routes attachment reveal by platform policy: Windows trusts existing paths, macOS keeps the picker gate', async () => {
