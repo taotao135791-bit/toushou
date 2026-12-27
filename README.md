@@ -27,7 +27,7 @@ V2 使用流程与限制见[多平台读数](docs/multi-platform-readings.md)和
 
 ## 最新发版
 
-**v3.2.3（macOS）** 设置页会重试读取 OMP 版本。检测到其他版本或读不到版本时，可以切换到 19.3.0。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.2.3.md) · [开发者提交指南](docs/commit-and-release.md)
+**v3.3.0（macOS）** 修复同名/损坏数据覆盖、表格导出与长编号精度、定时任务误报完成等一批数据与交付可靠性缺陷，FB 投放日报支持三种日期保存；新增 Meta API Token 直连、Adzviser 连接和内置故障诊断，长期记忆移至独立页面。源码采用 Apache-2.0 许可证。Windows 渠道为 v3.1.8。 [发布说明](docs/releases/v3.3.0.md) · [开发者提交指南](docs/commit-and-release.md)
 
 ## 开发
 
