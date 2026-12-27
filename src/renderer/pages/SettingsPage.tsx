@@ -16,6 +16,7 @@ import {
   Palette,
   RefreshCw,
   ShieldCheck,
+  Stethoscope,
   Sun,
   Trash2
 } from 'lucide-react'
@@ -31,7 +32,8 @@ import { fileManagerRevealKey, I18nKey, useT } from '../i18n'
 import { runLanguageTransition, runThemeTransition } from '../lib/themeTransition'
 import CurrentOmpSettings from '../components/CurrentOmpSettings'
 import LegacyPiSettings from '../components/LegacyPiSettings'
-import MemorySection from '../components/MemorySection'
+import MemorySettingsEntry from '../components/MemorySettingsEntry'
+import DiagnosticsSection from '../components/DiagnosticsSection'
 import ChromeBridgeSection from '../components/ChromeBridgeSection'
 import OmpInstallProgress from '../components/OmpInstallProgress'
 import SessionRecoverySection from '../components/SessionRecoverySection'
@@ -55,6 +57,7 @@ const SETTINGS_NAV = [
   { id: 'settings-nav-runtime', label: 'Oh My Pi' as const, icon: Cpu },
   { id: 'settings-nav-permissions', label: 'settings.permissions' as const, icon: ShieldCheck },
   { id: 'settings-nav-memory', label: 'settings.memory.title' as const, icon: Brain },
+  { id: 'settings-nav-diagnostics', label: 'settings.diagnosticsTitle' as const, icon: Stethoscope },
   { id: 'settings-nav-chrome-bridge', label: 'settings.chromeBridge.title' as const, icon: Globe },
   { id: 'settings-nav-appearance', label: 'settings.appearance' as const, icon: Palette },
   { id: 'settings-nav-notifications', label: 'settings.notifications' as const, icon: Bell },
@@ -602,7 +605,13 @@ export default function SettingsPage() {
             <Note>{t(PERMISSION_MODES.find((m) => m.value === permissionMode)?.note ?? 'settings.permissionsNote.ask')}</Note>
           </Section>
 
-          <div id="settings-nav-memory"><MemorySection /></div>
+          <Section navId="settings-nav-memory" title={t('settings.memory.title')}>
+            <MemorySettingsEntry />
+          </Section>
+
+          <Section navId="settings-nav-diagnostics" title={t('settings.diagnosticsTitle')}>
+            <DiagnosticsSection />
+          </Section>
 
           <Section navId="settings-nav-chrome-bridge" title={t('settings.chromeBridge.title')}>
             <ChromeBridgeSection />

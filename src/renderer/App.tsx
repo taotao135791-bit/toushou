@@ -29,6 +29,7 @@ const BrowserPage = lazy(() => import('./pages/BrowserPage'))
 const OfficePage = lazy(() => import('./pages/OfficePage'))
 const SkillsPage = lazy(() => import('./pages/SkillsPage'))
 const ConnectionsPage = lazy(() => import('./pages/ConnectionsPage'))
+const MemoryPage = lazy(() => import('./pages/MemoryPage'))
 const TasksPage = lazy(() => import('./pages/TasksPage'))
 
 interface RendererErrorBoundaryProps {
@@ -545,7 +546,9 @@ function App() {
             </div>
           }
         >
-          <div key={pathname} className="page-enter h-full">
+          {/* Layout 顶部可能有 BridgeBanner/UpdateBanner 横幅：路由容器必须按剩余高度伸缩，
+              不能用 h-full，否则横幅出现时页面底部会被顶出窗口、输入框下沿被裁掉。 */}
+          <div key={pathname} className="page-enter flex min-h-0 flex-1 flex-col overflow-hidden">
             <Routes>
               <Route path="/" element={<ChatPage />} />
               <Route path="/plugins" element={<PackagesPage />} />
@@ -556,6 +559,7 @@ function App() {
               <Route path="/skills" element={<SkillsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/connections" element={<ConnectionsPage />} />
+              <Route path="/memory" element={<MemoryPage />} />
               <Route path="/tasks" element={<TasksPage />} />
             </Routes>
           </div>

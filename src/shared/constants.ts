@@ -378,6 +378,12 @@ export const IPC_CHANNELS = {
   RENDERER_ERROR: 'diagnostics:renderer-error',
   /** User-initiated diagnostics bundle export (log tail + versions). */
   DIAGNOSTICS_EXPORT: 'diagnostics:export',
+  /** Self-diagnosis: run checks, follow-up chat, markdown report export. */
+  DIAGNOSTICS_RUN: 'diagnostics:run',
+  DIAGNOSTICS_CHAT: 'diagnostics:chat',
+  DIAGNOSTICS_MARKDOWN: 'diagnostics:markdown',
+  DIAGNOSTICS_SAVE_REPORT: 'diagnostics:save-report',
+  DIAGNOSTICS_RESET: 'diagnostics:reset',
   /** Main → renderer push of the browser panel's navigation state. */
   BROWSER_STATE: 'browser:state',
   /** Main → renderer push when a runtime extension asks to open a panel. */
