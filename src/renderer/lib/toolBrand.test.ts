@@ -13,7 +13,9 @@ describe('tool brands', () => {
     ['feishu_docs', 'feishu'],
     ['mcp__google_ads_query', 'google'],
     ['mcp__figma_use_figma', 'figma'],
-    ['use_figma', 'figma']
+    ['use_figma', 'figma'],
+    ['mcp__adzviser_mcp__list_workspace', 'adzviser'],
+    ['mcp__adzviser_list_workspace', 'adzviser']
   ])('recognizes a known service namespace: %s', (tool, brand) => {
     expect(toolBrandForCall({ tool, input: {} })).toBe(brand)
   })

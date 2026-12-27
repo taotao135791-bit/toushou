@@ -1,7 +1,7 @@
 import type { ToolCallRecord } from './toolCalls'
 import { mountedConnectionAction } from './toolPresentation'
 
-export type ToolBrand = 'facebook' | 'tiktok' | 'feishu' | 'dingtalk' | 'google' | 'figma' | 'appsflyer' | 'adjust'
+export type ToolBrand = 'facebook' | 'tiktok' | 'feishu' | 'dingtalk' | 'google' | 'figma' | 'appsflyer' | 'adjust' | 'adzviser'
 export interface WebsiteSource { url: string; hostname: string }
 
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -67,5 +67,6 @@ export function toolBrandForCall(call: ToolCallRecord): ToolBrand | null {
   if (/^(?:mcp__facebook_ads_|mcp__meta_ads_|toushou_facebook_|toushou_fb_|facebook_ads_|fb_)/.test(name)) return 'facebook'
   if (/^(?:mcp__google_ads_|mcp__googleads_|toushou_google_|google_ads_|googleads_)/.test(name)) return 'google'
   if (/^(?:mcp__figma_|figma_)/.test(name) || ['use_figma', 'get_design_context'].includes(name)) return 'figma'
+  if (/^mcp__adzviser(?:_mcp)?(?:_|__)/.test(name)) return 'adzviser'
   return null
 }

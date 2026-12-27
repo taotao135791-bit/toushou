@@ -99,6 +99,48 @@ describe('boards bridge dispatch', () => {
     }
   })
 
+  it('falls back to Codex when the API token fails on auth/scope, and keeps token results when healthy', async () => {
+    const meta = await import('../integrations/meta/CodexMetaSpendReader')
+    const accessModule = await import('../integrations/meta/CodexMetaConnection')
+    const tokenMod = await import('../metaTokenConnection')
+    const tokenRep = await import('../integrations/meta/MetaTokenReporting')
+    const accountId = 'act_123456'
+    const date = '2026-11-27'
+    const request = { action: 'meta_read_daily_spend' as const, accountId, date }
+    const deps = { getAccess: () => ({ cwd: dir, mode: 'ask' as const, remoteReadonly: false }), confirm: vi.fn(async () => false) }
+    const codexResult = { status: 'ok' as const, accountId, date, spend: 20, currency: 'EUR', timezone: 'Europe/Berlin' }
+    const read = vi.spyOn(meta, 'readCodexMetaSpend').mockResolvedValue(codexResult)
+    const metaAccess = vi.spyOn(accessModule, 'withCodexMetaReadAccess').mockImplementation((call, signal) => call(signal ?? new AbortController().signal))
+    const tokenMgr = vi.spyOn(tokenMod, 'metaAdsTokenConnection').mockReturnValue({} as never)
+    const tokenSpend = vi.spyOn(tokenRep, 'readTokenMetaSpend')
+    try {
+      tokenSpend.mockResolvedValueOnce({ status: 'error', code: 'connection_unavailable' })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toEqual({ ok: true, ...codexResult })
+      expect(read).toHaveBeenCalledTimes(1)
+
+      tokenSpend.mockResolvedValueOnce({ status: 'error', code: 'account_unavailable' })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toEqual({ ok: true, ...codexResult })
+      expect(read).toHaveBeenCalledTimes(2)
+
+      tokenSpend.mockResolvedValueOnce({ status: 'ok', accountId, date, spend: 9, currency: 'HKD', timezone: 'Asia/Hong_Kong' })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toMatchObject({ ok: true, spend: 9, currency: 'HKD' })
+      expect(read).toHaveBeenCalledTimes(2)
+
+      tokenSpend.mockResolvedValueOnce({ status: 'error', code: 'invalid_request' })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toEqual({ ok: false, error: 'invalid_request' })
+      expect(read).toHaveBeenCalledTimes(2)
+
+      tokenSpend.mockResolvedValueOnce({ status: 'error', code: 'connection_unavailable' })
+      read.mockResolvedValueOnce({ status: 'error', code: 'connection_unavailable' })
+      expect(await authorizeAndDispatch('synthetic', request, deps)).toEqual({ ok: false, error: 'connection_unavailable' })
+    } finally {
+      read.mockRestore()
+      metaAccess.mockRestore()
+      tokenMgr.mockRestore()
+      tokenSpend.mockRestore()
+    }
+  })
+
   it('runs filtered AppsFlyer planning as a read in both ask and read-only modes', async () => {
     const af = await import('../integrations/appsflyer/appsflyerDataset')
     const authorization = vi.spyOn(af, 'getVerifiedAppsFlyerDatasetScope').mockResolvedValue(afTestScope)
