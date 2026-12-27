@@ -249,3 +249,36 @@ describe('Main Meta board source adapter with the real structured response parse
     expect(boardRefreshWidgetDatasets(failed, f.board().widgets[1])).toEqual([])
   })
 })
+
+
+it('does not republish Meta after disconnect while awaiting TikTok on first refresh', async () => {
+  const f = fixture()
+  f.setBoard({
+    ...f.board(),
+    widgets: [
+      widget('meta-reader', 'meta-reading', { accountId: 'act_123', range: 'yesterday' }),
+      f.board().widgets.find((w) => w.id === 'native')!
+    ]
+  })
+  f.deps.readMeta = async (input) => {
+    if (input.action !== 'summary') throw new Error('expected summary read')
+    return {
+      ok: true as const,
+      data: {
+        account: { id: 'act_123', name: 'Synthetic', currency: 'USD', timezone: 'UTC' },
+        range: input.range,
+        ...input.window,
+        rows: [{ date: input.window.start, spend: 250, clicks: 100, impressions: 10000 }],
+        readAt: now
+      }
+    }
+  }
+  const tt = f.deps.readTt!
+  f.deps.readTt = async (...args) => {
+    invalidateBoardRefreshSource('meta')
+    return tt(...args)
+  }
+  await refreshBoard({ boardId: f.board().id }, f.deps)
+  const cached = getLatestBoardRefresh(f.board(), f.deps.contextKey, now, f.deps.readSpecs)
+  expect(cached?.widgets[0]?.metaSummary).toBeUndefined()
+})

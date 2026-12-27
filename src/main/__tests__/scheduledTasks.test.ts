@@ -723,6 +723,16 @@ describe('run ledger', () => {
     expect(run.finishedAt).toBeGreaterThanOrEqual(run.startedAt)
   })
 
+  it('does not report a rejected turn as success after the runtime recovers', async () => {
+    tasks.push(baseTask())
+    setTaskSpawnFn(async () => ({ sessionId: 'run-rejected' }))
+    await runTaskNow('t1')
+    noteTaskSessionEvent('run-rejected', { type: 'error', recoverable: true, turnFailed: true })
+    noteTaskSessionEvent('run-rejected', { type: 'status', status: 'idle' })
+    expect(tasks[0].runs![0].outcome).toBe('failed')
+    expect(tasks[0].lastRunStatus).toBe('failed')
+  })
+
   it('a mid-run fatal error flips the entry to failed with a reason', async () => {
     tasks.push(baseTask())
     setTaskSpawnFn(async () => ({ sessionId: 'run-2' }))

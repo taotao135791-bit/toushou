@@ -484,7 +484,8 @@ describe('composeBoard + presets', () => {
     expect(composed.name).toBe('boards.preset.fbDaily2')
     expect(composed.widgets).toHaveLength(1)
     expect(composed.widgets[0]?.type).toBe('fb-report-reading')
-    expect(composed.widgets[0]?.config).toEqual({})
+    expect(composed.masterScope?.range).toBe('last7')
+    expect(composed.widgets[0]?.config).toEqual({ range: 'last7' })
   })
 
   it('tiktok-af preset pre-binds AF cards to prefix-scoped dataset names', () => {

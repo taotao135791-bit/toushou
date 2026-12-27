@@ -205,3 +205,25 @@ it('keeps an account in the result when spend is zero but impressions are missin
   const result = await readCodexMetaReport(query, [], { executable: 'codex' })
   expect(result).toMatchObject({ accounts: [{ status: 'ok', delivery: 'unknown', missingMetrics: ['impressions'], rows: [{ id: 'act_100' }] }] })
 })
+
+
+it('rejects mixed currencies inside one account report instead of summing by the first currency', async () => {
+  fakeCli(({ tool }) => {
+    if (tool.endsWith('ads_get_ad_accounts')) {
+      return { result: { structuredContent: { ad_accounts: [account('100', 'synthetic')] } } }
+    }
+    if (tool.endsWith('ads_get_field_context')) {
+      return { result: { structuredContent: { fields: [field('amount_spent')] } } }
+    }
+    return { result: report([
+      { id: '100', date_start: '2026-11-27', date_stop: '2026-11-27', amount_spent: { unit: 'USD', value: '10' } },
+      { id: '100', date_start: '2026-11-28', date_stop: '2026-11-28', amount_spent: { unit: 'EUR', value: '20' } }
+    ]) }
+  })
+  const query = parseMetaReportQuery({
+    accountIds: ['100'], startDate, endDate, level: 'ad_account', interval: 'day', metrics: ['amount_spent'], activeOnly: false
+  })!
+  const result = await readCodexMetaReport(query, [], { executable: 'codex' })
+  expect(result.status).not.toBe('ok')
+  expect(JSON.stringify(result)).toContain('invalid_report')
+})

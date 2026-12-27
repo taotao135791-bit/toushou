@@ -369,3 +369,17 @@ describe('diffCheckpoint', () => {
     }
   })
 })
+
+it('limits a subproject diff to changes inside that project', async () => {
+  write('a/one.txt', 'original')
+  write('b/two.txt', 'original')
+  commitAll('init')
+  const project = path.join(repo, 'a')
+  const cp = await createCheckpoint(project)
+  if (!cp) throw new Error('missing checkpoint')
+  write('b/two.txt', 'changed elsewhere')
+  write('b/three.txt', 'new')
+  expect((await diffCheckpoint(project, cp.sha))?.files).toEqual([])
+  write('a/one.txt', 'changed here')
+  expect((await diffCheckpoint(project, cp.sha))?.files).toHaveLength(1)
+})

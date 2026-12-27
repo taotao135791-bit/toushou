@@ -33,10 +33,14 @@ export interface BoardRefreshDeps {
   pullAf?: (options: AppsFlyerPullOptions) => ReturnType<typeof pullAppsFlyerDatasets>
   readMeta?: (input: MetaBoardInput) => Promise<MetaBoardResult>
 }
+// A first refresh has no entry in latest yet. Also guard it against
+// disconnect/reconnect while another source is still in flight.
+const sourceVersions = new Map<BoardRefreshSource['kind'], number>()
 const generations = new Map<string, number>()
 const latest = new Map<string, BoardRefreshResult>()
 /** Source disconnects invalidate trusted ready runs in every local draft/profile context. */
 export function invalidateBoardRefreshSource(kind: BoardRefreshSource['kind']): void {
+  sourceVersions.set(kind, (sourceVersions.get(kind) ?? 0) + 1)
   for (const [key, result] of latest) if (result.sources.some(source => source.kind === kind)) {
     const remaining = dropBoardRefreshSource(result, kind)
     if (remaining) latest.set(key, remaining)
@@ -98,7 +102,9 @@ export async function refreshBoard(request: BoardRefreshRequest, deps: BoardRefr
   generations.set(key, generation)
   const result: BoardRefreshResult = { ok: false, boardId: request.boardId, runId: randomUUID(), planKey: board ? boardRefreshPlanKey(board) : '', reportWindow: boardReportWindow(board ?? {}, now), generatedAt: now, status: 'failed', sources: [], widgets: [] }
   if (!board) return { ...result, error: 'board-not-found' }
-  const current = () => generations.get(key) === generation && deps.stillAuthorized?.() !== false && queryVersionsMatch(result.queryVersions ?? [], readSpecs) && readBoards().some(item => item.id === board.id && boardRefreshPlanKey(item) === result.planKey)
+  const versions = new Map(sourceVersions)
+  const current = () => generations.get(key) === generation &&
+    result.sources.every(({ kind }) => sourceVersions.get(kind) === versions.get(kind)) && deps.stillAuthorized?.() !== false && queryVersionsMatch(result.queryVersions ?? [], readSpecs) && readBoards().some(item => item.id === board.id && boardRefreshPlanKey(item) === result.planKey)
   if (!current()) return { ...result, error: 'permission-denied' }
   const datasets = readDatasets(), specs = readSpecs()
   type Task = { widget: BoardWidget; view: BoardRefreshWidget; datasetId: string; dataset?: BoardDataset; window: BoardDateWindow; accounts?: string | null; reader?: BoardWidget }

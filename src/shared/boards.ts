@@ -387,7 +387,7 @@ export function fbDailyPreset(t: BoardText, accounts: readonly FbReadingAccountR
  * the browser-reading board stays untouched.
  */
 export function fbDailyV2Preset(t: BoardText): BoardWidget[] {
-  return [presetWidget('fb-report-reading', t('boards.widget.fb-report-reading'), { x: 0, y: 0, w: 12, h: 9 }, {})]
+  return [presetWidget('fb-report-reading', t('boards.widget.fb-report-reading'), { x: 0, y: 0, w: 12, h: 9 }, { range: 'last7' })]
 }
 
 /**
@@ -534,7 +534,7 @@ export function composeBoard(
     case 'fb-daily':
       return { name: t('boards.preset.fbDaily'), widgets: fbDailyPreset(t, fbAccounts) }
     case 'fb-daily-v2':
-      return { name: t('boards.preset.fbDaily2'), widgets: fbDailyV2Preset(t) }
+      return { name: t('boards.preset.fbDaily2'), widgets: fbDailyV2Preset(t), masterScope: { range: 'last7', metrics: ['spend'] } }
     case 'tiktok':
       return { name: t('boards.preset.tiktok'), widgets: tiktokAdsPreset(t), masterScope: { range: 'last7', metrics: ['spend', 'cpi'] } }
     case 'tiktok-af':
@@ -1271,7 +1271,7 @@ export function applyMasterScope(widget: BoardWidget, master: BoardMasterScope):
     return { ...widget, config }
   }
   config.range = master.range
-  if (widget.type === 'meta-reading') return { ...widget, config }
+  if (widget.type === 'meta-reading' || widget.type === 'fb-report-reading') return { ...widget, config }
   config.metrics = [...master.metrics]
   return { ...widget, config }
 }
