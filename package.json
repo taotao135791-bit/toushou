@@ -4,6 +4,7 @@
   "toushouReleaseTarget": "macos",
   "description": "桌面原生广告优化师 Agent",
   "author": "投手团队",
+  "license": "Apache-2.0",
   "private": true,
   "main": "dist-electron/main/index.js",
   "scripts": {
