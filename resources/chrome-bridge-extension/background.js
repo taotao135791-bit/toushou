@@ -365,7 +365,7 @@ function modifierMask(raw) {
   return mask
 }
 
-async function sendKey(tabId, def, modifiers) {
+async function sendKey(tabId, def, modifiers, commands) {
   const hasCommandModifier = (modifiers & (1 | 2 | 4)) !== 0
   const shift = (modifiers & 8) !== 0
   const text = hasCommandModifier ? undefined : (shift && def.upperText ? def.upperText : def.text)
@@ -373,7 +373,9 @@ async function sendKey(tabId, def, modifiers) {
     key: shift && def.upperKey ? def.upperKey : def.key,
     code: def.code, windowsVirtualKeyCode: def.vk, nativeVirtualKeyCode: def.vk, modifiers
   }
-  if (text) await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text, unmodifiedText: text })
+  if (Array.isArray(commands) && commands.length) {
+    await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, commands })
+  } else if (text) await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text, unmodifiedText: text })
   else await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
   await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
 }
@@ -397,15 +399,71 @@ async function keyAction(params) {
   return { tabId: params.tabId, pressed: { key: def.key, modifiers: params.modifiers || [], count } }
 }
 
+// Serialized into the page's isolated world via Runtime.callFunctionOn. Self-contained on purpose.
+function pasteWatchInPage(mode, expectedUrl) {
+  const KEY = '__toushouPasteWatch'
+  if (location.href !== expectedUrl) return { pasteObserved: false }
+  if (mode === 'arm') {
+    const prev = globalThis[KEY]
+    if (prev) { prev.cancel(); if (globalThis[KEY] === prev) delete globalThis[KEY] }
+    let finish = null
+    let timer = null
+    let listener = null
+    const state = {
+      cancel: () => {
+        document.removeEventListener('paste', listener, true)
+        clearTimeout(timer)
+      },
+      promise: new Promise(resolve => {
+        finish = seen => {
+          state.cancel()
+          resolve({ pasteObserved: seen })
+        }
+      })
+    }
+    listener = () => { setTimeout(() => finish(true), 200) }
+    timer = setTimeout(() => finish(false), 2500)
+    document.addEventListener('paste', listener, true)
+    globalThis[KEY] = state
+    return { armed: true }
+  }
+  const state = globalThis[KEY]
+  delete globalThis[KEY]
+  return state ? state.promise : Promise.resolve({ pasteObserved: false })
+}
+
 async function pasteAction(params) {
   if (isAdPlatformUrl(params.url) && params.approved !== true) {
     throw new Error('广告账户操作需要在投手内完成三次用户确认后才能执行')
   }
   await runPage(params.tabId, 'verify', params)
   await runPage(params.tabId, 'input-guard', params)
-  // Ctrl+V：由主进程先把文本写入系统剪贴板。
-  await sendKey(params.tabId, { key: 'v', code: 'KeyV', vk: 86 }, 2)
-  return { tabId: params.tabId, pasted: true }
+  const { frameTree } = await cdp(params.tabId, 'Page.getFrameTree')
+  const { executionContextId } = await cdp(params.tabId, 'Page.createIsolatedWorld', {
+    frameId: frameTree.frame.id, worldName: 'ToushouBridge'
+  })
+  // 1) 同步挂上 paste 监听并等 CDP 确认返回：保证监听器先于 Ctrl+V 就位，无需猜测 sleep。
+  const armed = await cdp(params.tabId, 'Runtime.callFunctionOn', {
+    functionDeclaration: pasteWatchInPage.toString(),
+    arguments: [{ value: 'arm' }, { value: params.url }],
+    returnByValue: true, executionContextId
+  })
+  if (armed.exceptionDetails || armed.result?.value?.armed !== true) throw new Error('页面已变化，无法准备粘贴')
+  const collect = () => cdp(params.tabId, 'Runtime.callFunctionOn', {
+    functionDeclaration: pasteWatchInPage.toString(),
+    arguments: [{ value: 'collect' }, { value: params.url }],
+    returnByValue: true, awaitPromise: true, executionContextId
+  }).then(response => response.result?.value?.pasteObserved === true).catch(() => false)
+  try {
+    // 2) Ctrl+V（显式 paste 命令，兼容画布表格）：Main 此时持有目标文本剪贴板。
+    await sendKey(params.tabId, { key: 'v', code: 'KeyV', vk: 86 }, 2, ['paste'])
+    // 3) 等页面真正收到 paste 事件并留出异步读取窗口后返回，Main 才恢复原剪贴板。
+    const pasted = await collect()
+    return { tabId: params.tabId, pasted }
+  } catch (error) {
+    await collect()
+    throw error
+  }
 }
 
 // Runs in the extension's isolated world. Keep the document check and DOM
@@ -492,7 +550,7 @@ function pageAccess(command, params) {
     }
     if (params.action === 'click') {
       // 默认走合成 DOM 点击，后台标签页也能工作；只有画布/表格页面显式传
-      // trusted=true 时才返回中心坐标，由后台切到前台后发真实鼠标事件。
+      // trusted=true 时才返回中心坐标，由扩展通过 CDP 发送真实鼠标事件（不切换标签页）。
       if (target.trusted === true) {
         let rect = element.getBoundingClientRect()
         const viewportWidth = typeof innerWidth === 'number' ? innerWidth : 0

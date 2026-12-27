@@ -915,7 +915,7 @@ async function runChromeActionInner(
         audit.detail = { textLength: text.length }
         return await transport('tab.paste', { ...documentParams, approved: adPlatform })
       } finally {
-        // Extension resolves after Ctrl+V dispatch; restore immediately to avoid racing user copies.
+        // 扩展端在页面收到 paste 事件（或超时兜底）后才返回，此时恢复不会抢走页面正在读的剪贴板。
         restoreClipboard(clipboard, snapshot)
       }
     })

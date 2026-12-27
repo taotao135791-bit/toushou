@@ -249,6 +249,43 @@ describe('chrome bridge', () => {
     } finally { setChromeBridgeTransportForTest(null) }
   })
 
+  it('restores clipboard on paste failure and serializes concurrent pastes', async () => {
+    let currentText = 'user-clipboard'
+    const writes: string[] = []
+    vi.mocked(clipboard.readText).mockImplementation(() => currentText)
+    vi.mocked(clipboard.writeText).mockImplementation((value: string) => { currentText = value; writes.push(value) })
+    let releaseFirst: ((value: unknown) => void) | undefined
+    let calls = 0
+    setChromeBridgeTransportForTest(async (method) => {
+      if (method === 'tab.info') return EXAMPLE_DOCUMENT
+      if (method === 'tab.paste') {
+        calls++
+        if (calls === 1) {
+          return new Promise(resolve => { releaseFirst = resolve })
+        }
+        if (calls === 2) throw new Error('模拟第二次粘贴失败')
+        return { pasted: true }
+      }
+      return {}
+    })
+    try {
+      const p1 = runChromeAction({ action: 'paste', tabId: 7, text: 'first-copy' })
+      const p2 = runChromeAction({ action: 'paste', tabId: 7, text: 'second-copy' })
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(writes).toContain('first-copy')
+      expect(writes).not.toContain('second-copy')
+      releaseFirst?.({ pasted: true })
+      await expect(p1).resolves.toMatchObject({ pasted: true })
+      await expect(p2).rejects.toThrow('模拟第二次粘贴失败')
+      expect(currentText).toBe('user-clipboard')
+      expect(writes).toEqual(['first-copy', 'user-clipboard', 'second-copy', 'user-clipboard'])
+    } finally {
+      setChromeBridgeTransportForTest(null)
+      vi.mocked(clipboard.writeText).mockReset()
+      vi.mocked(clipboard.readText).mockReturnValue('previous-clipboard')
+    }
+  })
+
   it('keeps DOM clicks as the background-safe default and forwards trusted only for canvas pages', async () => {
     const calls: Array<{ method: string; params: Record<string, unknown> }> = []
     setChromeBridgeTransportForTest(async (method, params) => {
@@ -615,7 +652,15 @@ it('drives canvas pages with trusted mouse, key and paste events', async () => {
   const result = await vm.runInContext(source + `\n;(async () => {
     const cdpCalls = []
     runPage = async (tabId, command) => command === 'commit' ? { clicked: { mode: 'mouse', x: 120, y: 80 } } : { ok: true }
-    cdp = async (tabId, method, params) => { cdpCalls.push({ method, params }); return {} }
+    cdp = async (tabId, method, params) => {
+      cdpCalls.push({ method, params })
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F1' } } }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 }
+      if (method === 'Runtime.callFunctionOn') {
+        return params.awaitPromise ? { result: { value: { pasteObserved: true } } } : { result: { value: { armed: true } } }
+      }
+      return {}
+    }
     const doc = { tabId: 7, url: 'https://docs.google.com/spreadsheets/d/synthetic/edit', documentId: 'doc' }
     const clicked = await commit({ ...doc, action: 'click', targetId: 't', approved: false })
     await keyAction({ ...doc, key: 'Enter' })
@@ -637,7 +682,7 @@ it('drives canvas pages with trusted mouse, key and paste events', async () => {
   expect(result.mouse).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
   expect(result.enter).toMatchObject({ type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r' })
   expect(result.arrows).toEqual(['rawKeyDown', 'keyUp', 'rawKeyDown', 'keyUp'])
-  expect(result.pasteKey).toMatchObject({ type: 'rawKeyDown', key: 'v', code: 'KeyV', modifiers: 2 })
+  expect(result.pasteKey).toMatchObject({ type: 'keyDown', key: 'v', code: 'KeyV', modifiers: 2, commands: ['paste'] })
   expect(result.refused).toBe(true)
 })
 
