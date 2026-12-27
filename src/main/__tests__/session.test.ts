@@ -224,6 +224,7 @@ describe('OmpSession error handling', () => {
       type: 'error',
       sessionId: 's1',
       message: 'No model configured',
+      turnFailed: true,
       recoverable: true
     })
     expect(statusEvents(events)).toEqual(['idle'])

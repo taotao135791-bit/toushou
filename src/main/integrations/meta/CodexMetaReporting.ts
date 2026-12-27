@@ -206,6 +206,11 @@ async function fetchAccountReport(call: CodexMetaCall, account: AccountRef, quer
       const raw = object(entry)
       const row = raw && normalizeRow(raw, account.id, query, fields)
       if (!raw || !row) { error = 'invalid_report'; break }
+      const unit = object(raw.amount_spent)?.unit
+      if (result.currency && typeof unit === 'string' && /^[A-Z]{3}$/.test(unit) && unit !== result.currency) {
+        error = 'invalid_report'
+        break
+      }
       const key = `${row.id}:${row.startDate}`
       if (seenRows.has(key)) { error = 'invalid_report'; break }
       seenRows.add(key)

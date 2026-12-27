@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   FolderCog,
+  Globe,
   Info,
   Languages,
   Lightbulb,
@@ -33,6 +34,7 @@ import CurrentOmpSettings from '../components/CurrentOmpSettings'
 import LegacyPiSettings from '../components/LegacyPiSettings'
 import MemorySettingsEntry from '../components/MemorySettingsEntry'
 import DiagnosticsSection from '../components/DiagnosticsSection'
+import ChromeBridgeSection from '../components/ChromeBridgeSection'
 import OmpInstallProgress from '../components/OmpInstallProgress'
 import SessionRecoverySection from '../components/SessionRecoverySection'
 import JellyToggle from '../components/effects/JellyToggle'
@@ -56,6 +58,7 @@ const SETTINGS_NAV = [
   { id: 'settings-nav-permissions', label: 'settings.permissions' as const, icon: ShieldCheck },
   { id: 'settings-nav-memory', label: 'settings.memory.title' as const, icon: Brain },
   { id: 'settings-nav-diagnostics', label: 'settings.diagnosticsTitle' as const, icon: Stethoscope },
+  { id: 'settings-nav-chrome-bridge', label: 'settings.chromeBridge.title' as const, icon: Globe },
   { id: 'settings-nav-appearance', label: 'settings.appearance' as const, icon: Palette },
   { id: 'settings-nav-notifications', label: 'settings.notifications' as const, icon: Bell },
   { id: 'settings-nav-thinking', label: 'settings.thinkingDisplay' as const, icon: Lightbulb },
@@ -608,6 +611,10 @@ export default function SettingsPage() {
 
           <Section navId="settings-nav-diagnostics" title={t('settings.diagnosticsTitle')}>
             <DiagnosticsSection />
+          </Section>
+
+          <Section navId="settings-nav-chrome-bridge" title={t('settings.chromeBridge.title')}>
+            <ChromeBridgeSection />
           </Section>
 
           <Section navId="settings-nav-appearance" title={t('settings.appearance')}>

@@ -11,9 +11,10 @@ import adjust from '../assets/brands/adjust.png'
 import dingtalk from '../assets/brands/dingtalk.png'
 import jianying from '../assets/brands/jianying.png'
 import socialpeta from '../assets/brands/socialpeta.png'
+import adzviser from '../assets/brands/adzviser.png'
 
-type Brand = ToolBrand | 'jianying' | 'socialpeta'
-const images: Record<Brand, string> = { facebook, tiktok, feishu, google, figma, appsflyer, adjust, dingtalk, jianying, socialpeta }
+type Brand = ToolBrand | 'jianying' | 'socialpeta' | 'adzviser'
+const images: Record<Brand, string> = { facebook, tiktok, feishu, google, figma, appsflyer, adjust, dingtalk, jianying, socialpeta, adzviser }
 
 interface Props { brand?: Brand | null; size?: number; className?: string; title?: string }
 

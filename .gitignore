@@ -35,3 +35,8 @@ resources/computer-use/
 .exp/
 示例看板录屏/
 launch-dev.bat
+
+# Source-built Windows browser bridge host
+/build/chrome-bridge-host/bin/
+/build/chrome-bridge-host/obj/
+/resources/chrome-bridge-native-host/host.exe

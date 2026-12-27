@@ -1,6 +1,6 @@
 # 官方品牌图标来源
 
-核验与获取日期：2026-11-04。钉钉于 2026-11-23 核验并获取。剪映和广大大于 2026-11-29 核验并获取。仅用于识别已接入服务，不表示合作、赞助或认证。商标及图形权利归各品牌所有；这些文件不改变项目其它源码的许可。
+核验与获取日期：2026-11-04。钉钉于 2026-11-23 核验并获取。剪映和广大大于 2026-11-29 核验并获取。Adzviser 于 2026-12-21 核验并获取。仅用于识别已接入服务，不表示合作、赞助或认证。商标及图形权利归各品牌所有；这些文件不改变项目其它源码的许可。
 
 图像均从品牌官网或官网引用的官方 CDN 获取，本地打包；运行时不向第三方图标库发送账户、查询或页面地址。未手绘、重配色或拉伸图形。
 
@@ -17,12 +17,14 @@
 | appsflyer.png | AppsFlyer | [官网](https://www.appsflyer.com/) | [官方资源](https://www.appsflyer.com/wp-content/uploads/2025/11/cropped-54649.-New-Website-favicon-192x192.png) | 官方站点公开的 WordPress favicon，下载原件未修改。 |
 | jianying.png | 剪映 | [剪映专业版官网](https://www.jianying.com/web/professional) | [官方资源](https://lf16-web-buz.capcut.com/obj/capcut-web-buz-us/common/images/lv_web-2.ico) | 官网声明的 64 × 64 favicon。仅用系统图像工具转换为 PNG，保留原始图形。 |
 | socialpeta.png | SocialPeta（广大大） | [广大大官网](https://guangdada.net/) | [官方资源](https://zbase-global.zingfront.com/saasbox/product/icon/b1fbfb82df6ac01b0e35b60096ea9f4d.png) | 官网声明的 176 × 176 PNG favicon，直接打包原件。 |
+| adzviser.png | Adzviser | [官网](https://adzviser.com/) | [官方资源](https://adzviser.com/apple-touch-icon.png) | 官网声明的 180 × 180 apple-touch-icon PNG，直接打包原件。 |
 
 Facebook 图形使用参考：[Meta 官方 Facebook Logo 页面](https://www.meta.com/brand/resources/facebook/logo/)。TikTok 资源说明参考：[官方 Design Guidelines](https://developers.tiktok.com/docs/en/getting-started-design-guidelines)。图标在固定尺寸的独立区域中显示，保留原始比例与周围间距。
 
 ## SHA-256
 
 ```text
+6d64f55d2a791ffe98dc174d735849b86ca88e8c24e19669929a875bdb39e915  adzviser.png
 4bbf46a94e73ca973e8e2092caa49616f6d911d26792a1351c63eaa198fb79e5  appsflyer.png
 b3fb0715857df5d23213b5265166fabcb7f7b4b290890d7b5682a027cf39c85d  dingtalk.png
 8924f44d76426a340b105cbdc5b93678c6b772e847b393f2568d94847c0d8d80  facebook.ico

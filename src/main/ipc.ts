@@ -3,6 +3,8 @@ import { writeContextPolicy } from './omp/OmpProcess'
 import { fileSidebarConversation, sidebarConversationIdentity } from './sessionProjectFiling'
 import { isSessionMoving, moveSessionJournal, withSessionMove } from './sessionProjectMove'
 import { handleChatAttachment, openChatAttachmentFolder, resolveChatAttachment, resolveChatMediaSource, transcriptReferencesAttachment, transcriptReferencesFile } from './chatAttachment'
+import { revokeChromeBridgeTokens } from './chromeBridge'
+import { isChromeBridgeManagedPreference, registerChromeBridgeSettingsIpc } from './chromeBridgeSettingsIpc'
 import { attachmentPathFromReply, isAttachmentReplyKey } from './attachmentMentions'
 import { convertChatVideoPreview, inspectChatMedia } from './chatMediaPreview'
 import { rememberChatMediaSelection, selectedChatMediaPath, wasChatMediaJustSelected } from './chatMediaSelections'
@@ -283,6 +285,7 @@ import {
   disconnectCodexMetaConnection,
   openCodexMetaAuthorizationUrl
 } from './integrations/meta/CodexMetaConnection'
+import { metaAdsTokenConnection } from './metaTokenConnection'
 import { requestMetaAdsPluginSetup } from './integrations/meta/CodexMetaPluginSetup'
 import { readCodexMetaBoard } from './integrations/meta/CodexMetaBoardReader'
 import { removeLegacyMetaAdsConfig } from './metaConnection'
@@ -443,6 +446,7 @@ function broadcastSessionEvent(event: SessionEvent): void {
     revokeBoardsBridgeTokens(event.sessionId)
     revokeAdsCopyBridgeTokens(event.sessionId)
     revokeMemoryBridgeTokens(event.sessionId)
+    revokeChromeBridgeTokens(event.sessionId)
   }
   if (event.type === 'status' && event.status === 'idle') {
     if (event.isTerminal !== false) endComputerUseTurn(event.sessionId)
@@ -1048,6 +1052,13 @@ export function registerIpc() {
   })
 
   ipcMain.handle(IPC_CHANNELS.META_ADS_PREPARE_PLUGIN, requestMetaAdsPluginSetup)
+
+  // Meta Marketing API 直连（自带 Access Token，只读）：Token 只在 Main 内验证并加密保存。
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_STATUS, () => metaAdsTokenConnection().getSnapshot())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_CONNECT, (_event, token: unknown) => metaAdsTokenConnection().connect(token))
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_DISCONNECT, () => metaAdsTokenConnection().disconnect())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_REFRESH, () => metaAdsTokenConnection().refresh())
+  ipcMain.handle(IPC_CHANNELS.META_ADS_TOKEN_SELECT, (_event, accountId: unknown) => metaAdsTokenConnection().selectAccount(accountId))
 
   // AppsFlyer uses the same Main-owned grant for its card and read-only tools.
   // Neither official OAuth credentials nor arbitrary tool calls cross this IPC.
@@ -1934,6 +1945,7 @@ export function registerIpc() {
       return 'ok'
     } catch { return 'unavailable' }
   })
+  registerChromeBridgeSettingsIpc()
   async function authorizedSelectedChatMedia(
     event: IpcMainInvokeEvent, context: NonNullable<Awaited<ReturnType<typeof attachmentContext>>>, target: string, selected?: string
   ) {
@@ -3161,7 +3173,7 @@ export function registerIpc() {
   })
 
   ipcMain.handle(IPC_CHANNELS.STORE_SET, async (_event, key: keyof AppSettings, value: unknown) => {
-    if (typeof key !== 'string') return false
+    if (typeof key !== 'string' || isChromeBridgeManagedPreference(key)) return false
     if (key === 'recentProjects' || key === 'lockedSessionIds' || key === 'memoryStoragePath' || key === 'sessionInstructions') return false
     // The store holds plain settings data only — a renderer must not persist
     // functions, class instances, or oversized blobs through this channel.

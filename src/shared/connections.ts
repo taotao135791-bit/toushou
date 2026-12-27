@@ -229,6 +229,7 @@ export interface TikTokAdsConnectionSnapshot {
 
 export const CHATGPT_PLUGINS_URL = 'https://chatgpt.com/plugins'
 export const META_ADS_MCP_URL = 'https://mcp.facebook.com/ads'
+export const META_ADS_TOKEN_HELP_URL = 'https://developers.facebook.com/tools/explorer/'
 export type MetaAdsPluginSetupResult = 'ready-for-confirmation' | 'needs-user' | 'unavailable' | 'cancelled'
 
 /** Official Meta Ads connection. Credentials remain in Main. */
@@ -243,6 +244,26 @@ export interface MetaAdsConnectionSnapshot {
   source?: 'codex'
   accountCount?: number
   setup?: 'install' | 'update' | 'chatgpt' | 'meta' | 'meta_settings'
+}
+
+export interface MetaAdsTokenAccount {
+  id: string
+  name: string
+  status?: string
+  currency?: string
+  timezoneName?: string
+}
+
+/** Meta Marketing API 直连（自有 Access Token，只读）。Token 只保存在 Main。 */
+export interface MetaAdsTokenSnapshot {
+  status: ConnectionStatus
+  connected: boolean
+  lastError?: string
+  lastConnectedAt?: number
+  accountCount: number
+  accounts: MetaAdsTokenAccount[]
+  selectedAccountId?: string
+  source: 'api-token'
 }
 
 /** AppsFlyer official OAuth connection. Credentials remain in Main. */

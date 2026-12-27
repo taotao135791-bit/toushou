@@ -15,7 +15,8 @@
   "afterPack": "build/afterPack.cjs",
   "files": [
     "dist-electron",
-    "resources"
+    "resources",
+    "!resources/chrome-bridge-native-host/**"
   ],
   "extraResources": [
     {
@@ -89,6 +90,18 @@
     {
       "from": "resources/material-research-toolkit",
       "to": "material-research-toolkit"
+    },
+    {
+      "from": "resources/chrome-bridge-toolkit",
+      "to": "chrome-bridge-toolkit"
+    },
+    {
+      "from": "resources/chrome-bridge-extension",
+      "to": "chrome-bridge-extension"
+    },
+    {
+      "from": "resources/chrome-bridge-firefox-extension",
+      "to": "chrome-bridge-firefox-extension"
     },
     {
       "from": "resources/figma-skills",

@@ -1,3 +1,4 @@
+import { isBoardDate } from './boardWindows'
 /**
  * Pure half of board datasets: number/date cleaning, column type inference,
  * dataset construction from raw header/row grids, aggregation helpers and
@@ -152,6 +153,11 @@ export function datasetMoneyCurrencyList(dataset: BoardDataset, metricName: stri
 }
 
 export function parseDateString(raw: string): string | null {
+  const normalized = normalizeDate(raw)
+  return isBoardDate(normalized) ? normalized : null
+}
+
+function normalizeDate(raw: string): string | null {
   const s = raw.trim()
   if (!s) return null
   let m = s.match(/^(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?$/)
@@ -205,7 +211,7 @@ export interface BuiltDataset {
 }
 
 /** Advertising identifiers can exceed the precision of a JavaScript number. */
-function isIdentifierColumn(header: string): boolean {
+export function isIdentifierColumn(header: string): boolean {
   const normalized = header.normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '')
   return /^(?:id|(?:ad|adaccount|account|advertiser|campaign|adgroup|adset|creative|material|asset|media|app|assetgroup|keyword|placement|user|click|customer)id|(?:广告|广告账户|广告主|账户|活动|广告系列|广告组|素材|媒体|应用|资源|关键词|用户|点击|客户)(?:id|编号))$/.test(normalized)
 }
@@ -240,7 +246,9 @@ export function buildDataset(headers: string[], rawRows: string[][]): BuiltDatas
     }
     usedNames.add(name)
     const samples = rawRows.slice(0, SAMPLE_SIZE).map((r) => String(r[c] ?? ''))
-    return { name, type: isIdentifierColumn(base) ? 'text' : inferColumnType(samples) }
+    const metric = /^(impressions?|clicks?|views?|spend|展示次数|展示量|点击量|消耗)$/i.test(base)
+    const type = isIdentifierColumn(base) ? 'text' : inferColumnType(samples)
+    return { name, type: metric && type === 'date' && samples.every(s => !s || /^\d+$/.test(s)) ? 'number' : type }
   })
 
   const rows: (string | number)[][] = []
@@ -392,6 +400,15 @@ export function isValidDatasetName(value: unknown): value is string {
 }
 
 export function validateDataset(raw: unknown): BoardDataset | null {
+  return checkedDataset(raw, true)
+}
+
+/** Main has sole ownership of rows freshly parsed from its private JSON file. */
+export function validateParsedDataset(raw: unknown): BoardDataset | null {
+  return checkedDataset(raw, false)
+}
+
+function checkedDataset(raw: unknown, copyRows: boolean): BoardDataset | null {
   if (!raw || typeof raw !== 'object') return null
   const d = raw as Record<string, unknown>
   if (!isValidDatasetId(d.id)) return null
@@ -418,18 +435,11 @@ export function validateDataset(raw: unknown): BoardDataset | null {
   const rows: (string | number)[][] = []
   for (const rawRow of d.rows) {
     if (!Array.isArray(rawRow) || rawRow.length > DATASET_LIMITS.maxColumns) return null
-    const row: (string | number)[] = []
-    for (const cell of rawRow) {
-      if (typeof cell === 'number') {
-        if (!Number.isFinite(cell)) return null
-        row.push(cell)
-      } else if (typeof cell === 'string') {
-        row.push(cell)
-      } else {
-        return null
-      }
+    for (let i = 0; i < rawRow.length; i++) {
+      const cell = rawRow[i]
+      if (typeof cell !== 'string' && !Number.isFinite(cell)) return null
     }
-    rows.push(row)
+    rows.push(copyRows ? rawRow.slice() : rawRow)
   }
   if (typeof d.createdAt !== 'number' || !Number.isFinite(d.createdAt) || d.createdAt < 0) {
     return null

@@ -338,3 +338,31 @@ describe('strict migration and pinned bytes', () => {
     expect(importDatasetBuffer('fixture.csv', Buffer.alloc(DATASET_LIMITS.maxFileBytes + 1), file)).toEqual({ ok: false, error: 'file-too-large' })
   })
 })
+
+it('refuses to rewrite a partially damaged dataset store on import', () => {
+  const raw = JSON.stringify([makeDataset('valid'), { ...makeDataset('broken'), rows: [[null]] }])
+  writeFileSync(file, raw)
+  expect(listDatasetsStrict.bind(null, file)).toThrow()
+  expect(importDatasetBuffer('new.csv', Buffer.from(CSV), file).ok).toBe(false)
+  expect(readFileSync(file, 'utf8')).toBe(raw)
+})
+
+it('rejects an unterminated quoted cell without creating a dataset', () => {
+  expect(importDatasetBuffer('bad.csv', Buffer.from('account,spend\n"123,10\n'), file).ok).toBe(false)
+  expect(existsSync(file)).toBe(false)
+})
+
+it('preserves both same-name imports when a refresh target is ambiguous', () => {
+  for (const n of [1, 2]) {
+    expect(importDatasetBuffer('orders.csv', Buffer.from('campaign,clicks\nC,' + n + '\n'), file).ok).toBe(true)
+  }
+  const before = listDatasets(file)
+  expect(before).toHaveLength(2)
+  expect(importDatasetBuffer('new.csv', Buffer.from('campaign,clicks\nC,3\n'), file, 'orders').ok).toBe(false)
+  expect(listDatasets(file)).toEqual(before)
+})
+
+it('keeps eight-digit impressions numeric instead of guessing dates', () => {
+  const result = importDatasetBuffer('ads.csv', Buffer.from('impressions,date\n12345678,2026-11-01\n13570000,2026-11-02\n'), file)
+  expect(result).toMatchObject({ ok: true, dataset: { columns: [{ type: 'number' }, { type: 'date' }] } })
+})

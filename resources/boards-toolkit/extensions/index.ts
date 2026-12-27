@@ -102,7 +102,7 @@ export default function boardsTools(api: ToolHostApi): void {
   }
   api.registerTool({
     name: 'toushou_meta_accounts', label: '查看 Meta 授权账户',
-    description: '通过本机 Codex 的 Meta 授权发现广告账户。可按产品（结合本机 Meta 看板绑定）、账户名或简称（如 iOS4）、以及 iOS/Android 筛选。账户状态表示账号状态，是否有投放用报表中的 delivery 核对。仅查询当前授权范围。',
+    description: '通过已连接的 Meta（官方授权或 API Token 直连）发现广告账户。可按产品（结合本机 Meta 看板绑定）、账户名或简称（如 iOS4）、以及 iOS/Android 筛选。账户状态表示账号状态，是否有投放用报表中的 delivery 核对。仅查询当前授权范围。',
     parameters: {
       type: 'object',
       properties: {
@@ -139,7 +139,7 @@ export default function boardsTools(api: ToolHostApi): void {
   })
   api.registerTool({
     name: 'toushou_meta_daily_spend', label: '查询 Meta 单日消耗',
-    description: '在投手桌面对话中通过本机 Codex 已授权的 Meta Ads 连接，读取一个广告账户在一个明确日期的账户级消耗。返回账户 ID、日期、币种、消耗和账户时区（如有）。只接受明确的账户 ID 和日期，无明细不代表消耗为零。',
+    description: '在投手桌面对话中通过已连接的 Meta（官方授权或 API Token 直连），读取一个广告账户在一个明确日期的账户级消耗。返回账户 ID、日期、币种、消耗和账户时区（如有）。只接受明确的账户 ID 和日期，无明细不代表消耗为零。',
     parameters: {
       type: 'object',
       properties: {

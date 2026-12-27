@@ -305,13 +305,25 @@ export async function handleChatAttachment(workspace: string, raw: unknown, acti
   } catch { return 'unavailable' }
 }
 
-export async function openChatAttachmentFolder(workspace: string, raw: unknown, downloads: AttachmentDownloads): Promise<'ok' | 'unavailable'> {
+export async function openChatAttachmentFolder(workspace: string, raw: unknown, downloads: AttachmentDownloads, platform: NodeJS.Platform = process.platform): Promise<'ok' | 'unavailable'> {
   if (typeof raw !== 'string' || raw.length > 4096
       || /^[\\/]{2}|[\x00-\x1f\x7f]/.test(raw) || raw.split(/[\\/]/).includes('..')
       || raw.replace(/^[a-z]:[\\/]/i, '').includes(':')) return 'unavailable'
   try {
     const directory = absoluteAttachmentPath(raw)
     if (!directory || !await downloads.isReferenced(raw, 'folder')) return 'unavailable'
+    /* Windows 信任模型（与文件一致，见 trustsExistingAttachmentPath）：回复里
+     * 引用过、目标真实存在且不是目录链接时直接打开，避免每次都要过文件夹
+     * 选择器。macOS/Linux 维持工作区守卫 + 原生选择器。 */
+    if (platform === 'win32') {
+      const trusted = await fs.realpath(directory).catch(() => undefined)
+      if (trusted && path.relative(directory, trusted) === '') {
+        const info = await fs.stat(trusted).catch(() => undefined)
+        if (info?.isDirectory() && !/\.\{[a-f\d-]{36}\}(?:[\\/]|$)/i.test(trusted)) {
+          return await shell.openPath(trusted) === '' ? 'ok' : 'unavailable'
+        }
+      }
+    }
     let source = await grantedSource(workspace, raw, directory, downloads, 'referenced-folder')
     if (!source) {
       const selected = await dialog.showOpenDialog({

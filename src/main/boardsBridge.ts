@@ -25,6 +25,8 @@ import { readCodexMetaSpend } from './integrations/meta/CodexMetaSpendReader'
 import { normalizeMetaAccountId, parseMetaAccountScope, readCodexMetaAccounts, type MetaAccountScope } from './integrations/meta/CodexMetaAccounts'
 import { parseMetaReportQuery, readCodexMetaReport, type MetaReportQuery } from './integrations/meta/CodexMetaReporting'
 import { withCodexMetaReadAccess } from './integrations/meta/CodexMetaConnection'
+import { isTokenMetaFallbackError, readTokenMetaAccounts, readTokenMetaReport, readTokenMetaSpend } from './integrations/meta/MetaTokenReporting'
+import { metaAdsTokenConnection } from './metaTokenConnection'
 import {
   BOARD_LIMITS,
   WIDGET_DEFAULT_SIZES,
@@ -575,16 +577,32 @@ export async function authorizeAndDispatch(
   if (signal?.aborted) return { ok: false, error: 'permission-denied' }
   if (tool.action === 'meta_read_daily_spend' || tool.action === 'meta_list_accounts' || tool.action === 'meta_read_report') {
     if (access.remoteReadonly) return { ok: false, error: 'permission-denied' }
-    const result = await withCodexMetaReadAccess(async readSignal => {
-      if (tool.action === 'meta_read_daily_spend') return readCodexMetaSpend({ accountId: tool.accountId, date: tool.date }, { signal: readSignal })
-      if (tool.action === 'meta_list_accounts') return readCodexMetaAccounts(tool.scope, tool.scope.product ? listBoards() : [], { signal: readSignal })
-      return readCodexMetaReport(tool.query, tool.query.product ? listBoards() : [], { signal: readSignal })
-    }, signal)
+    // Prefer the pasted Access Token connection when connected; otherwise use official/Codex Meta.
+    const tokenManager = metaAdsTokenConnection()
+    const tokenResult = tool.action === 'meta_read_daily_spend'
+      ? await readTokenMetaSpend(tokenManager, { accountId: tool.accountId, date: tool.date }, { signal })
+      : tool.action === 'meta_list_accounts'
+        ? await readTokenMetaAccounts(tokenManager, tool.scope, tool.scope.product ? listBoards() : [])
+        : await readTokenMetaReport(tokenManager, tool.query, tool.query.product ? listBoards() : [], { signal })
+    let result: unknown = tokenResult
+    if (isTokenMetaFallbackError(tokenResult)) {
+      const codexResult = await withCodexMetaReadAccess(async readSignal => {
+        if (tool.action === 'meta_read_daily_spend') return readCodexMetaSpend({ accountId: tool.accountId, date: tool.date }, { signal: readSignal })
+        if (tool.action === 'meta_list_accounts') return readCodexMetaAccounts(tool.scope, tool.scope.product ? listBoards() : [], { signal: readSignal })
+        return readCodexMetaReport(tool.query, tool.query.product ? listBoards() : [], { signal: readSignal })
+      }, signal)
+      if (codexResult && typeof codexResult === 'object' && (codexResult as Record<string, unknown>).status !== 'error') {
+        result = codexResult
+      } else if (tokenResult === undefined) {
+        result = codexResult
+      }
+    }
     const current = getAccess(sessionId)
     if (signal?.aborted || !current || current.remoteReadonly || current.cwd !== access.cwd) return { ok: false, error: 'permission-denied' }
     if (!result) return { ok: false, error: 'connection_unavailable' }
-    if (result.status === 'error') return { ok: false, error: result.code }
-    return { ok: result.status === 'ok' || result.status === 'partial' || result.status === 'no_data', ...result }
+    const record = result as Record<string, unknown>
+    if (record.status === 'error') return { ok: false, error: typeof record.code === 'string' ? record.code : 'query_failed' }
+    return { ok: record.status === 'ok' || record.status === 'partial' || record.status === 'no_data', ...record }
   }
   const turnId = getBoardBuildTurnId(sessionId)
   const write = !['boards_list', 'board_get', 'board_check', 'board_meta_accounts', 'board_build_status', 'board_build_preflight', 'board_edit_targets', 'af_query_plan'].includes(tool.action) && !(tool.action === 'board_customize' && tool.preview !== false)
