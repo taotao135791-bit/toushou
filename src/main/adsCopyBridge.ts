@@ -279,8 +279,8 @@ export async function dispatch(tool: AdsCopyBridgeRequest, deps: AdsCopyDispatch
 // deterministic 5-dim scoring, top-N selection with dedupe, targeted fixes.
 // ---------------------------------------------------------------------------
 
-const SHORT_MAX_BYTES = 25
-const LONG_MAX_BYTES = 75
+const SHORT_MAX_BYTES = 30
+const LONG_MAX_BYTES = 90
 /**
  * Per-call budget. Thinking-heavy models can need 60s+ on a big candidate
  * batch; a call that exceeds this is cancelled and reported as `timeout`
@@ -318,8 +318,8 @@ function buildBatchPrompt(opts: {
   // rule (byte overshoot was the #1 rejection cause in real runs).
   const cjkish = /^(zh|ja|ko|th)/i.test(opts.language)
   const quantities = [
-    opts.qtyShort > 0 ? `short（短标题）恰好 ${opts.qtyShort} 条，每条 19–25 字节${cjkish ? '（约10–12个字）' : '（约19–25个字符）'}` : '',
-    opts.qtyLong > 0 ? `long（长描述）恰好 ${opts.qtyLong} 条，每条 56–75 字节${cjkish ? '（约28–37个字）' : '（约56–75个字符）'}` : ''
+    opts.qtyShort > 0 ? `short（短标题）恰好 ${opts.qtyShort} 条，每条 23–30 字节${cjkish ? '（约11–15个字）' : '（约23–30个字符）'}` : '',
+    opts.qtyLong > 0 ? `long（长描述）恰好 ${opts.qtyLong} 条，每条 68–90 字节${cjkish ? '（约34–45个字）' : '（约68–90个字符）'}` : ''
   ].filter(Boolean).join('；')
   // Unlisted language: do not steer the writer toward English hook/CTA words
   // it would then be scored against — the engine degrades those two floors.
@@ -342,7 +342,7 @@ function buildBatchPrompt(opts: {
     hookLine,
     `- 相关性 Relevance ≥${opts.targets.relevance} 分：必须覆盖至少 2 个卖点（原词或拆词）；覆盖 4 个以上满分。`,
     ctaLine,
-    `- 空间 Space ≥${opts.targets.space} 分：短标题 19–25 字节、长描述 56–75 字节，接近上限优于留白；超上限直接淘汰。`,
+    `- 空间 Space ≥${opts.targets.space} 分：短标题 23–30 字节、长描述 68–90 字节，接近上限优于留白；超上限直接淘汰。`,
     `- 品牌与合规：品牌词自然出现一次。禁用词有 ${lexicon.forbidden.join('、')}。有资质、收益或保证类表述时，需要完整引用已确认的卖点，保留适用范围和限制条件。`,
     `- 总分 ≥ ${opts.targets.total} 分。`,
     `本轮方向：${opts.direction}${opts.attempt > 1 ? `（第 ${opts.attempt} 轮，上一轮未达标，必须换角度而不是在同一方向上微调；创作框架：${opts.frameworkBrief}）` : ''}`,
@@ -419,7 +419,7 @@ function nextStepsFor(dominant: string | null): string[] {
   const rule = '不要用对话模型撰写、改写或补写文案；要继续就按下面的方向调整后再次调用本工具，否则如实向用户报告缺口。'
   switch (dominant) {
     case 'over':
-      return ['压缩字节：短标题写到 19–25 字节、长描述 56–75 字节，先删虚词和修饰语', rule]
+      return ['压缩字节：短标题写到 23–30 字节、长描述 68–90 字节，先删虚词和修饰语', rule]
     case 'compliance':
       return ['去掉保证、无风险、第一、最安全一类绝对化表述，只写已提供的事实', rule]
     case 'hook':
@@ -429,7 +429,7 @@ function nextStepsFor(dominant: string | null): string[] {
     case 'rel':
       return ['让每条文案覆盖 2 个以上卖点（原词或拆词）；必要时把 benefits 写得更具体', rule]
     case 'space':
-      return ['写满字节区间：短标题 19–25 字节、长描述 56–75 字节', rule]
+      return ['写满字节区间：短标题 23–30 字节、长描述 68–90 字节', rule]
     case 'total':
       return ['四项同时满足：钩子词 + 至少 2 个卖点 + 动作动词 + 字节写满', rule]
     default:

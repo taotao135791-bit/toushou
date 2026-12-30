@@ -212,7 +212,8 @@ describe('dispatch copy_generate_batch', () => {
     // The first prompt states the exact floors and the lexicon the scorer uses.
     expect(prompts[0]).toContain('钩子 Hook ≥6 分')
     expect(prompts[0]).toContain('discover')
-    expect(prompts[0]).toContain('19–25 字节')
+    expect(prompts[0]).toContain('23–30 字节')
+    expect(prompts[0]).toContain('68–90 字节')
     expect(prompts[0]).toContain('达标')
     // The retry must switch angle and be told what already failed.
     expect(prompts[1]).toContain('换角度')
