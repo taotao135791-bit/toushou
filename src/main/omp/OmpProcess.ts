@@ -14,6 +14,7 @@ import { browserUseEnv } from '../browserUse'
 import { chromeBridgeEnv } from '../chromeBridge'
 import { computerUseEnv } from '../computerUseBridge'
 import { feishuBridgeEnv } from '../integrations/feishu/feishuBridge'
+import { defaultFeishuDirectPaths, feishuDirectAgentPrompt, feishuDirectBinDir } from '../integrations/feishuDirect/feishuDirectRuntime'
 import { dingTalkBridgeEnv } from '../dingTalkBridge'
 import { tasksBridgeEnv } from '../tasksBridge'
 import { tiktokBridgeEnv } from '../tiktokBridge'
@@ -248,7 +249,17 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
   }
   // Inject the 投手 ad-optimizer persona and steer the reply language.
   // A SKILL launch appends its SOP inside the same system prompt.
-  args.push(...buildAgentArgs(opts.language, opts.skillSystemPrompt))
+  let feishuDirectBin: string | undefined
+  let feishuDirectPrompt: string | undefined
+  try {
+    const directPaths = defaultFeishuDirectPaths()
+    feishuDirectBin = feishuDirectBinDir(directPaths)
+    feishuDirectPrompt = feishuDirectAgentPrompt(directPaths)
+  } catch {
+    // Missing userData (early tests/headless tools) simply means no direct bridge.
+  }
+  const sessionPrompt = [opts.skillSystemPrompt, feishuDirectPrompt].filter(Boolean).join('\n\n') || undefined
+  args.push(...buildAgentArgs(opts.language, sessionPrompt))
 
   const desktopToolkit = path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
     'computer-use-toolkit', 'extensions', 'index.ts')
@@ -262,7 +273,11 @@ export function planSpawn(sessionId: string, cli: CliInfo, opts: SpawnOptions): 
     command: cli.path ?? cli.command,
     args,
     env: resolveSubprocessEnv(opts.envMode ?? 'inherit', {
-      PATH: (mediaTools ? [...searchDirectories, mediaTools] : searchDirectories).join(path.delimiter),
+      PATH: [
+        ...(feishuDirectBin ? [feishuDirectBin] : []),
+        ...searchDirectories,
+        ...(mediaTools ? [mediaTools] : [])
+      ].join(path.delimiter),
       HOME: homedir(),
       FORCE_COLOR: '0',
       OMP_APPROVAL_CONFIG: approvalConfigFile,

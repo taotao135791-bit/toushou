@@ -267,6 +267,7 @@ import {
 } from './browserPanel'
 import { officeOpenDialog, officeSaveDialog, readOfficeWorkbook, saveOfficeWorkbook } from './officeFile'
 import { feishuConnectionManager } from './integrations/feishu/FeishuConnectionManager'
+import { feishuDirectConnectionManager } from './integrations/feishuDirect/FeishuDirectConnectionManager'
 import { dingTalkConnectionManager, DINGTALK_GUIDE_URL } from './integrations/dingtalk/DingTalkConnectionManager'
 import { TikTokAdsConnectionManager } from './integrations/tiktok/TikTokAdsConnectionManager'
 import { classifyTikTokError } from './integrations/tiktok/tiktokClient'
@@ -793,6 +794,7 @@ function redactScaffoldOutputLog(value: unknown, canonicalDir: string): string {
  */
 export function shutdownSessionsForQuit(): void {
   void shutdownAppsFlyerConnection().catch(() => {})
+  feishuDirectConnectionManager.shutdown()
   cancelCodexMetaConnection()
   try {
     killAllSessions()
@@ -810,6 +812,7 @@ export function registerIpc() {
   // the refresh schedule); never opens anything without a stored credential.
   void tiktokAdsConnectionManager.initialize()
   void initializeAppsFlyerConnection()
+  void feishuDirectConnectionManager.initialize()
   removeLegacyMetaAdsConfig()
   // Restore the Figma Dev Mode MCP entry and probe whether the Figma desktop
   // app is currently serving (the endpoint is loopback, no secrets involved).
@@ -948,6 +951,16 @@ export function registerIpc() {
   ipcMain.handle(IPC_CHANNELS.DINGTALK_RECONNECT, () => dingTalkConnectionManager.reconnect())
   ipcMain.handle(IPC_CHANNELS.DINGTALK_DISCONNECT, () => dingTalkConnectionManager.disconnect())
   ipcMain.handle(IPC_CHANNELS.DINGTALK_OPEN_GUIDE, () => shell.openExternal(DINGTALK_GUIDE_URL).then(() => true, () => false))
+  feishuDirectConnectionManager.setStatusListener(snapshot => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC_CHANNELS.FEISHU_DIRECT_STATUS, snapshot)
+    }
+  })
+  ipcMain.handle(IPC_CHANNELS.FEISHU_DIRECT_STATUS, () => feishuDirectConnectionManager.getSnapshot())
+  ipcMain.handle(IPC_CHANNELS.FEISHU_DIRECT_CONNECT, () => feishuDirectConnectionManager.connect())
+  ipcMain.handle(IPC_CHANNELS.FEISHU_DIRECT_CANCEL, () => feishuDirectConnectionManager.cancel())
+  ipcMain.handle(IPC_CHANNELS.FEISHU_DIRECT_RECONNECT, () => feishuDirectConnectionManager.reconnect())
+  ipcMain.handle(IPC_CHANNELS.FEISHU_DIRECT_DISCONNECT, () => feishuDirectConnectionManager.disconnect())
   ipcMain.handle(IPC_CHANNELS.FEISHU_STATUS, async () => feishuConnectionManager.getSnapshot())
   ipcMain.handle(IPC_CHANNELS.FEISHU_BEGIN_CONNECTION, async (_event, brand: unknown) => {
     return feishuConnectionManager.beginConnection(brand === 'lark' ? 'lark' : 'feishu')

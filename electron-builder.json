@@ -68,6 +68,10 @@
       "to": "feishu-toolkit"
     },
     {
+      "from": "resources/feishu-direct",
+      "to": "feishu-direct"
+    },
+    {
       "from": "resources/dingtalk-toolkit",
       "to": "dingtalk-toolkit"
     },

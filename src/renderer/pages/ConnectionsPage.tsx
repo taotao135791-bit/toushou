@@ -14,11 +14,12 @@ import AppsFlyerConnectionCard from '../components/AppsFlyerConnectionCard'
 import AdjustConnectionCard from '../components/AdjustConnectionCard'
 import FigmaConnectionCard from '../components/FigmaConnectionCard'
 import DingTalkConnectionCard from '../components/DingTalkConnectionCard'
+import FeishuDirectConnectionCard from '../components/FeishuDirectConnectionCard'
 import BrandIcon from '../components/BrandIcon'
 import JianyingConnectionCard, { useJianyingConnection } from '../components/JianyingConnectionCard'
 import type { ConnectionOverviewId, ConnectionOverviewStatus } from '../components/connectionOverviewStatus'
 
-const detailIds = ['feishu', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'adjust', 'figma', 'jianying', 'socialpeta', 'adzviser', 'mcp', 'copy-models'] as const
+const detailIds = ['feishu', 'feishu-direct', 'dingtalk', 'tiktok', 'meta', 'appsflyer', 'adjust', 'figma', 'jianying', 'socialpeta', 'adzviser', 'mcp', 'copy-models'] as const
 type ConnectionDetail = typeof detailIds[number]
 type BadgeTone = 'neutral' | 'positive' | 'attention' | 'error'
 type OverviewBadge = { label: I18nKey; tone: BadgeTone; pending?: boolean }
@@ -371,6 +372,7 @@ export default function ConnectionsPage() {
   const badgeFor = (id: ConnectionOverviewId) => statusBadges[overviewStatuses[id] ?? 'checking']
   const overview: OverviewEntry[] = [
     { id: 'feishu', title: t('connections.feishu'), description: 'connections.overview.feishu', icon: <BrandIcon brand="feishu" size={25} />, badge: feishuBadge },
+    { id: 'feishu-direct', title: t('connections.feishuDirect'), description: 'connections.overview.feishuDirect', icon: <BrandIcon brand="feishu" size={25} />, badge: badgeFor('feishu-direct') },
     { id: 'dingtalk', title: t('connections.dingTalk'), description: 'connections.overview.dingtalk', icon: <BrandIcon brand="dingtalk" size={25} />, badge: badgeFor('dingtalk') },
     { id: 'tiktok', title: t('connections.tiktok'), description: 'connections.overview.tiktok', icon: <BrandIcon brand="tiktok" size={25} />, badge: badgeFor('tiktok') },
     { id: 'meta', title: 'Meta Ads', description: 'connections.overview.meta', icon: <BrandIcon brand="facebook" size={25} />, badge: badgeFor('meta') },
@@ -626,6 +628,7 @@ export default function ConnectionsPage() {
             )}
           </section>
           </div>
+          <div hidden={selected !== 'feishu-direct'} data-connection-detail="feishu-direct"><FeishuDirectConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'dingtalk'} data-connection-detail="dingtalk"><DingTalkConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'tiktok'} data-connection-detail="tiktok"><TikTokAdsConnectionCard reportOverviewStatus={reportOverviewStatus} /></div>
           <div hidden={selected !== 'meta'} data-connection-detail="meta"><MetaAdsConnectionCard reportOverviewStatus={reportOverviewStatus} onStartReading={startMetaReading} /></div>

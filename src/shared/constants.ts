@@ -362,6 +362,11 @@ export const IPC_CHANNELS = {
   DINGTALK_RECONNECT: 'dingtalk:reconnect',
   DINGTALK_DISCONNECT: 'dingtalk:disconnect',
   DINGTALK_OPEN_GUIDE: 'dingtalk:open-guide',
+  FEISHU_DIRECT_STATUS: 'feishu-direct:status',
+  FEISHU_DIRECT_CONNECT: 'feishu-direct:connect',
+  FEISHU_DIRECT_CANCEL: 'feishu-direct:cancel',
+  FEISHU_DIRECT_RECONNECT: 'feishu-direct:reconnect',
+  FEISHU_DIRECT_DISCONNECT: 'feishu-direct:disconnect',
   /** MCP service connections (投手 stewards the runtime's native mcp.json). */
   MCP_LIST: 'mcp:list',
   MCP_ADD: 'mcp:add',

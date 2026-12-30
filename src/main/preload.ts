@@ -31,6 +31,8 @@ import {
   DingTalkConnectionSnapshot,
   FeishuConnectionResult,
   FeishuConnectionSnapshot,
+  FeishuDirectConnectionResult,
+  FeishuDirectConnectionSnapshot,
   FeishuManualCredentials,
   FeishuOAuthBeginResult,
   FeishuCapability,
@@ -674,6 +676,12 @@ export interface ElectronAPI {
   /** 刷新令牌并重建已授权能力清单（权限核验）。 */
   feishuVerifyScopes: () => Promise<FeishuConnectionSnapshot>
   onFeishuStatus: (callback: (snapshot: FeishuConnectionSnapshot) => void) => () => void
+  feishuDirectStatus: () => Promise<FeishuDirectConnectionSnapshot>
+  feishuDirectConnect: () => Promise<FeishuDirectConnectionResult>
+  feishuDirectCancel: () => Promise<FeishuDirectConnectionResult>
+  feishuDirectReconnect: () => Promise<FeishuDirectConnectionResult>
+  feishuDirectDisconnect: () => Promise<FeishuDirectConnectionResult>
+  onFeishuDirectStatus: (callback: (snapshot: FeishuDirectConnectionSnapshot) => void) => () => void
   /** TikTok Ads official MCP connector (app-side OAuth; Main owns the bearer). */
   tiktokStatus: () => Promise<TikTokAdsConnectionSnapshot>
   /** 真实连通检测：一次真实 MCP 握手，授权状态与网络可达分开回报。 */
@@ -1449,6 +1457,16 @@ const api: ElectronAPI = {
     const handler = (_event: IpcRendererEvent, snapshot: FeishuConnectionSnapshot) => callback(snapshot)
     ipcRenderer.on(IPC_CHANNELS.FEISHU_STATUS, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.FEISHU_STATUS, handler)
+  },
+  feishuDirectStatus: () => ipcRenderer.invoke(IPC_CHANNELS.FEISHU_DIRECT_STATUS),
+  feishuDirectConnect: () => ipcRenderer.invoke(IPC_CHANNELS.FEISHU_DIRECT_CONNECT),
+  feishuDirectCancel: () => ipcRenderer.invoke(IPC_CHANNELS.FEISHU_DIRECT_CANCEL),
+  feishuDirectReconnect: () => ipcRenderer.invoke(IPC_CHANNELS.FEISHU_DIRECT_RECONNECT),
+  feishuDirectDisconnect: () => ipcRenderer.invoke(IPC_CHANNELS.FEISHU_DIRECT_DISCONNECT),
+  onFeishuDirectStatus: (callback: (snapshot: FeishuDirectConnectionSnapshot) => void) => {
+    const handler = (_event: IpcRendererEvent, snapshot: FeishuDirectConnectionSnapshot) => callback(snapshot)
+    ipcRenderer.on(IPC_CHANNELS.FEISHU_DIRECT_STATUS, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.FEISHU_DIRECT_STATUS, handler)
   },
   onDingTalkStatus: callback => {
     const handler = (_event: IpcRendererEvent, snapshot: DingTalkConnectionSnapshot) => callback(snapshot)
