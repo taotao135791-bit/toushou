@@ -125,6 +125,40 @@ export interface FeishuManualCredentials {
   brand: LarkBrand
 }
 
+export type FeishuDirectConnectionState = 'idle' | 'checking' | 'authorizing' | 'connected' | 'error'
+
+export type FeishuDirectConnectionError =
+  | 'node-unavailable'
+  | 'node-too-old'
+  | 'browser-unavailable'
+  | 'login-timeout'
+  | 'login-failed'
+  | 'not-authorized'
+  | 'skill-install-failed'
+  | 'connection-failed'
+
+/** Direct Feishu (feishu-direct) status. Never carries cookies, user ids or paths. */
+export interface FeishuDirectConnectionSnapshot {
+  definition: ConnectionDefinition
+  state: FeishuDirectConnectionState
+  status: ConnectionStatus
+  connected: boolean
+  /** A saved session file exists (may still be expired). */
+  configured: boolean
+  accountName?: string
+  tenantName?: string
+  lastConnectedAt?: number
+  lastError?: FeishuDirectConnectionError
+  nodeVersion?: string
+  skillInstalled: boolean
+}
+
+export interface FeishuDirectConnectionResult {
+  ok: boolean
+  snapshot: FeishuDirectConnectionSnapshot
+  error?: FeishuDirectConnectionError
+}
+
 export type DingTalkConnectionState = 'idle' | 'checking' | 'installing' | 'authorizing' | 'connected' | 'error'
 
 export type DingTalkConnectionError =

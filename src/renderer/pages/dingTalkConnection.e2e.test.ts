@@ -101,6 +101,8 @@ window.electronAPI = {
   },
   feishuStatus: async () => ({ ...disconnected, state: 'idle', authorizedCapabilities: ['messaging'] }),
   onFeishuStatus: ignoreEvents,
+  feishuDirectStatus: async () => ({ ...disconnected, state: 'idle', configured: false, skillInstalled: false }),
+  onFeishuDirectStatus: ignoreEvents,
   tiktokStatus: async () => disconnected, onTiktokStatus: ignoreEvents,
   ttReadingAdvertisers: async () => ({ selected: [], granted: [] }),
   metaAdsStatus: async () => disconnected, onMetaAdsStatus: ignoreEvents,
@@ -142,7 +144,7 @@ app.whenReady().then(async () => {
     const click = (label) => js('[...card.querySelectorAll("button")].find((button) => button.textContent.trim() === ' + JSON.stringify(label) + ').click()')
 
     await wait('document.querySelector("[data-connection-row=dingtalk]")?.textContent.includes("未连接")')
-    const followsFeishu = await js('document.querySelector("[data-connection-row=dingtalk]").previousElementSibling.dataset.connectionRow === "feishu"')
+    const followsFeishu = await js('document.querySelector("[data-connection-row=feishu-direct]").previousElementSibling.dataset.connectionRow === "feishu" && document.querySelector("[data-connection-row=dingtalk]").previousElementSibling.dataset.connectionRow === "feishu-direct"')
     await js('(document.querySelector("#connection-open-dingtalk").click(), null)')
     await wait('!card?.closest("[hidden]") && card?.textContent.includes("未连接") && card.querySelector("img").naturalWidth === 444')
     const officialAssetAndPlacement = followsFeishu && await js('card.querySelector("h2").textContent === "钉钉" && card.querySelector("img").src.startsWith("data:image/png")')
